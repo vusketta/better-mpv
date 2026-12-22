@@ -1,0 +1,249 @@
+import QtQuick
+import QtQuick.Layouts
+import 'theme.js' as T
+
+Rectangle {
+    id: root
+    property var show: ({})
+    property bool detail: false
+
+    readonly property var pr: show && show.progress ? show.progress : null
+    readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
+    readonly property string bgPath: show ? String(show.backdropUrl || show.posterUrl || '') : ''
+    readonly property string posterPath: show ? String(show.posterUrl || '') : ''
+    readonly property int posterWidth: root.width < 970 ? 132 : 156
+
+    function cap(text) {
+        var s = String(text || '')
+        return s.length > 0 ? s.charAt(0).toUpperCase() + s.slice(1) : s
+    }
+    function kickerText() {
+        if (!show || !show.id) return ''
+        if (show.kind === 'movie') return 'Фильм'
+        if (detail) return show.seasonCountText + ' · ' + show.episodeCountText
+        if (pr && pr.activeLabel) return String(pr.activeLabel) + ' · ' + String(show.kindLabel || 'Сериал')
+        return String(show.kindLabel || 'Сериал')
+    }
+
+    readonly property int baseHeight: detail ? 368 : Math.max(352, Math.min(382, width * 0.46))
+
+    radius: T.radiusLg
+    color: app.theme.colors.panel
+    clip: true
+    // Высота следует за содержимым: на узком окне описание и кнопки могут занять больше строк.
+    implicitHeight: Math.max(baseHeight, contentCol.implicitHeight + 46)
+
+    // Фон: кадр из TMDB (или постер), затем градиентное затемнение.
+    Poster {
+        anchors.fill: parent
+        path: root.bgPath
+        title: root.title
+        showTitle: false
+        imageRadius: T.radiusLg
+    }
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, 0.95) }
+            GradientStop { position: 0.45; color: T.alpha(app.theme.colors.bg, 0.90) }
+            GradientStop { position: 0.64; color: T.alpha(app.theme.colors.bg, 0.71) }
+            GradientStop { position: 0.81; color: T.alpha(app.theme.colors.bg, 0.13) }
+            GradientStop { position: 1.0; color: T.alpha(app.theme.colors.bg, 0.03) }
+        }
+    }
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, 0.10) }
+            GradientStop { position: 0.55; color: T.alpha(app.theme.colors.bg, 0.0) }
+            GradientStop { position: 1.0; color: T.alpha(app.theme.colors.bg, 0.60) }
+        }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        anchors.leftMargin: root.width < 820 ? 22 : 30
+        anchors.rightMargin: root.width < 820 ? 22 : 30
+        anchors.topMargin: 22
+        anchors.bottomMargin: 24
+        spacing: root.width < 820 ? 20 : 28
+
+        Poster {
+            Layout.preferredWidth: root.posterWidth
+            visible: root.posterPath.length > 0
+            Layout.preferredHeight: Math.round(root.posterWidth * 1.5)
+            Layout.alignment: Qt.AlignVCenter
+            path: root.posterPath
+            title: root.title
+            imageRadius: 12
+        }
+
+        ColumnLayout {
+            id: contentCol
+            Layout.fillWidth: true
+            Layout.alignment: Qt.AlignVCenter
+            spacing: 0
+
+            Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.min(root.width * 0.53, 740)
+                text: root.kickerText().toUpperCase()
+                color: app.theme.colors.accent
+                font.family: T.family
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1.4
+                elide: Text.ElideRight
+                maximumLineCount: 1
+            }
+
+            Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.min(root.width * 0.53, 740)
+                Layout.topMargin: 10
+                text: root.title
+                color: app.theme.colors.ink
+                font.family: T.display
+                font.pixelSize: root.width < 950 ? 36 : 44
+                font.weight: Font.Bold
+                font.letterSpacing: -1.0
+                lineHeight: 0.98
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.min(root.width * 0.53, 740)
+                Layout.topMargin: 14
+                spacing: 8
+
+                Tag {
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: !!(root.show && root.show.hasRating)
+                    glyph: 'star'
+                    text: root.show ? String(root.show.ratingText || '') : ''
+                    ink: app.theme.colors.gold
+                }
+                Tag {
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: !!(root.show && root.show.hasYear)
+                    text: root.show ? String(root.show.yearText || '') : ''
+                    ink: app.theme.colors.ink
+                }
+                Tag {
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: !!(root.show && root.show.genresText && root.show.genresText.length > 0)
+                    text: root.show ? String(root.show.genresText || '') : ''
+                    ink: app.theme.colors.ink
+                }
+                Tag {
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: !(root.show && root.show.kind === "movie") && !(root.show && root.show.genresText && root.show.genresText.length > 0)
+                    text: root.show ? String(root.show.episodeCountText || '') : ''
+                    ink: app.theme.colors.ink
+                }
+            }
+
+            Text {
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.min(root.width * 0.43, 545)
+                Layout.topMargin: 14
+                visible: text.length > 0
+                text: {
+                    if (!root.show) return ''
+                    var ov = String(root.show.overview || '')
+                    if (ov.length > 0) return ov
+                    if (app.metaFetching && !root.show.metaAvailable) return 'Загружаем описание и постер…'
+                    return ''
+                }
+                color: app.theme.colors.ink2
+                font.family: T.family
+                font.pixelSize: 16
+                lineHeight: 1.28
+                wrapMode: Text.Wrap
+                maximumLineCount: root.detail ? 4 : 3
+                elide: Text.ElideRight
+            }
+
+            ColumnLayout {
+                visible: root.pr !== null
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.min(456, root.width * 0.45)
+                Layout.topMargin: 15
+                spacing: 7
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 14
+
+                    ProgressLine {
+                        Layout.fillWidth: true
+                        fraction: root.pr ? Number(root.pr.percentBar || 0) / 100.0 : 0
+                        fillColor: root.pr && root.pr.barGreen ? app.theme.colors.green : app.theme.colors.accent
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: root.pr ? root.cap(root.pr.remainingLabel || '') : ''
+                        color: root.pr && root.pr.barGreen ? app.theme.colors.green : app.theme.colors.ink
+                        font.family: T.family
+                        font.pixelSize: 14
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: root.pr ? String(root.pr.caption || '') : ''
+                    color: app.theme.colors.muted
+                    font.family: T.family
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                }
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                Layout.topMargin: 18
+                spacing: 10
+
+                UiButton {
+                    width: Math.min(implicitWidth, parent.width)
+                    primary: true
+                    glyph: 'play_arrow'
+                    text: !app.features.resume && root.pr && root.pr.resumeKind === 'continue' ? 'Сначала' : root.pr ? (root.pr.primaryLabel || 'Смотреть') : (root.show ? (root.show.primaryLabel || 'Смотреть') : 'Смотреть')
+                    enabled: !!(root.show && (root.pr ? root.pr.primaryPath : root.show.primaryPath))
+                    onClicked: app.playShow(root.show.id)
+                }
+                UiButton {
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: !!(root.pr && root.pr.showNext)
+                    glyph: 'skip_next'
+                    text: root.width >= 970 && root.pr && root.pr.nextLabel ? 'Следующая серия · ' + root.pr.nextLabel : 'Следующая серия'
+                    onClicked: app.playShowNext(root.show.id)
+                }
+                UiButton {
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: root.detail && (app.features.resume || !root.pr || root.pr.resumeKind !== 'continue') && !!(root.show && root.show.restartLabel && root.show.restartLabel.length > 0)
+                    glyph: 'restart_alt'
+                    text: root.show ? String(root.show.restartLabel || '') : ''
+                    onClicked: app.playEpisode(root.pr.activePath, root.show.id, true)
+                }
+                UiButton {
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: !root.detail
+                    glyph: 'info'
+                    text: 'Подробнее'
+                    onClicked: app.openShow(root.show.id)
+                }
+            }
+        }
+    }
+}

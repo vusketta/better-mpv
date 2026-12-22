@@ -1,34 +1,34 @@
-# Working together
+# Как вместе работать над BetterMPV
 
-Keep `main` runnable. Start a short-lived branch for each feature or fix. That lets both contributors work independently and keeps the review focused.
+Основная ветка `main` должна оставаться рабочей. Для каждой задачи или исправления создавайте короткую отдельную ветку — так проще независимо работать и проверять изменения.
 
-## First checkout
+## Первый запуск из репозитория
 
-Clone into a new directory so your previous version stays available for comparison.
+Склонируйте свой репозиторий в новую папку, чтобы старая версия осталась для сравнения. В проекте используется вложенная структура: центр управления лежит в `mpv/gui`, скрипты mpv — в `mpv/scripts`, установщик для `%APPDATA%\mpv` — в `install.ps1`.
 
 ```powershell
-git clone https://github.com/kazantseff/better-mpv.git
+git clone https://github.com/vusketta/better-mpv.git
 Set-Location better-mpv
 .\setup.bat
 .\start.bat
 ```
 
-With GitHub Desktop, choose **File → Clone repository**, enter the repository URL, then use **Current branch → New branch**. Run the same batch files from the checkout.
+`setup.bat` создаёт `.venv`, устанавливает `mpv\gui\requirements.txt` и проверяет PySide6. Для обычной установки в mpv с ярлыком на рабочем столе используйте `powershell -ExecutionPolicy Bypass -File .\install.ps1` (см. `README.md`).
 
-## Bringing features over from another version
+## Перенос функций из другой версии
 
-Create a branch from the latest `main`. Keep your old installation in a separate folder. Pick one feature, compare the affected files side by side, and transfer only the relevant changes. For example, to inspect an earlier copy of the player code from PowerShell, replace the example folder with your own.
+Создайте ветку от свежего `main`. Старую установку храните отдельно. Берите одну функцию за раз, сравнивайте затронутые файлы рядом и переносите только нужное. Например, для сравнения старой копии `player.py`:
 
 ```powershell
 git switch -c feature/track-selection
-git diff --no-index -- .\player.py ..\previous-copy\player.py
+git diff --no-index -- .\mpv\gui\player.py ..\previous-copy\mpv\gui\player.py
 ```
 
-The comparison only shows differences. Exit code 1 means the files differ. Check the relevant Python methods, bridge calls and QML controls together. Preserve unrelated layout changes in the shared version. Include a regression test with synthetic data. Avoid copying your old installation over the checkout.
+Команда только показывает различия; код выхода 1 означает, что файлы отличаются. Проверяйте связанные методы Python, вызовы моста и элементы QML вместе. Не заменяйте весь `mpv\gui\qml` более старой копией. Для изменений поведения добавляйте тест с синтетическими данными.
 
-## Daily workflow
+## Ежедневная работа
 
-1. Start clean. Use **Fetch origin** and **Pull origin** in GitHub Desktop, or run the commands below. Pick a fresh branch name for each change.
+1. Начните с чистой ветки: получите изменения `origin/main` и создайте ветку с понятным именем.
 
    ```powershell
    git switch main
@@ -36,30 +36,32 @@ The comparison only shows differences. Exit code 1 means the files differ. Check
    git switch -c fix/subtitle-preview
    ```
 
-2. Edit the code and run **check.bat**. It runs offline tests, a startup check and a Windows named-pipe test. Test real playback separately if your change affects mpv.
-3. Check **Changes** in GitHub Desktop. Select just the files that belong to the change, commit, then **Publish branch** and **Create pull request**. The command-line equivalent for a change to the subtitle preview is below.
+2. Внесите изменения и запустите `check.bat --ci`. Он выполняет офлайн-тесты, проверку запуска и тест именованного канала Windows. Реальное воспроизведение проверяйте отдельно, если меняется mpv или Lua-скрипты.
+3. Просмотрите `git diff`, добавьте только относящиеся к задаче файлы, проверьте `git diff --cached` и сделайте коммит:
 
    ```powershell
-   git add -- qml/Subtitles.qml tests/test_ui.py
+   git add -- mpv/gui/qml/Subtitles.qml mpv/gui/tests/test_ui.py
    git diff --cached
    git commit -m "Keep subtitle preview readable"
    git push -u origin HEAD
    ```
 
-4. Open a pull request into `main`. Describe how to reproduce the change. Ask the other contributor to review overlapping work and check the Windows results. Use **Update branch** if needed, resolve conflicts together, and prefer **Squash and merge** for a single feature.
-5. Switch back to `main` and pull before starting the next branch. If you have unfinished edits, commit them on the feature branch first.
+4. Откройте pull request в `main`, опишите воспроизведение и способ проверки. Если нужен другой участник — попросите посмотреть пересекающиеся изменения и результаты Windows-проверки. Конфликты решайте вместе; для одной функции предпочтителен squash merge.
+5. Перед следующей задачей вернитесь в `main` и получите свежие изменения. Незаконченные правки сначала закоммитьте в ветке.
 
-## What stays local
+## Что остаётся локальным
 
-Every pushed branch is public. Review the diff before pushing. Keep tokens, personal paths, media, downloaded posters, logs, database files and screenshots of real libraries out of commits, issues and pull requests. Use a temporary test library for screenshots.
+Каждая отправленная ветка становится публичной. Перед push проверьте diff. Не коммитьте токены, `.env`, `mpv.local`, личные пути, медиафайлы, скачанные постеры, логи, базы просмотра, переносимые окружения (`python-runtime`, `.venv`), крупные локальные архивы и скриншоты настоящей библиотеки. Для скриншотов используйте временную тестовую библиотеку.
 
-## Where to make changes
+## Где что менять
 
-| Area | Files |
+| Область | Файлы |
 |---|---|
-| Screens and design | `qml/`, `qml/theme.js` |
-| Desktop entry point and UI bindings | `main.py`, `bridge.py`, `personal.py` |
-| Library, metadata and view data | `media.py`, `tmdb.py`, `viewmodel.py` |
-| Playback and episode countdown | `player.py`, `night_next.lua` |
-| Configuration and local history | `config.py`, `journal.py` |
-| Offline checks | `tests/test_*.py`, `tests/startup_check.py`, `tests/pipe_lifecycle.py` |
+| Экраны и оформление | `mpv/gui/qml/`, `mpv/gui/theme.py`, `mpv/gui/qml/theme.js` |
+| Точка входа и привязки Qt | `mpv/gui/main.py`, `bridge.py`, `personal.py` |
+| Библиотека, метаданные, представления | `mpv/gui/media.py`, `tmdb.py`, `viewmodel.py` |
+| Воспроизведение и автопереход | `mpv/gui/player.py`, `mpv/gui/night_next.lua` |
+| Установка скриптов и настройки | `install.ps1`, `mpv/mpv.conf`, `mpv/script-opts/`, `mpv/gui/config.py`, `mpv/gui/journal.py` |
+| Учёт времени просмотра | `mpv/scripts/watch_time.lua`, `mpv/gui/journal.py`, `tests/test_watch_time.py` |
+| Офлайн-проверки | `mpv/gui/tests/test_*.py`, `startup_check.py`, `pipe_lifecycle.py` |
+| Установочные и проверочные скрипты | `setup.bat`, `start.bat`, `check.bat`, `install.ps1` |

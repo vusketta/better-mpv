@@ -1,0 +1,36 @@
+"""Внешние ссылки центра управления: поиск RuTracker в системном браузере.
+
+Никакой загрузки или встроенного браузера: формируется обычная https-ссылка
+на страницу поиска rutracker.org и открывается средствами ОС.
+"""
+from __future__ import annotations
+
+from urllib.parse import urlencode
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+
+RUTRACKER_SEARCH_URL = "https://rutracker.org/forum/tracker.php"
+MAX_QUERY_LENGTH = 200
+
+
+def clean_query(value: object) -> str:
+    """Убрать переводы строк/лишние пробелы и ограничить длину запроса."""
+    text = str(value or "").replace("\x00", " ")
+    return " ".join(text.split())[:MAX_QUERY_LENGTH].strip()
+
+
+def rutracker_search_url(query: object = "") -> str:
+    """URL поиска RuTracker; пустой запрос открывает форму поиска трекера."""
+    text = clean_query(query)
+    if not text:
+        return RUTRACKER_SEARCH_URL
+    return RUTRACKER_SEARCH_URL + "?" + urlencode({"nm": text})
+
+
+def open_url(url: str) -> bool:
+    """Открыть ссылку в браузере по умолчанию."""
+    try:
+        return bool(QDesktopServices.openUrl(QUrl(url)))
+    except Exception:  # noqa: BLE001
+        return False

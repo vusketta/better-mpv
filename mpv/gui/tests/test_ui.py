@@ -1,0 +1,812 @@
+"""Headless Qt interaction checks. No external mpv, network or user media."""
+import json
+import logging
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+
+os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
+if "WINDIR" in os.environ:
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
+
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QUrl, qInstallMessageHandler
+from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QTest
+
+from bridge import ControlBridge
+from player import default_state
+
+
+def walk(item: QQuickItem):
+    if item.isVisible():
+        yield item
+        for child in item.childItems():
+            yield from walk(child)
+
+
+class WindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        QQuickStyle.setStyle("Basic")
+        cls.qt = QGuiApplication.instance() or QGuiApplication(["test"])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.messages = []
+        previous = qInstallMessageHandler(lambda level, context, message: self.messages.append(message))
+        self.addCleanup(qInstallMessageHandler, previous)
+        self.app = app = ControlBridge(tmp.name, tmp.name, logger=logging.getLogger("test"))
+        app.tmdb._token = lambda: ""
+        app.player_manager.try_reconnect = lambda: False
+
+        class NoopThumbs:
+            def request(self, path, position, token):
+                pass
+
+            def cancel(self, reset=False):
+                pass
+
+            def shutdown(self):
+                pass
+
+        app._thumbs = NoopThumbs()
+        folder = Path(tmp.name) / "Series"
+        app.settings["library_roots"] = [str(folder)]
+        for i in range(18):
+            show = folder / f"Sample {i:02}"
+            show.mkdir(parents=True)
+            for season in range(1, 3):
+                (show / f"S{season:02}E01.mkv").touch()
+        self.first = str(folder / "Sample 00" / "S01E01.mkv")
+        self.second = str(folder / "Sample 00" / "S02E01.mkv")
+        Path(app.settings["resume_state_file"]).write_text(json.dumps({
+            "entries": {"a": {"path": self.first, "position": 60, "duration": 900}}
+        }), encoding="utf-8")
+        self.raw = dict(default_state(), running=True, connected=True, idle=False,
+                        path=self.first.upper().replace("\\", "/"), duration=900, position=60, volume=35)
+        app.player_manager.state = lambda: self.raw.copy()
+        self.commands = []
+        app.player_manager.command = lambda name, params, **kw: self.commands.append((name, params))
+        app._reload_library(True, True)
+        app._sync_player()
+        self.engine = QQmlApplicationEngine()
+        self.engine.rootContext().setContextProperty("app", app)
+        self.engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1] / "qml" / "Main.qml")))
+        self.assertTrue(self.engine.rootObjects(), self.messages)
+        self.window = self.engine.rootObjects()[0]
+        self.window.resize(1020, 700)
+        QTest.qWait(40)
+
+    def tearDown(self):
+        self.window.close()
+        self.engine.deleteLater()
+        self.qt.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertFalse(self.messages, self.messages[:4])
+
+    def find(self, key, value):
+        for item in walk(self.window.contentItem()):
+            try:
+                if item.property(key) == value:
+                    return item
+            except RuntimeError:
+                continue
+        self.fail(f"Missing visible {key}={value!r} on {self.app.page}")
+
+    def click(self, item):
+        point = item.mapToScene(item.boundingRect().center()).toPoint()
+        QTest.mouseClick(self.window, Qt.LeftButton, Qt.NoModifier, point)
+        QTest.qWait(35)
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 4
+        while not condition():
+            self.assertLess(time.monotonic(), deadline)
+            QTest.qWait(10)
+
+    def test_recent_tab_can_be_hidden_and_restored(self):
+        self.assertTrue(self.app.features["recent"])
+        self.find("section", "recent")
+        self.click(self.find("section", "settings"))
+        self.click(self.find("objectName", "settings-tab-2"))
+        self.click(self.find("text", "Вкладка «Недавно добавлено»"))
+        self.assertFalse(self.app.features["recent"])
+        with self.assertRaises(AssertionError):
+            self.find("section", "recent")
+
+        self.click(self.find("text", "Вкладка «Недавно добавлено»"))
+        self.assertTrue(self.app.features["recent"])
+
+    def test_theme_picker_changes_theme_live_and_saves(self):
+        app = self.app
+        self.assertEqual(app.theme.themeId, "cinema")
+        self.click(self.find("section", "settings"))
+        self.click(self.find("objectName", "settings-tab-3"))
+        card = self.find("objectName", "theme-cinema")
+        self.assertTrue(card.property("active"))
+        self.click(self.find("objectName", "theme-discord"))
+        self.assertEqual(app.theme.themeId, "discord")
+        self.assertEqual(app.journal.options.get("theme"), "discord")
+        self.assertEqual(self.window.property("color").name(), "#313338")
+        self.assertTrue(self.find("objectName", "theme-discord").property("active"))
+        self.assertFalse(self.find("objectName", "theme-cinema").property("active"))
+        self.click(self.find("objectName", "theme-opencode"))
+        self.assertEqual(app.theme.themeId, "opencode")
+        self.assertEqual(self.window.property("color").name(), "#0f0f10")
+        self.assertEqual(app.theme.sky["stops"][0], "#0f0f10")
+        self.assertEqual(app.theme.chartInks[0], "#ff8a3d")
+        self.click(self.find("objectName", "theme-graphite"))
+        self.assertEqual(app.theme.themeId, "graphite")
+        self.assertEqual(app.journal.options.get("theme"), "graphite")
+        self.assertFalse(app.setTheme("missing"))
+        # Все встроенные темы доступны в виде карточек выбора.
+        names = [item.property("objectName") for item in walk(self.window.contentItem())
+                 if str(item.property("objectName") or "").startswith("theme-")]
+        self.assertEqual(len(names), len(app.theme.themes))
+        self.assertIn("theme-midnight", names)
+
+    def test_settings_toggles_and_subtitle_preview(self):
+        app = self.app
+        self.click(self.find("section", "settings"))
+        self.click(self.find("text", "Умное продолжение"))
+        self.assertEqual(app.rewindSeconds, 0)
+        self.click(self.find("text", "10 с"))
+        self.assertEqual(app.rewindSeconds, 10)
+        self.click(self.find("text", "Стиль субтитров"))
+        self.click(self.find("text", "Georgia"))
+        self.click(self.find("text", "+0,1 с"))
+        self.click(self.find("text", "Применить стиль"))
+        self.assertTrue(app.features["custom"])
+        self.assertEqual(app.subtitleStyle["sub-font"], "Georgia")
+        self.assertIn(("sub_delay", {"delay": .1}), self.commands)
+        self.click(self.find("text", "Свой стиль субтитров"))
+        self.assertFalse(app.features["custom"])
+        self.click(self.find("text", "Данные"))
+        self.click(self.find("text", "Автоматический поиск файлов"))
+        self.assertFalse(app.features["autoScan"])
+        self.click(self.find("text", "Записывать историю и статистику"))
+        self.assertFalse(app.features["record"])
+        self.click(self.find("text", "Интерфейс"))
+        self.click(self.find("text", "Раздел «История»"))
+        self.assertFalse(app.features["history"])
+        self.assertFalse(any(i.property("glyph") == "schedule" for i in walk(self.window.contentItem())))
+        self.click(self.find("text", "Раздел «История»"))
+        self.click(self.find("section", "history"))
+
+    def test_movie_and_storage_pages(self):
+        app = self.app
+        self.click(self.find("section", "movie"))
+        self.click(self.find("text", "Папки библиотеки"))
+        editor = self.window.findChild(QObject, "libraryFolders")
+        other = Path(self.first).parents[2] / "Films"
+        other.mkdir()
+        (other / "Fictional 1080p.mp4").write_bytes(b"x" * 2048)
+        editor.applySelection(-1, QUrl.fromLocalFile(str(other)))
+        QTest.qWait(40)
+        self.click(self.find("text", "Сохранить"))
+        self.assertEqual(app.librarySize, 1)
+        self.click(self.find("title", "Fictional 1080p"))
+        self.assertEqual(app.selectedOverview["kind"], "movie")
+        self.find("text", "Смотреть")
+        self.click(self.find("section", "recent"))
+        self.assertEqual(app.libraryCard(0)["kind"], "movie")
+        self.click(self.find("section", "storage"))
+        self.assertEqual(app.storage["total"], "2.0 КБ")
+        self.click(self.find("text", "По разрешению"))
+        self.find("text", "1080p")
+        self.click(self.find("hint", "Открыть"))
+        self.assertEqual(app.page, "show")
+        app.goBack()
+        self.assertEqual(app.page, "storage")
+
+    def test_new_controls(self):
+        app = self.app
+        key = app.latestCard["id"]
+        app.navigate("library")
+        QTest.qWait(50)
+        self.click(self.find("text", "Просмотр"))
+        self.click(self.find("text", "В процессе"))
+        self.assertEqual(app.librarySize, 1)
+        self.click(self.find("hint", "Сбросить фильтры"))
+        self.click(self.find("title", "Sample 00"))
+        self.click(self.find("text", "Коллекции"))
+        field = self.find("placeholderText", "Название коллекции")
+        field.setProperty("text", "Offline")
+        self.click(self.find("text", "Создать"))
+        self.assertEqual(app.collections, {"Offline": [key]})
+        self.click(self.find("text", "Offline   ·   1"))
+        self.assertEqual(app.collections["Offline"], [])
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(50)
+        self.click(self.find("text", "Весь сериал"))
+        self.click(self.find("text", "Просмотрено"))
+        self.assertEqual(app.selectedOverview["watchedCount"], 2)
+        self.click(self.find("text", "Сезон 1"))
+        self.click(self.find("text", "Не просмотрено"))
+        self.assertEqual(app.selectedOverview["watchedCount"], 1)
+        self.click(self.find("section", "history"))
+        self.find("text", "История пока пуста")
+        self.click(self.find("section", "stats"))
+        self.find("text", "Календарь просмотра")
+        self.click(self.find("section", "player"))
+        self.click(self.find("text", "Автопереход"))
+        self.assertFalse(app.autoplay)
+
+    def test_auto_discovery_and_history(self):
+        app = self.app
+        app.enable_async_scans()
+        new = Path(self.first).parent / "S01E02.mkv"
+        new.touch()
+        app._last_scan -= 31
+        app._tick()
+        self.wait_for(lambda: not app.scanActive)
+        self.assertEqual(app.libraryCard(0)["episodeCount"], 3)
+        hit = app._episode_index[self.first.lower().replace(chr(92), "/")]
+        app.journal.last = None
+        for i in range(8):
+            app.journal.sample(dict(self.raw, position=60+i), hit, "Synthetic", now=i)
+        app.navigate("history")
+        QTest.qWait(60)
+        self.click(self.find("text", "Sample 00"))
+        self.assertEqual(app.page, "show")
+        app.goBack()
+        self.assertEqual(app.page, "history")
+        app.navigate("stats")
+        QTest.qWait(50)
+        self.find("text", "7 с")
+
+    def test_library_folder_picker_and_cancel(self):
+        self.app.navigate("library")
+        QTest.qWait(30)
+        self.click(self.find("text", "Папки библиотеки"))
+        self.click(self.find("text", "Изменить"))
+        # Offscreen uses Qt's own picker. Exercise its real acceptance signal.
+        picker = next(w for w in self.qt.topLevelWindows() if w.isVisible() and w != self.window)
+        for label in ("Sample 02", "Open"):
+            def target():
+                return next((i for i in walk(picker.contentItem()) if i.property("text") == label), None)
+            self.wait_for(target)
+            item = target()
+            QTest.mouseClick(picker, Qt.LeftButton, Qt.NoModifier,
+                             item.mapToScene(item.boundingRect().center()).toPoint())
+            QTest.qWait(40)
+        original = Path(self.first).parents[1]
+        self.find("path", str(original / "Sample 02"))
+        self.click(self.find("text", "Отмена"))
+        self.click(self.find("text", "Папки библиотеки"))
+        self.find("path", str(original))
+        self.window.requestActivate()
+        QTest.qWait(20)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        self.assertFalse(self.window.findChild(QObject, "libraryFolders").property("visible"))
+        self.assertFalse((original.parent / "script-opts").exists())
+
+    def test_library_folder_editor_rescans_and_reopens(self):
+        app = self.app
+        app.enable_async_scans()
+        app.navigate("library")
+        QTest.qWait(30)
+        self.click(self.find("text", "Папки библиотеки"))
+        editor = self.window.findChild(QObject, "libraryFolders")
+        other = Path(self.first).parents[2] / "Подборка #2"
+        (other / "Beta").mkdir(parents=True)
+        (other / "Beta" / "01.mp4").touch()
+        editor.applySelection(-1, QUrl.fromLocalFile(str(other)))
+        QTest.qWait(40)
+        row = self.find("path", str(other))
+        self.click(next(i for i in walk(row) if i.property("text") == "Аниме"))
+        self.click(self.find("text", "Сохранить"))
+        self.wait_for(lambda: not (app.scanActive or app._status_active))
+        self.assertEqual((app.counts["series"], app.counts["anime"]), (18, 1))
+        self.assertEqual(app.status["library"]["animeCount"], 1)
+        self.click(self.find("text", "Папки библиотеки"))
+        self.assertEqual(self.find("path", str(other)).property("kind"), "anime")
+        editor.applySelection(-1, QUrl.fromLocalFile(str(other)))
+        QTest.qWait(40)
+        self.click(self.find("text", "Сохранить"))
+        self.assertTrue(editor.property("visible"))
+        self.assertIn("уже есть", editor.property("error"))
+        self.click(self.find("text", "Отмена"))
+        self.click(self.find("text", "Папки библиотеки"))
+        self.click(self.find("hint", "Убрать из библиотеки"))
+        self.click(self.find("text", "Сохранить"))
+        self.wait_for(lambda: not (app.scanActive or app._status_active))
+        self.assertEqual((app.counts["series"], app.counts["anime"]), (0, 1))
+        self.assertTrue(Path(self.first).exists())
+
+    def test_folder_editor_waits_for_active_scan(self):
+        app = self.app
+        app.enable_async_scans()
+        release = threading.Event()
+        build = app.library.build
+
+        def delayed(force_scan):
+            release.wait(4)
+            return build(force_scan)
+
+        app.library.build = delayed
+        app.manualRefresh()
+        try:
+            self.click(self.find("text", "Папки библиотеки"))
+            self.click(self.find("hint", "Убрать из библиотеки"))
+            self.assertFalse(self.find("text", "Сканирую…").isEnabled())
+            self.assertTrue(app.saveLibraryFolders([]))
+            self.assertEqual(len(app.configuredFolders()), 1)
+        finally:
+            release.set()
+        self.wait_for(lambda: not app.scanActive)
+        self.click(self.find("text", "Сохранить"))
+        self.wait_for(lambda: not (app.scanActive or app._status_active))
+        self.assertEqual(app.counts["all"], 0)
+        QTest.qWait(60)  # Let the new empty state finish layout before hit testing.
+        self.click(self.find("text", "Выбрать папки"))
+        self.find("text", "Нет папок для сканирования")
+        self.click(self.find("text", "Отмена"))
+
+    def test_equal_length_search_and_reset(self):
+        self.app.setSearch("Sample 01")
+        QTest.qWait(40)
+        self.find("title", "Sample 01")
+        self.app.setSearch("Sample 11")
+        QTest.qWait(40)
+        self.click(self.find("title", "Sample 11"))
+        self.assertEqual(self.app.selectedShow["folder"], "Sample 11")
+        self.app.goBack()
+        self.app.setSearch("missing")
+        QTest.qWait(30)
+        self.click(self.find("text", "Сбросить поиск"))
+        self.assertEqual(self.app.librarySize, 18)
+        self.assertTrue(self.find("reuseItems", True).property("atYBeginning"))
+
+    def test_search_heading_only_on_results(self):
+        self.app.setSearch("Sample 01")
+        QTest.qWait(30)
+        self.find("text", "Поиск")
+        self.click(self.find("title", "Sample 01"))
+        self.assertFalse(any(i.property("text") == "Поиск" for i in walk(self.window.contentItem())))
+        self.app.goBack()
+        self.assertEqual(self.app.search, "Sample 01")
+        self.find("text", "Поиск")
+
+    def test_clear_posters_does_not_trigger_download(self):
+        app = self.app
+        app.enable_async_scans()
+        requests = []
+        app.tmdb.prefetch = lambda shows, **kw: requests.append(len(shows))
+        app.tmdb._fetch_metadata = lambda *a: {"title": "Changed"}
+        app.tmdb.ensure_show({"folder": "Sample 00"})
+        app._tick()
+        self.assertEqual(app.latestCard["displayTitle"], "Changed")
+        app.clearCache("posters")
+        self.wait_for(lambda: not (app.cacheBusy or app._scan_active or app._status_active))
+        self.assertEqual(app.latestCard["displayTitle"], "Sample 00")
+        self.assertEqual(requests, [])
+        app.manualRefresh()
+        self.wait_for(lambda: not (app._scan_active or app._status_active))
+        self.assertEqual(requests, [18])
+
+    def test_scan_started_before_clear_does_not_restore_posters(self):
+        app = self.app
+        entered, release = threading.Event(), threading.Event()
+        build = app.library.build
+        calls = []
+
+        def delayed(force_scan):
+            entered.set()
+            release.wait(3)
+            return build(force_scan)
+
+        def fetch(show, epoch):
+            calls.append(show["id"])
+            return {"title": "obsolete", "updated": time.time()}
+
+        app.library.build = delayed
+        app.tmdb._token = lambda: "offline"
+        app.tmdb._fetch_metadata = fetch
+        app.enable_async_scans()
+        app.rescan()
+        self.assertTrue(entered.wait(1))
+        app.clearCache("posters")
+        self.wait_for(lambda: not app.cacheBusy)
+        release.set()
+        self.wait_for(lambda: not (app._scan_active or app._status_active or app.tmdb.is_fetching()))
+        self.assertEqual(calls, [])
+        self.assertEqual(app.tmdb.cache_info()["metadata_entries"], 0)
+
+    def test_slider_recovers_after_rejected_command_with_unchanged_state(self):
+        self.app.navigate("player")
+        QTest.qWait(30)
+        def reject(*args, **kwargs):
+            raise RuntimeError("rejected")
+        self.app.player_manager.command = reject
+        self.app.enable_async_commands()
+        for maximum, expected in ((900, 60), (100, 35)):
+            slider = self.find("to", maximum)
+            with self.assertLogs("test", level="ERROR"):
+                self.click(slider)
+                self.wait_for(lambda: not self.app._command_active)
+            self.assertEqual(slider.property("value"), expected)
+
+    def test_volume_above_100_and_unknown_duration(self):
+        self.raw.update(volume=125, duration=0)
+        self.app.navigate("player")
+        QTest.qWait(30)
+        self.find("text", "125%")
+        slider = self.find("dragPath", "")
+        self.assertFalse(slider.isEnabled())
+        self.assertEqual(slider.property("value"), 0)
+
+    def test_sliders_update_immediately_when_range_grows(self):
+        self.app.navigate("player")
+        QTest.qWait(30)
+        for duration, position, volume in [(0, 0, 35), (1600, 1300, 145), (1800, 1630, 180)]:
+            self.raw.update(duration=duration, position=position, volume=volume, paused=True)
+            self.app._sync_player()
+            QTest.qWait(20)
+            self.assertEqual(self.find("stepSize", 0.1).property("value"), position)
+            self.assertEqual(self.find("stepSize", 1).property("value"), volume)
+
+    def test_current_episode_and_season(self):
+        self.app.navigate("player")
+        self.app.openCurrentShow()
+        QTest.qWait(50)
+        self.assertEqual(self.app.navSection, "player")
+        self.find("isCurrent", True)
+        self.click(self.find("text", "Сезон 2  0/1"))
+        self.app._reload_library(True)
+        QTest.qWait(50)
+        self.find("season", 2)
+        self.assertEqual(self.app.selectedEpisode(1, 0)["path"], self.second)
+
+    def test_position_only_and_cross_file_drag(self):
+        self.app.navigate("player")
+        QTest.qWait(30)
+        panel_changes = []
+        self.app.playerPanelChanged.connect(lambda: panel_changes.append(True))
+        for i in range(1, 41):
+            self.raw["position"] = i
+            self.app._sync_player()
+        slider = self.find("to", 900)
+        self.assertEqual(slider.property("value"), 40)
+        self.assertEqual(self.app.player["remainingText"], "−14:20")
+        self.assertFalse(panel_changes)
+        point = slider.mapToScene(QPointF(slider.width() * 0.6, slider.height() / 2)).toPoint()
+        QTest.mousePress(self.window, Qt.LeftButton, Qt.NoModifier, point)
+        self.assertTrue(slider.property("pressed"))
+        self.raw.update(position=5, path=self.second)
+        self.app._sync_player()
+        QTest.mouseRelease(self.window, Qt.LeftButton, Qt.NoModifier, point)
+        self.assertFalse(self.commands)
+        self.assertEqual(slider.property("value"), 5)
+
+    def test_delayed_cache_clear_is_nonblocking(self):
+        self.app.enable_async_scans()
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def delayed():
+            calls.append(True)
+            entered.set()
+            release.wait(2)
+
+        self.app.tmdb.clear_cache = delayed
+        self.app.clearCache("posters")
+        self.assertTrue(entered.wait(1))
+        self.assertTrue(self.app.cacheBusy)
+        self.app.clearCache("posters")
+        self.app.navigate("library")
+        self.assertEqual(self.app.page, "library")
+        release.set()
+        self.wait_for(lambda: not (self.app.cacheBusy or self.app._scan_active or self.app._status_active))
+        self.assertEqual(len(calls), 1)
+
+    def test_file_switch_discards_pending_seek(self):
+        started, release = threading.Event(), threading.Event()
+
+        def command(name, params, *, expected_path):
+            if name == "next_episode":
+                self.assertEqual(expected_path, self.raw["path"])
+            self.commands.append((name, params))
+            started.set()
+            release.wait(2)
+
+        self.app.player_manager.command = command
+        self.app.enable_async_commands()
+        self.app.nextEpisode()
+        self.assertTrue(started.wait(1))
+        self.app.seek(50)
+        self.app.selectAudio(2)
+        self.app.setVolume(35)
+        self.app.setVolume(70)
+        self.raw["path"] = self.second
+        release.set()
+        self.wait_for(lambda: not self.app._command_active)
+        self.assertEqual(self.commands, [("next_episode", {}), ("volume", {"value": 70})])
+
+    def test_drag_commits_once_on_release(self):
+        self.app.navigate("player")
+        QTest.qWait(40)
+        for maximum, action in [(900, "seek"), (100, "volume")]:
+            slider = self.find("to", maximum)
+            point = slider.mapToScene(QPointF(slider.width() * 0.7, slider.height() / 2)).toPoint()
+            QTest.mousePress(self.window, Qt.LeftButton, Qt.NoModifier, point)
+            value = slider.property("value")
+            self.raw.update(position=100, volume=10)
+            self.app._sync_player()
+            self.assertEqual(slider.property("value"), value)
+            self.assertFalse(self.commands)
+            QTest.mouseRelease(self.window, Qt.LeftButton, Qt.NoModifier, point)
+            self.assertEqual(len(self.commands), 1)
+            self.assertEqual(self.commands.pop()[0], action)
+
+    def test_timeline_hover_thumbnail_preview(self):
+        app = self.app
+
+        class FakeThumbs:
+            def __init__(self):
+                self.requests = []
+                self.cancels = []
+
+            def request(self, path, position, token):
+                self.requests.append((path, position, token))
+
+            def cancel(self, reset=False):
+                self.cancels.append(bool(reset))
+
+            def shutdown(self):
+                pass
+
+        fake = FakeThumbs()
+        app._thumbs = fake
+        preview_png = Path(self.first).parents[2] / "preview.jpg"
+        frame = QImage(32, 18, QImage.Format.Format_RGB32)
+        frame.fill(Qt.black)
+        self.assertTrue(frame.save(str(preview_png), "JPG"))
+        preview_url = QUrl.fromLocalFile(str(preview_png)).toString()
+        app.navigate("player")
+        QTest.qWait(40)
+        slider = self.find("stepSize", 0.1)
+        card = self.window.findChild(QObject, "seekPreview")
+        self.assertIsNotNone(card)
+        self.assertFalse(card.isVisible())
+        point = slider.mapToScene(QPointF(slider.width() * 0.5, slider.height() / 2)).toPoint()
+        QTest.mouseMove(self.window, point)
+        self.wait_for(lambda: bool(fake.requests))
+        path, position, token = fake.requests[-1]
+        self.assertGreater(token, 0)
+        self.assertAlmostEqual(position, 450.0, delta=25.0, msg=str(fake.requests))
+        self.assertTrue(card.isVisible())
+        image = self.window.findChild(QObject, "seekPreviewImage")
+        # Пока кадр в пути, курсор сдвинулся: новый запрос ждёт ответа на первый,
+        # а после ответа автоматически запрашивается кадр для новой позиции.
+        before = len(fake.requests)
+        point2 = slider.mapToScene(QPointF(slider.width() * 0.7, slider.height() / 2)).toPoint()
+        QTest.mouseMove(self.window, point2)
+        QTest.qWait(130)
+        self.assertEqual(len(fake.requests), before)
+        app._thumbResult.emit({"token": token, "path": path, "time": position,
+                               "url": preview_url, "ok": True})
+        QTest.qWait(25)
+        self.assertEqual(app.thumbnailPreview["token"], token)
+        self.assertTrue(app.thumbnailPreview["ok"])
+        self.assertEqual(image.property("source").toString(), "")
+        self.wait_for(lambda: len(fake.requests) > before)
+        path2, position2, token_latest = fake.requests[-1]
+        self.assertGreater(token_latest, token)
+        self.assertAlmostEqual(position2, 630.0, delta=30.0, msg=str(fake.requests))
+        app._thumbResult.emit({"token": token_latest, "path": path2, "time": position2,
+                               "url": preview_url, "ok": True})
+        QTest.qWait(25)
+        self.assertEqual(image.property("source").toString(), preview_url)
+        self.wait_for(lambda: bool(image.property("visible")))
+        self.assertTrue(card.isVisible())
+        QTest.mouseMove(self.window, QPoint(6, 6))
+        self.wait_for(lambda: bool(fake.cancels))
+        QTest.qWait(20)
+        self.assertFalse(card.isVisible())
+        # Смена файла сбрасывает превью и отбрасывает устаревший ответ.
+        token2 = app.requestThumbnail(300.0)
+        self.assertGreater(token2, 0)
+        app._thumbResult.emit({"token": token2, "path": self.raw["path"], "time": 300.0,
+                               "url": preview_url, "ok": True})
+        self.assertTrue(app.thumbnailPreview["ok"])
+        self.raw["path"] = self.second
+        app._sync_player()
+        self.assertEqual(app.thumbnailPreview, {})
+        self.assertIn(True, fake.cancels)
+        app._thumbResult.emit({"token": token2, "path": self.second, "time": 300.0,
+                               "url": preview_url, "ok": True})
+        self.assertEqual(app.thumbnailPreview, {})
+
+    def test_grid_at_end_after_history_change(self):
+        self.app.navigate("library")
+        QTest.qWait(40)
+        grid = self.find("reuseItems", True)
+        grid.positionViewAtEnd()
+        QTest.qWait(40)
+        end = grid.property("contentY")
+        self.assertGreater(end, 0)
+        history = Path(self.app.settings["resume_state_file"])
+        history.write_text('{"entries":[]}', encoding="utf-8")
+        self.app._reload_library()
+        QTest.qWait(40)
+        self.assertAlmostEqual(grid.property("contentY"), end, delta=2)
+        self.assertEqual(self.app.counts["continue"], 0)
+        self.click(self.find("title", "Sample 17"))
+        self.assertEqual(self.app.selectedShow["folder"], "Sample 17")
+
+    def test_track_changes_and_disabled_overlay(self):
+        self.raw.update(tracks=[{"id": 2, "type": "audio", "lang": "ru", "title": "First"},
+                                {"id": 4, "type": "sub", "lang": "en", "selected": True}])
+        self.app.navigate("player")
+        QTest.qWait(40)
+        self.raw["tracks"] = [{"id": 3, "type": "audio", "lang": "en", "title": "Second"},
+                              {"id": 4, "type": "sub", "lang": "en", "selected": True}]
+        self.app._sync_player()
+        QTest.qWait(40)
+        self.click(self.find("text", "EN · Second"))
+        self.click(self.find("text", "Выкл"))
+        self.assertEqual(self.commands, [("audio", {"id": 3}), ("subtitle", {"id": "no"})])
+        self.app._player_busy = True
+        self.app.busyChanged.emit()
+        self.click(self.find("section", "library"))
+        self.assertEqual(self.app.page, "player")
+
+    def test_failed_quit_is_reported(self):
+        self.app.navigate("player")
+        errors = []
+        self.app.toast.connect(lambda message, kind: errors.append(kind))
+        self.app.player_manager.quit = lambda: None
+        self.app.quitMpv()
+        self.wait_for(lambda: not self.app.playerBusy)
+        self.assertEqual(errors, ["error"])
+
+    def test_playback_commands_and_season_deletion(self):
+        app = self.app
+        app.openShow(app.latestCard["id"])
+        QTest.qWait(50)
+        play = []
+        app._start_play = lambda path, position, key: play.append((path, position))
+        app.playShow(app.latestCard["id"])
+        app.playShowNext(app.latestCard["id"])
+        app.playEpisode(self.first, app.latestCard["id"], True)
+        self.assertEqual(play, [(self.first, 60), (self.second, 0), (self.first, 0)])
+        self.click(self.find("text", "Сезон 2  0/1"))
+        Path(self.second).unlink()
+        app._reload_library(True)
+        QTest.qWait(40)
+        self.find("season", 1)
+        self.assertEqual(app.selectedEpisode(1, 0), {})
+
+    def test_manual_refresh_during_initial_scan(self):
+        self.app.enable_async_scans()
+        build = self.app.library.build
+        calls = []
+
+        def delayed(force_scan):
+            calls.append(force_scan)
+            time.sleep(0.04)
+            return build(force_scan)
+
+        self.app.library.build = delayed
+        self.app.initialize()
+        self.app.manualRefresh()
+        self.app.rescan()
+        self.app.rescan()
+        self.app.setSearch("Sample 13")
+        self.wait_for(lambda: not self.app._scan_active and not self.app._status_active)
+        self.assertEqual(calls, [True, True])
+        self.assertFalse(self.app.rescanBusy or self.app.refreshBusy)
+        self.assertEqual(self.app.libraryCard(0)["folder"], "Sample 13")
+
+    def test_rutracker_search_actions(self):
+        app = self.app
+        calls = []
+        with patch("links.open_url", side_effect=lambda url: calls.append(url) or True):
+            app.navigate("continue")
+            QTest.qWait(30)
+            self.click(self.find("text", "RuTracker"))
+            self.assertEqual(calls[-1], "https://rutracker.org/forum/tracker.php")
+
+            app.setSearch("Матрица")
+            QTest.qWait(40)
+            self.click(self.find("text", "Искать на RuTracker"))
+            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Матрица"])
+            self.click(self.find("text", "RuTracker"))
+            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Матрица"])
+
+            app.clearSearch()
+            show_id = app.latestCard["id"]
+            key = app.tmdb.cache_key(app._built_by_id[show_id])
+            app.tmdb._meta["shows"][key] = {"title": "Настоящее шоу", "updated": int(time.time())}
+            app._rebuild_views_only()
+            app.openShow(show_id)
+            QTest.qWait(40)
+            self.click(self.find("text", "Искать на RuTracker"))
+            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
+            self.click(self.find("text", "RuTracker"))
+            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
+
+            app.navigate("player")
+            QTest.qWait(40)
+            self.click(self.find("hint", "Искать на RuTracker"))
+            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
+
+    def test_real_titles_in_show_player_and_mpv(self):
+        app = self.app
+        show_id = app.latestCard["id"]
+        raw_show = app._built_by_id[show_id]
+        key = app.tmdb.cache_key(raw_show)
+        now = int(time.time())
+        app.tmdb._meta["shows"][key] = {
+            "title": "Настоящее шоу", "original_title": "Real Show", "year": 2024,
+            "updated": now, "tmdb_id": 99,
+        }
+        app.tmdb._meta.setdefault("episode_ratings", {})[key] = {
+            "tmdb_id": 99,
+            "seasons": {
+                "1": {"updated": now, "source": "omdb", "stills_checked": True, "titles_checked": True,
+                      "episodes": {"1": {"rating": 9.1, "votes": 5, "source": "IMDb",
+                                          "title": "Настоящая серия"}}},
+                "2": {"updated": now, "source": "omdb", "stills_checked": True, "titles_checked": True,
+                      "episodes": {"1": {"title": "Вторая серия"}}},
+            },
+        }
+        app._rebuild_views_only()
+        app._refresh_player_view()
+        captured = []
+        app.player_manager.set_media_title = lambda path, title: captured.append((path, title)) or True
+        app._sync_media_title(force=True)
+        self.wait_for(lambda: bool(captured))
+        self.assertEqual(captured[-1][0].replace("\\", "/").lower(),
+                         self.raw["path"].replace("\\", "/").lower())
+        self.assertEqual(captured[-1][1], "Настоящее шоу · S01E01 · Настоящая серия")
+        self.assertEqual(app.playerPanel["nextLabel"], "S02E01 · Вторая серия")
+        app.openShow(show_id)
+        QTest.qWait(50)
+        self.find("text", "Настоящая серия")
+        self.assertEqual(app.headerTitle, "Настоящее шоу")
+        self.assertIn("Real Show", app.headerSubtitle)
+        self.assertIn("2024", app.headerSubtitle)
+        self.assertNotIn("Sample 00", app.headerSubtitle)
+        app.navigate("player")
+        QTest.qWait(50)
+        self.assertEqual(app.headerSubtitle, "Настоящее шоу · S01E01 · Настоящая серия")
+        self.find("text", "S01E01 · Настоящая серия")
+        self.find("hint", "Следующая серия · S02E01 · Вторая серия")
+
+    def test_episode_ratings_in_show_and_player(self):
+        app = self.app
+        show_id = app.latestCard["id"]
+        app.openShow(show_id)
+        QTest.qWait(40)
+        raw = app._built_by_id[show_id]
+        key = app.tmdb.cache_key(raw)
+        app.tmdb._meta.setdefault("episode_ratings", {})[key] = {
+            "tmdb_id": 123,
+            "seasons": {"1": {"updated": int(time.time()),
+                              "episodes": {"1": {"rating": 8.7, "votes": 321}}}},
+        }
+        app._rebuild_views_only()
+        QTest.qWait(60)
+        episode = app.selectedEpisode(0, 0)
+        self.assertTrue(episode["hasRating"])
+        self.assertEqual(episode["ratingText"], "8.7")
+        self.assertEqual(episode["ratingVotes"], 321)
+        self.find("text", "8.7")
+
+        app._refresh_player_view()
+        QTest.qWait(50)
+        self.assertTrue(app._player_view["current"]["hasRating"])
+        self.assertEqual(app._player_view["current"]["ratingText"], "8.7")
+        app.navigate("player")
+        QTest.qWait(60)
+        self.find("text", "8.7")

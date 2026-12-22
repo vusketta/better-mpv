@@ -1,0 +1,190 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import 'theme.js' as T
+
+Rectangle {
+    id: rail
+    property bool compact: false
+    readonly property var playback: app.playerIndicator
+    readonly property bool cinema: app.theme.themeId === 'cinema'
+    color: app.theme.colors.side
+
+    Rectangle {
+        anchors.right: parent.right
+        height: parent.height
+        width: 1
+        color: rail.cinema ? app.theme.colors.line : app.theme.colors.raised
+    }
+
+    component Entry: Button {
+        id: entry
+        required property string section
+        required property string glyph
+        property int count: -1
+        readonly property bool chosen: app.navSection === section ||
+            (app.page === 'show' && !app.navSection && section === 'library')
+        visible: section === 'continue' ? app.features.continuePage : app.features[section] !== false
+        Layout.fillWidth: true
+        Layout.preferredHeight: rail.cinema
+            ? Math.max(36, Math.min(48, Math.floor((rail.height - 246) / 12)))
+            : Math.min(50, Math.floor((rail.height - 255) / 12))
+        padding: 0
+        hoverEnabled: true
+        Accessible.name: text + (count >= 0 ? ' (' + count + ')' : '')
+        ToolTip.visible: hovered && rail.compact
+        ToolTip.text: Accessible.name
+        onClicked: app.navigate(section)
+
+        background: Rectangle {
+            radius: rail.cinema ? T.radius : height / 2
+            color: rail.cinema
+                ? (entry.down ? app.theme.colors.raised
+                    : entry.chosen ? app.theme.colors.accent
+                    : entry.hovered ? app.theme.colors.hover : T.transparent)
+                : (entry.down ? app.theme.colors.hover
+                    : entry.chosen ? app.theme.colors.tint
+                    : entry.hovered ? app.theme.colors.raisedHover : T.transparent)
+            border.width: entry.visualFocus ? 2 : 0
+            border.color: app.theme.colors.accent
+        }
+        contentItem: RowLayout {
+            spacing: rail.cinema ? 7 : 9
+            UiIcon {
+                Layout.leftMargin: rail.compact ? 0 : (rail.cinema ? 10 : 12)
+                Layout.alignment: Qt.AlignCenter
+                size: rail.cinema ? 20 : 22
+                glyph: entry.glyph
+                color: entry.chosen && !entry.down
+                    ? (rail.cinema ? app.theme.colors.accentInk : app.theme.colors.accent)
+                    : (rail.cinema ? app.theme.colors.ink : app.theme.colors.ink2)
+            }
+            Text {
+                visible: !rail.compact
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: entry.text
+                font.family: T.family
+                font.pixelSize: rail.cinema ? 13 : 15
+                font.weight: entry.chosen ? (rail.cinema ? Font.ExtraBold : Font.Bold)
+                                          : (rail.cinema ? Font.DemiBold : Font.Medium)
+                color: entry.chosen && !entry.down
+                    ? (rail.cinema ? app.theme.colors.accentInk : app.theme.colors.accent)
+                    : (rail.cinema ? app.theme.colors.ink : app.theme.colors.ink2)
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            Rectangle {
+                visible: rail.cinema && !rail.compact && entry.count >= 0
+                Layout.rightMargin: 9
+                implicitWidth: Math.max(23, number.implicitWidth + 10)
+                implicitHeight: 20
+                color: entry.chosen && !entry.down ? app.theme.colors.bg : T.transparent
+                border.color: entry.chosen ? T.transparent : app.theme.colors.line
+                radius: 2
+                Text {
+                    id: number
+                    anchors.centerIn: parent
+                    text: entry.count
+                    color: entry.chosen ? app.theme.colors.accent : app.theme.colors.muted
+                    font.family: T.mono
+                    font.pixelSize: 13
+                    font.bold: true
+                }
+            }
+            Text {
+                visible: !rail.cinema && !rail.compact && entry.count >= 0
+                Layout.rightMargin: 12
+                text: entry.count
+                color: entry.chosen ? app.theme.colors.accent : app.theme.colors.muted
+                font.family: T.family
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+            }
+        }
+    }
+
+    component GroupTitle: RowLayout {
+        id: group
+        required property string label
+        Layout.fillWidth: true
+        Layout.preferredHeight: rail.height < 780 ? 20 : 29
+        spacing: 10
+        Text {
+            visible: !rail.compact
+            text: group.label
+            Layout.leftMargin: 10
+            font.family: T.mono
+            font.pixelSize: 12
+            font.bold: true
+            font.letterSpacing: 1.5
+            color: app.theme.colors.muted
+        }
+        Rectangle { Layout.fillWidth: true; height: 1; color: app.theme.colors.line }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: rail.cinema ? (rail.compact ? 10 : 14) : (rail.compact ? 11 : 17)
+        spacing: rail.cinema ? (rail.height < 780 ? 2 : 4) : (rail.height < 790 ? 4 : 7)
+
+        Row {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: 13
+            Layout.bottomMargin: rail.cinema ? (rail.height < 780 ? 8 : 14) : (rail.height < 790 ? 9 : 22)
+            spacing: 9
+            Rectangle {
+                height: 39
+                width: 39
+                radius: rail.cinema ? T.radius : 20
+                color: app.theme.colors.accent
+                UiIcon { anchors.centerIn: parent; glyph: 'play_arrow'; size: 29; color: app.theme.colors.bg }
+            }
+            Text {
+                visible: !rail.compact
+                anchors.verticalCenter: parent.verticalCenter
+                text: 'BetterMPV'
+                font.family: T.display
+                font.pixelSize: 27
+                font.weight: Font.Bold
+                font.letterSpacing: -1
+                color: app.theme.colors.ink
+            }
+        }
+        GroupTitle { visible: rail.cinema; label: 'МЕДИАТЕКА' }
+        Entry { section: 'continue'; glyph: 'history'; text: 'Продолжить просмотр'; count: app.counts.continue }
+        Entry { section: 'recent'; glyph: 'new_releases'; text: 'Недавно добавлено' }
+        Entry { section: 'movie'; glyph: 'movie'; text: 'Фильмы'; count: app.counts.movie }
+        Entry { section: 'series'; glyph: 'tv'; text: 'Сериалы'; count: app.counts.series }
+        Entry { section: 'anime'; glyph: 'auto_awesome'; text: 'Аниме'; count: app.counts.anime }
+        Entry { section: 'library'; glyph: 'video_library'; text: 'Вся библиотека'; count: app.counts.all }
+        GroupTitle { visible: rail.cinema && (app.features.history !== false || app.features.stats !== false); label: 'ПРОСМОТР' }
+        Entry { section: 'history'; glyph: 'schedule'; text: 'История'; Layout.topMargin: rail.cinema ? 0 : 14 }
+        Entry { section: 'stats'; glyph: 'bar_chart'; text: 'Статистика' }
+        GroupTitle { visible: rail.cinema; label: 'УПРАВЛЕНИЕ' }
+        Entry { section: 'player'; glyph: 'live_tv'; text: 'Сейчас в плеере'; Layout.topMargin: rail.cinema ? 0 : 14 }
+        Entry { section: 'storage'; glyph: 'pie_chart'; text: 'Хранилище' }
+        Entry { section: 'status'; glyph: 'storage'; text: 'Статус и кэш' }
+        Entry { section: 'settings'; glyph: 'settings'; text: 'Настройки' }
+
+        Item { Layout.fillHeight: true }
+        Rectangle { Layout.fillWidth: true; height: 1; color: rail.cinema ? app.theme.colors.line : app.theme.colors.raised }
+        IconButton {
+            Layout.topMargin: 4
+            Layout.fillWidth: true
+            alignStart: !rail.compact
+            flatStyle: true
+            glyph: 'fiber_manual_record'
+            ink: rail.playback.connected ? app.theme.colors.green : app.theme.colors.muted
+            hint: {
+                if (!rail.playback.running) return 'mpv не запущен'
+                if (!rail.playback.connected) return 'mpv без связи'
+                if (rail.playback.idle) return 'mpv без файла'
+                return rail.playback.paused ? 'mpv на паузе' : 'mpv подключён'
+            }
+            text: rail.compact ? '' : hint
+            onClicked: app.navigate('player')
+        }
+    }
+}

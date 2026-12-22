@@ -1,0 +1,7 @@
+{
+  "_comment": "Ручные привязки для intro_skip_helper.py. Ключ — название папки сериала/аниме (без учёта регистра). source: theintrodb + tmdb_id или aniskip + mal_id.",
+  "shows": {
+    "GOT": { "source": "theintrodb", "tmdb_id": 1399 },
+    "Игра престолов": { "source": "theintrodb", "tmdb_id": 1399 }
+  }
+}
