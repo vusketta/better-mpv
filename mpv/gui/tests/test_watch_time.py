@@ -292,7 +292,7 @@ class WatchTimeTests(unittest.TestCase):
             settings = load_settings(config_dir, state_dir)
 
             self.assertEqual(settings["watch_time"]["ledger_file"], "~~state/custom/watch.jsonl")
-            self.assertEqual(settings["watch_time_file"], str(state_dir / "custom" / "watch.jsonl"))
+            self.assertEqual(settings["watch_time_file"], str((state_dir / "custom" / "watch.jsonl").resolve()))
 
     def test_watch_time_script_records_real_mpv_playback(self):
         mpv = os.environ.get("BETTER_MPV_MPV_EXE") or shutil.which("mpv")
