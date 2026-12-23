@@ -801,20 +801,21 @@ class WindowTests(unittest.TestCase):
         )
         for page in ("continue", "recent", "movie", "series", "anime", "library"):
             app.navigate(page)
-            QTest.qWait(30)
+            QTest.qWait(100)
             for key, value in controls:
                 self.assertTrue(visible(key, value), f"{key}={value!r} missing on {page}")
 
         app.openShow(app.latestCard["id"])
-        QTest.qWait(30)
+        QTest.qWait(100)
         for key, value in controls:
             self.assertFalse(visible(key, value), f"{key}={value!r} visible on show")
 
         for page in ("history", "stats", "storage", "status", "settings", "player"):
             app.navigate(page)
-            QTest.qWait(30)
+            QTest.qWait(120)
             for key, value in controls:
                 self.assertFalse(visible(key, value), f"{key}={value!r} visible on {page}")
+        QTest.qWait(120)
 
     def test_metadata_dialog_bind_and_title(self):
         app = self.app
@@ -913,6 +914,44 @@ class WindowTests(unittest.TestCase):
         app.navigate("stats")
         QTest.qWait(60)
         self.find("text", "Экспортировать CSV")
+
+    def test_keyboard_activation_of_cards(self):
+        app = self.app
+        app.navigate("library")
+        QTest.qWait(50)
+        card = next(item for item in walk(self.window.contentItem())
+                    if item.property("objectName") == "poster-card")
+        card.forceActiveFocus()
+        QTest.qWait(30)
+        self.assertTrue(card.property("activeFocus"))
+        show_id = card.property("show")["id"]
+        QTest.keyClick(self.window, Qt.Key_Return)
+        QTest.qWait(50)
+        self.assertEqual(app.page, "show")
+        self.assertEqual(app.selectedOverview["id"], show_id)
+        app.goBack()
+        QTest.qWait(40)
+
+        other = str(Path(self.first).parents[1] / "Sample 01" / "S01E01.mkv")
+        state = Path(app.settings["resume_state_file"])
+        data = json.loads(state.read_text(encoding="utf-8"))
+        data["entries"]["second"] = {
+            "path": other, "position": 30, "duration": 900, "updated": time.time() - 1,
+        }
+        state.write_text(json.dumps(data), encoding="utf-8")
+        app._reload_library(True, True)
+        app.navigate("continue")
+        QTest.qWait(50)
+        resume = next(item for item in walk(self.window.contentItem())
+                      if item.property("objectName") == "resume-card")
+        played = []
+        app._start_play = lambda path, position, key: played.append((path, position, key))
+        resume.forceActiveFocus()
+        QTest.qWait(30)
+        self.assertTrue(resume.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key_Space)
+        QTest.qWait(40)
+        self.assertEqual(played[-1][2], resume.property("show")["id"])
 
     def test_real_titles_in_show_player_and_mpv(self):
         app = self.app

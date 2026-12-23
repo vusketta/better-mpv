@@ -5,6 +5,17 @@ import 'theme.js' as T
 Rectangle {
     id: root
     property var show: ({})
+    objectName: 'resume-card'
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: 'Продолжить: ' + title
+    Keys.onReturnPressed: activate()
+    Keys.onEnterPressed: activate()
+    Keys.onSpacePressed: activate()
+
+    function activate() {
+        if (root.show && root.show.id) app.playShow(root.show.id)
+    }
 
     readonly property var pr: show && show.progress ? show.progress : ({})
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
@@ -126,5 +137,16 @@ Rectangle {
             flatStyle: true
             onClicked: app.openShow(root.show.id)
         }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: T.radiusLg + 3
+        color: T.transparent
+        border.width: 2
+        border.color: app.theme.colors.accent
+        visible: root.activeFocus
+        z: 10
     }
 }

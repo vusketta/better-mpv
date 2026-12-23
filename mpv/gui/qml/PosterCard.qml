@@ -1,9 +1,22 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import 'theme.js' as T
 
 Item {
     id: card
     property var show: ({})
+    property bool hovered: false
+    objectName: 'poster-card'
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: 'Открыть: ' + title
+    Keys.onReturnPressed: activate()
+    Keys.onEnterPressed: activate()
+    Keys.onSpacePressed: activate()
+
+    function activate() {
+        if (card.show && card.show.id) app.openShow(card.show.id)
+    }
 
     readonly property var pr: show && show.progress ? show.progress : null
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
@@ -69,6 +82,7 @@ Item {
     }
 
     Text {
+        id: titleText
         textFormat: Text.PlainText
         width: parent.width
         y: art.height + 10
@@ -82,6 +96,7 @@ Item {
     }
 
     Text {
+        id: subText
         textFormat: Text.PlainText
         width: parent.width
         y: art.height + 36
@@ -93,10 +108,26 @@ Item {
         maximumLineCount: 1
     }
 
+    Rectangle {
+        anchors.fill: parent
+        radius: T.radiusLg
+        color: T.transparent
+        border.width: 2
+        border.color: app.theme.colors.accent
+        visible: card.activeFocus
+        z: 10
+    }
+
     MouseArea {
+        id: mouseArea
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: app.openShow(card.show.id)
+        onEntered: card.hovered = true
+        onExited: card.hovered = false
+        onClicked: card.activate()
+        ToolTip.visible: card.hovered && card.title.length > 0
+        ToolTip.text: card.title + (subText.text ? '\n' + subText.text : '')
+        ToolTip.delay: 500
     }
 }

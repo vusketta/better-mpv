@@ -31,6 +31,8 @@ Rectangle {
             : Math.min(50, Math.floor((rail.height - 255) / 12))
         padding: 0
         hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        activeFocusOnTab: true
         Accessible.name: text + (count >= 0 ? ' (' + count + ')' : '')
         ToolTip.visible: hovered && rail.compact
         ToolTip.text: Accessible.name
@@ -46,7 +48,7 @@ Rectangle {
                     : entry.chosen ? app.theme.colors.tint
                     : entry.hovered ? app.theme.colors.raisedHover : T.transparent)
             border.width: entry.visualFocus ? 2 : 0
-            border.color: app.theme.colors.accent
+            border.color: rail.cinema && entry.chosen ? app.theme.colors.accentInk : app.theme.colors.accent
         }
         contentItem: RowLayout {
             spacing: rail.cinema ? 7 : 9
