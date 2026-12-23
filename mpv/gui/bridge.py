@@ -119,6 +119,7 @@ class ControlBridge(PersonalBridge):
     _thumbResult = Signal(object)
     statusChanged = Signal()
     metaChanged = Signal()
+    titleSuggestionsReady = Signal(str, str, "QVariantList")
     loadingChanged = Signal()
     libraryErrorChanged = Signal()
     busyChanged = Signal()
@@ -1556,6 +1557,68 @@ class ControlBridge(PersonalBridge):
         self._sync_metadata_state(self.tmdb.generation)
         self.toast.emit("Привязка метаданных сброшена", "success")
         return True
+
+    def _local_title_suggestions(self, query: str, kind: str) -> list[dict[str, Any]]:
+        needle = query.casefold()
+        matches = []
+        seen = set()
+        for view in self._all_views:
+            if str(view.get("kind") or "") != kind:
+                continue
+            title = str(view.get("displayTitle") or view.get("folder") or "").strip()
+            key = title.casefold()
+            if not title or key in seen or needle not in key:
+                continue
+            seen.add(key)
+            matches.append({
+                "title": title,
+                "year": str(view.get("yearText") or ""),
+                "originalTitle": str(view.get("originalTitle") or ""),
+                "source": "library",
+            })
+        matches.sort(key=lambda item: (0 if item["title"].casefold().startswith(needle) else 1,
+                                       item["title"].casefold()))
+        return matches[:4]
+
+    @Slot(str, str)
+    def requestTitleSuggestions(self, query: str, kind: str) -> None:
+        query = str(query or "").strip()
+        kind = str(kind or "series")
+        if kind not in ("series", "anime", "movie"):
+            kind = "series"
+        if not query:
+            self.titleSuggestionsReady.emit("", kind, [])
+            return
+        local = self._local_title_suggestions(query, kind)
+        self.titleSuggestionsReady.emit(query, kind, list(local))
+        if len(query) < 2:
+            return
+
+        def worker() -> None:
+            try:
+                remote = self.tmdb.search_titles(query, kind)
+            except Exception:  # noqa: BLE001
+                remote = []
+            merged = []
+            seen = set()
+            for item in list(local) + list(remote):
+                title = str(item.get("title") or "").strip()
+                key = title.casefold()
+                if not title or key in seen:
+                    continue
+                seen.add(key)
+                merged.append({
+                    "title": title,
+                    "year": str(item.get("year") or ""),
+                    "originalTitle": str(item.get("originalTitle") or ""),
+                    "source": str(item.get("source") or "tmdb"),
+                })
+                if len(merged) >= 4:
+                    break
+            if merged != local and not self._closing:
+                self.titleSuggestionsReady.emit(query, kind, merged)
+
+        threading.Thread(target=worker, name="title-suggestions", daemon=True).start()
 
     @staticmethod
     def _manual_url(raw: str) -> str | None:

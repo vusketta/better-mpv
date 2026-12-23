@@ -18,8 +18,41 @@ Popup {
     property bool watched: false
     property bool confirmDelete: false
     property var info: ({})
+    property var suggestions: []
+    property int suggestionIndex: 0
+    property bool suggestionsOpen: false
+    property string suggestionQuery: ''
+    property string suggestionKind: ''
+
+    function clearSuggestions() {
+        suggestionTimer.stop()
+        suggestions = []
+        suggestionIndex = 0
+        suggestionsOpen = false
+        suggestionQuery = ''
+        suggestionKind = ''
+    }
+
+    function requestSuggestions() {
+        var text = titleField.text.trim()
+        clearSuggestions()
+        if (text.length < 1 || !visible) return
+        suggestionTimer.restart()
+    }
+
+    function applySuggestion(index) {
+        if (index < 0 || index >= suggestions.length) return
+        var item = suggestions[index]
+        if (!item || !item.title) return
+        titleField.text = String(item.title)
+        titleField.cursorPosition = titleField.text.length
+        confirmDelete = false
+        clearSuggestions()
+        titleField.forceActiveFocus()
+    }
 
     function openFor(id) {
+        clearSuggestions()
         entryId = String(id || '')
         var entry = entryId ? (app.manualEntry(entryId) || ({})) : ({})
         info = entry
@@ -33,6 +66,8 @@ Popup {
         confirmDelete = false
         open()
     }
+
+    onClosed: clearSuggestions()
 
     function save() {
         if (app.saveManualEntry(entryId, kind, titleField.text, urlField.text, watched)) {
@@ -48,6 +83,41 @@ Popup {
         if (app.deleteManualEntry(entryId)) close()
     }
 
+    Timer {
+        id: suggestionTimer
+        interval: 220
+        repeat: false
+        onTriggered: {
+            var text = titleField.text.trim()
+            if (!dialog.visible || !text.length) {
+                dialog.clearSuggestions()
+                return
+            }
+            dialog.suggestionQuery = text
+            dialog.suggestionKind = dialog.kind
+            app.requestTitleSuggestions(text, dialog.kind)
+        }
+    }
+    Connections {
+        target: app
+        function onTitleSuggestionsReady(query, kind, items) {
+            if (!dialog.visible || query !== dialog.suggestionQuery || kind !== dialog.suggestionKind) return
+            if (titleField.text.trim() !== query || dialog.kind !== kind) return
+            var list = []
+            var source = items || []
+            for (var i = 0; i < source.length; i++) {
+                var item = source[i] || ({})
+                list.push({
+                    title: String(item.title || ''),
+                    year: String(item.year || ''),
+                    originalTitle: String(item.originalTitle || ''),
+                })
+            }
+            dialog.suggestions = list
+            dialog.suggestionIndex = 0
+            dialog.suggestionsOpen = list.length > 0
+        }
+    }
     Overlay.modal: Rectangle { color: app.theme.colors.overlay }
     background: Rectangle {
         color: app.theme.colors.panelAlt
@@ -93,7 +163,12 @@ Popup {
                     required property var modelData
                     text: modelData.label
                     checked: dialog.kind === modelData.value
-                    onClicked: dialog.kind = modelData.value
+                    onClicked: {
+                        if (dialog.kind === modelData.value) return
+                        dialog.kind = modelData.value
+                        dialog.confirmDelete = false
+                        dialog.requestSuggestions()
+                    }
                 }
             }
         }
@@ -109,13 +184,98 @@ Popup {
             placeholderTextColor: app.theme.colors.muted
             maximumLength: 200
             selectByMouse: true
-            onTextEdited: dialog.confirmDelete = false
-            onAccepted: dialog.save()
-            Keys.onEscapePressed: dialog.close()
+            onTextEdited: {
+                dialog.confirmDelete = false
+                dialog.requestSuggestions()
+            }
+            onAccepted: {
+                if (dialog.suggestionsOpen && dialog.suggestions.length > 0) {
+                    dialog.applySuggestion(dialog.suggestionIndex)
+                } else {
+                    dialog.save()
+                }
+            }
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Down && dialog.suggestionsOpen && dialog.suggestions.length > 0) {
+                    dialog.suggestionIndex = Math.min(dialog.suggestions.length - 1, dialog.suggestionIndex + 1)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Up && dialog.suggestionsOpen && dialog.suggestions.length > 0) {
+                    dialog.suggestionIndex = Math.max(0, dialog.suggestionIndex - 1)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Tab && dialog.suggestionsOpen && dialog.suggestions.length > 0) {
+                    dialog.applySuggestion(dialog.suggestionIndex)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Escape) {
+                    if (dialog.suggestionsOpen) {
+                        dialog.clearSuggestions()
+                        event.accepted = true
+                    } else {
+                        dialog.close()
+                    }
+                }
+            }
             background: Rectangle {
                 radius: 12
                 color: app.theme.colors.bg
                 border.color: titleField.activeFocus ? app.theme.colors.accent : app.theme.colors.raised
+            }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? suggestionColumn.implicitHeight + 8 : 0
+            visible: dialog.suggestionsOpen && dialog.suggestions.length > 0
+            radius: 12
+            color: app.theme.colors.panel
+            border.color: app.theme.colors.raised
+            clip: true
+            Column {
+                id: suggestionColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 4
+                spacing: 2
+                Repeater {
+                    model: dialog.suggestions
+                    delegate: Rectangle {
+                        id: suggestionRow
+                        required property int index
+                        required property var modelData
+                        width: suggestionColumn.width
+                        height: 42
+                        radius: 8
+                        color: index === dialog.suggestionIndex ? app.theme.colors.raised : "transparent"
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                text: String(modelData.title || '')
+                                color: app.theme.colors.ink
+                                font.family: T.family
+                                font.pixelSize: 14
+                                elide: Text.ElideRight
+                                textFormat: Text.PlainText
+                            }
+                            Text {
+                                visible: !!modelData.year
+                                text: String(modelData.year || '')
+                                color: app.theme.colors.muted
+                                font.family: T.family
+                                font.pixelSize: 12
+                            }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onEntered: dialog.suggestionIndex = suggestionRow.index
+                            onClicked: dialog.applySuggestion(suggestionRow.index)
+                        }
+                    }
+                }
             }
         }
         TextField {

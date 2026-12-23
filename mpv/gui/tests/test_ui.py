@@ -1077,3 +1077,37 @@ class WindowTests(unittest.TestCase):
         self.wait_for(lambda: app.journal.manual_entry(entry_id) is None)
         QTest.qWait(50)
         self.assertEqual(app.counts["all"], 18)
+
+    def test_manual_title_suggestions_and_tab_autocomplete(self):
+        app = self.app
+        app.tmdb.search_titles = lambda query, kind: [
+            {"id": 501, "title": "Игра престолов", "originalTitle": "Game of Thrones",
+             "year": "2011", "overview": ""},
+            {"id": 502, "title": "Игра в кальмара", "originalTitle": "Squid Game",
+             "year": "2021", "overview": ""},
+        ]
+        app.navigate("library")
+        QTest.qWait(50)
+        self.click(self.find("objectName", "manual-add"))
+        QTest.qWait(40)
+        field = self.find("placeholderText", "Название")
+        field.forceActiveFocus()
+        QTest.qWait(30)
+        QTest.keyClick(self.window, Qt.Key_I)
+        QTest.keyClick(self.window, Qt.Key_G)
+        deadline = time.monotonic() + 4
+        while not any(item.property("text") == "Игра в кальмара"
+                      for item in walk(self.window.contentItem())):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+            QTest.qWait(40)
+        self.assertTrue(field.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key_Down)
+        QTest.qWait(30)
+        QTest.keyClick(self.window, Qt.Key_Tab)
+        QTest.qWait(50)
+        self.assertEqual(field.property("text"), "Игра в кальмара")
+        self.click(self.find("text", "Добавить"))
+        self.wait_for(lambda: any(
+            entry["title"] == "Игра в кальмара" for entry in app.journal.manual_entries()
+        ))
