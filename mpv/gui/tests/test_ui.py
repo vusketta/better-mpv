@@ -259,6 +259,8 @@ class WindowTests(unittest.TestCase):
         key = app.latestCard["id"]
         app.navigate("library")
         QTest.qWait(50)
+        self.assertFalse(any(item.property("field") == "quality" or item.property("text") == "Качество"
+                             for item in walk(self.window.contentItem())))
         self.click(self.find("text", "Просмотр"))
         self.click(self.find("text", "В процессе"))
         self.assertEqual(app.librarySize, 1)

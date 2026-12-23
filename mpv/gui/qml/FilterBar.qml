@@ -51,14 +51,12 @@ RowLayout {
         }
         ToolTip.visible: hovered
         ToolTip.delay: 700
-        ToolTip.text: field === 'quality' ? (app.canProbe ? 'По названиям файлов и папок, иначе по первой серии' : 'По названиям файлов и папок')
-            : field === 'genre' || field === 'year' || field === 'rating' ? 'По данным TMDB' : text
+        ToolTip.text: field === 'genre' || field === 'year' || field === 'rating' ? 'По данным TMDB' : text
     }
     Facet { field: 'status'; caption: 'Просмотр'; choices: ['Не начато','В процессе','Просмотрено'] }
     Facet { field: 'genre'; caption: 'Жанр'; choices: app.facets.genre || [] }
     Facet { field: 'year'; caption: 'Год'; choices: app.facets.year || [] }
     Facet { field: 'rating'; caption: 'Рейтинг'; choices: ['5+','6+','7+','8+','9+'] }
-    Facet { field: 'quality'; spinning: app.probing; glyph: spinning ? 'autorenew' : ''; caption: 'Качество'; choices: ['2160p','1440p','1080p','720p','576p','480p'] }
     Facet { field: 'collection'; caption: 'Коллекция'; choices: Object.keys(app.collections).sort() }
     IconButton { visible: app.features.collections; glyph: 'collections_bookmark'; hint: 'Управление коллекциями'; onClicked: groups.open() }
     Collections { id: groups }
