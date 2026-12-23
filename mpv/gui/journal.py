@@ -2,6 +2,8 @@
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -362,7 +364,15 @@ class Journal:
                     changed = True
         return changed
 
-    def history(self, views, limit):
+    @staticmethod
+    def _history_bounds(date_from, date_to):
+        start = _parse_day(date_from) if date_from else None
+        end = _parse_day(date_to) if date_to else None
+        if start and end and start > end:
+            start, end = end, start
+        return start, end
+
+    def history(self, views, limit, date_from=None, date_to=None, kind="all"):
         rows = []
         titles = {}
         for view in (views or {}).values():
@@ -371,12 +381,21 @@ class Journal:
                     title = str(ep.get("episodeTitle") or "").strip()
                     if title:
                         titles[normalize_key(ep.get("path"))] = title
+        start_day, end_day = self._history_bounds(date_from, date_to)
+        wanted_kind = kind if kind in ("series", "anime", "movie") else "all"
         with self.db() as db:
             for series, title, label, path, start, seconds, done in db.execute(
                     "SELECT series,title,label,path,started,seconds,finished FROM sessions "
-                    "ORDER BY started DESC, id DESC LIMIT ?", (limit + 1,)):
+                    "ORDER BY started DESC, id DESC"):
                 stamp = datetime.fromtimestamp(start)
+                day = stamp.date()
+                if start_day and day < start_day:
+                    continue
+                if end_day and day > end_day:
+                    continue
                 view = views.get(series, {})
+                if wanted_kind != "all" and view.get("kind") != wanted_kind:
+                    continue
                 ep_title = titles.get(normalize_key(path)) if path else ""
                 display_label = str(label or "")
                 if ep_title and ep_title != display_label:
@@ -385,7 +404,36 @@ class Journal:
                                  day=stamp.strftime("%d.%m.%Y"), clock=stamp.strftime("%H:%M"),
                                  duration=elapsed(seconds), finished=bool(done),
                                  poster=view.get("posterUrl", ""), available=bool(view)))
+                if len(rows) > limit:
+                    break
         return dict(rows=rows[:limit], more=len(rows) > limit)
+
+    def stats_csv(self, views):
+        groups = {}
+        with self.db() as db:
+            for series, title, started, seconds in db.execute(
+                    "SELECT series,title,started,seconds FROM sessions ORDER BY started"):
+                seconds = _finite(seconds)
+                if seconds <= 0:
+                    continue
+                day = datetime.fromtimestamp(started).strftime("%Y-%m-%d")
+                view = (views or {}).get(series, {})
+                key = (day, str(series or ""))
+                entry = groups.get(key)
+                if entry is None:
+                    kinds = {"movie": "Фильм", "anime": "Аниме", "series": "Сериал"}
+                    entry = groups[key] = {
+                        "title": str(view.get("displayTitle") or title or "Без названия"),
+                        "kind": kinds.get(view.get("kind"), "Другое"),
+                        "seconds": 0.0,
+                    }
+                entry["seconds"] += seconds
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+        writer.writerow(["Дата", "Название", "Тип", "Секунды", "Время"])
+        for (day, _), entry in sorted(groups.items(), key=lambda item: (item[0][0], item[1]["title"].casefold())):
+            writer.writerow([day, entry["title"], entry["kind"], round(entry["seconds"], 1), elapsed(entry["seconds"])])
+        return "\ufeff" + output.getvalue()
 
     def stats(self, views, today=None):
         today = today or date.today()

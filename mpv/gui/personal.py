@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+from datetime import date
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
@@ -47,6 +48,9 @@ class PersonalBridge(QObject):
         self._countdown = {}
         self._last_scan = time.monotonic()
         self._history_limit = 100
+        self._history_from = ""
+        self._history_to = ""
+        self._history_kind = "all"
         self._probe = shutil.which("ffprobe")
         self._qualities = {}
         self._probing = False
@@ -340,7 +344,34 @@ class PersonalBridge(QObject):
 
     @Property("QVariantMap", notify=activityChanged)
     def history(self):
-        return self.journal.history(self._by_id, self._history_limit)
+        return self.journal.history(self._by_id, self._history_limit,
+                                    self._history_from, self._history_to, self._history_kind)
+
+    @Property("QVariantMap", notify=activityChanged)
+    def historyFilter(self):
+        return dict({"from": self._history_from, "to": self._history_to, "kind": self._history_kind})
+
+    @Slot(str, str, str)
+    def setHistoryFilter(self, date_from, date_to, kind):
+        def valid(value):
+            value = str(value or "").strip()
+            if not value:
+                return ""
+            try:
+                return date.fromisoformat(value).isoformat()
+            except ValueError:
+                return ""
+        start, end = valid(date_from), valid(date_to)
+        if start and end and start > end:
+            start, end = end, start
+        kind = str(kind or "all")
+        if kind not in ("all", "series", "anime", "movie"):
+            kind = "all"
+        if (start, end, kind) == (self._history_from, self._history_to, self._history_kind):
+            return
+        self._history_from, self._history_to, self._history_kind = start, end, kind
+        self._history_limit = 100
+        self.activityChanged.emit()
 
     @Slot()
     def moreHistory(self):

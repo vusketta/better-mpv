@@ -875,6 +875,45 @@ class WindowTests(unittest.TestCase):
         self.find("text", "Экспортировать копию")
         self.find("text", "Восстановить из копии")
 
+    def test_history_filters_and_stats_csv_controls(self):
+        app = self.app
+        show_id = app.latestCard["id"]
+        started = time.time() - 120
+        day = time.strftime("%Y-%m-%d", time.localtime(started))
+        with app.journal.db() as db:
+            db.execute("DELETE FROM sessions")
+            db.execute(
+                "INSERT INTO sessions(path,series,title,label,started,seconds,day,finished,source_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (normalize_key(self.first), show_id, "Sample 00", "S01E01", started, 60.0, day, 0, "ui-history-1"),
+            )
+        app.activityChanged.emit()
+        app.navigate("history")
+        QTest.qWait(60)
+        self.find("text", "Sample 00")
+        self.click(self.find("objectName", "history-kind-movie"))
+        self.wait_for(lambda: app.historyFilter["kind"] == "movie")
+        self.find("text", "Ничего не найдено")
+        self.click(self.find("objectName", "history-kind-series"))
+        self.wait_for(lambda: app.historyFilter["kind"] == "series")
+        self.find("text", "Sample 00")
+        from_field = self.find("objectName", "history-date-from")
+        from_field.setProperty("text", "2099-01-01")
+        to_field = self.find("objectName", "history-date-to")
+        to_field.setProperty("text", "2099-12-31")
+        self.click(self.find("objectName", "history-apply"))
+        self.wait_for(lambda: app.historyFilter["from"] == "2099-01-01")
+        self.assertFalse(app.history["rows"])
+        self.find("text", "Ничего не найдено")
+        self.click(self.find("text", "Сбросить фильтр"))
+        self.wait_for(lambda: app.historyFilter["kind"] == "all")
+        QTest.qWait(40)
+        self.assertEqual(app.historyFilter, {"from": "", "to": "", "kind": "all"})
+        self.find("text", "Sample 00")
+        app.navigate("stats")
+        QTest.qWait(60)
+        self.find("text", "Экспортировать CSV")
+
     def test_real_titles_in_show_player_and_mpv(self):
         app = self.app
         show_id = app.latestCard["id"]

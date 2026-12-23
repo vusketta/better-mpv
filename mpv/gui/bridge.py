@@ -1623,6 +1623,33 @@ class ControlBridge(PersonalBridge):
         self.toast.emit("Данные восстановлены", "success")
         return True
 
+    @Slot(str, result=bool)
+    def exportStatisticsCsv(self, path: str) -> bool:
+        target = self._backup_local_path(path)
+        error = "Не удалось сохранить статистику в CSV. Проверьте путь и права доступа."
+        tmp = target + ".tmp" if target else ""
+        try:
+            if not target:
+                raise ValueError("Не указан путь для CSV")
+            text = self.journal.stats_csv(self._by_id)
+            parent = os.path.dirname(target)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+            os.replace(tmp, target)
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            self.logger.exception("statistics CSV export failed: %s", target)
+            if tmp and os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            self.toast.emit(error, "error")
+            return False
+        self.toast.emit("Статистика экспортирована в CSV", "success")
+        return True
+
     def _restore_backup_state(self) -> None:
         saved = self.journal.options
         saved_features = saved.get("features") if isinstance(saved.get("features"), dict) else {}
@@ -1639,6 +1666,9 @@ class ControlBridge(PersonalBridge):
         self._style_path = ""
         self._level_path = ""
         self._history_limit = 100
+        self._history_from = ""
+        self._history_to = ""
+        self._history_kind = "all"
         self.tmdb.allow_downloads(features.get("online", True))
         self._apply_style()
         self._sync_levels(self._player_raw)

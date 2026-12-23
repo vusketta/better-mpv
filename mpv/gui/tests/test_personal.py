@@ -394,6 +394,63 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual(app.theme.themeId, "discord")
         self.assertFalse(app.importBackup(str(self.root / "missing-backup.json")))
 
+    def test_history_filters_and_statistics_csv(self):
+        app = self.app
+        films = self.root / "Films"
+        films.mkdir()
+        movie = films / "Cinema.Film.2024.1080p.mkv"
+        movie.touch()
+        app.saveLibraryFolders([
+            dict(path=str(self.root / "Media"), kind="series"),
+            dict(path=str(films), kind="movie"),
+        ])
+        movie_id = next(view["id"] for view in app._by_id.values() if view["kind"] == "movie")
+        stamp = lambda y, m, d, h, minute: time.mktime((y, m, d, h, minute, 0, 0, 0, -1))
+        with app.journal.db() as db:
+            db.execute("DELETE FROM sessions")
+            db.executemany(
+                "INSERT INTO sessions(path,series,title,label,started,seconds,day,finished,source_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                [
+                    (normalize_key(self.paths[0]), self.key, "Test", "S01E01 · Первая",
+                     stamp(2024, 1, 10, 12, 0), 120.0, "2024-01-10", 0, "filter-series-1"),
+                    (normalize_key(str(movie)), movie_id, "Cinema Film", "Фильм",
+                     stamp(2024, 2, 15, 18, 30), 300.0, "2024-02-15", 1, "filter-movie-1"),
+                    (normalize_key(self.paths[1]), self.key, "Test", "S01E02 · Вторая",
+                     stamp(2024, 2, 20, 21, 15), 60.0, "2024-02-20", 0, "filter-series-2"),
+                ],
+            )
+        app.activityChanged.emit()
+        self.assertEqual(app.history["rows"][0]["day"], "20.02.2024")
+        app.setHistoryFilter("2024-02-01", "2024-02-29", "all")
+        rows = app.history["rows"]
+        self.assertEqual([row["day"] for row in rows], ["20.02.2024", "15.02.2024"])
+        self.assertEqual(app.historyFilter, {"from": "2024-02-01", "to": "2024-02-29", "kind": "all"})
+        app.setHistoryFilter("", "", "movie")
+        self.assertEqual(len(app.history["rows"]), 1)
+        self.assertTrue(app.history["rows"][0]["finished"])
+        self.assertEqual(app.history["rows"][0]["label"], "Фильм")
+        app.setHistoryFilter("", "", "series")
+        self.assertEqual(len(app.history["rows"]), 2)
+        app.setHistoryFilter("2024-02-29", "2024-02-01", "all")
+        self.assertEqual(app.historyFilter["from"], "2024-02-01")
+        self.assertEqual(len(app.history["rows"]), 2)
+        app.setHistoryFilter("bad-date", "", "anime")
+        self.assertEqual(app.history["rows"], [])
+        app.setHistoryFilter("", "", "all")
+        self.assertEqual(len(app.history["rows"]), 3)
+
+        csv_path = self.root / "stats.csv"
+        self.assertTrue(app.exportStatisticsCsv(str(csv_path)))
+        raw = csv_path.read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+        lines = raw.decode("utf-8-sig").splitlines()
+        self.assertEqual(lines[0], "Дата;Название;Тип;Секунды;Время")
+        self.assertIn("2024-01-10;Test;Сериал;120.0;2 мин", lines)
+        self.assertIn("2024-02-20;Test;Сериал;60.0;1 мин", lines)
+        self.assertTrue(any(line.startswith("2024-02-15;") and line.endswith(";Фильм;300.0;5 мин") for line in lines))
+        self.assertFalse(app.exportStatisticsCsv(""))
+
     def test_autoplay_plan_sleep_and_end(self):
         app = self.app
         commands = []

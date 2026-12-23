@@ -1,12 +1,22 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs as Dialogs
 import 'theme.js' as T
 
 ColumnLayout {
     id: page
     readonly property var dataSet: app.statistics
     spacing: 22
+    RowLayout {
+        Layout.fillWidth: true
+        Item { Layout.fillWidth: true }
+        UiButton {
+            glyph: 'storage'
+            text: 'Экспортировать CSV'
+            onClicked: csvPicker.open()
+        }
+    }
     component Copy: Text {
         font.family: T.family; color: app.theme.colors.ink; font.pixelSize: 15
         textFormat: Text.PlainText
@@ -129,5 +139,13 @@ ColumnLayout {
             }
             Copy { Layout.preferredWidth: 115; horizontalAlignment: Text.AlignRight; text: modelData.duration }
         }
+    }
+    Dialogs.FileDialog {
+        id: csvPicker
+        title: 'Сохранить статистику'
+        fileMode: Dialogs.FileDialog.SaveFile
+        nameFilters: ['CSV (*.csv)']
+        defaultSuffix: 'csv'
+        onAccepted: app.exportStatisticsCsv(selectedFile.toString())
     }
 }
