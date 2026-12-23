@@ -331,6 +331,69 @@ class PersonalTests(unittest.TestCase):
         self.assertTrue(app.history["rows"])
         self.assertEqual(app._resume_target(self.paths[0])[0],4)
 
+    def test_backup_export_restore_and_validation(self):
+        app = self.app
+        backup = self.root / "backup.json"
+        self.assertTrue(app.setTheme("discord"))
+        app.setRewind(10)
+        app.setAutoplay(False)
+        app.setFeature("night", False)
+        self.assertTrue(app.editCollection("create", "", "Избранное"))
+        self.assertTrue(app.editCollection("toggle", "Избранное", self.key))
+        hit = app._episode_index[normalize_key(self.paths[0])]
+        raw = dict(default_state(), path=self.paths[0], connected=True, idle=False, duration=500)
+        start = time.time() - 30
+        for offset in range(3):
+            app.journal.sample(dict(raw, position=10 + offset), hit, "Synthetic", now=start + offset)
+        app.journal.sample(default_state(), None, "", now=start + 10)
+        app.journal.flush()
+        app.markProgress(self.key, self.paths[2], 2, True)
+        self.assertTrue(app.exportBackup(str(backup)))
+        payload = json.loads(backup.read_text(encoding="utf-8"))
+        self.assertEqual(payload["format"], "better-mpv-backup")
+        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["options"]["theme"], "discord")
+        self.assertEqual(payload["options"]["rewind"], 10)
+        self.assertFalse(payload["options"]["features"]["night"])
+        self.assertEqual(payload["options"]["collections"], {"Избранное": [self.key]})
+        self.assertEqual(len(payload["progress"]), 2)
+        self.assertEqual(payload["progress"][0]["path"], normalize_key(self.paths[0]))
+        marked = [row for row in payload["progress"] if row["path"] == normalize_key(self.paths[2])]
+        self.assertEqual(len(marked), 1)
+        self.assertTrue(marked[0]["finished"])
+        self.assertEqual(payload["sessions"][0]["title"], "Synthetic")
+        text = backup.read_text(encoding="utf-8")
+        self.assertNotIn("Bearer", text)
+        self.assertNotIn("OMDB_API_KEY", text)
+
+        app.setTheme("cinema")
+        app.setRewind(7)
+        app.setFeature("night", True)
+        app.editCollection("delete", "Избранное", "")
+        app.markProgress(self.key, self.paths[2], 2, False)
+        with app.journal.db() as conn:
+            conn.execute("DELETE FROM sessions")
+        app._reload_library()
+        self.assertEqual(app.history["rows"], [])
+        self.assertEqual(app.collections, {})
+        self.assertEqual(app._by_id[self.key]["watchedCount"], 0)
+
+        self.assertTrue(app.importBackup(str(backup)))
+        self.assertEqual(app.theme.themeId, "discord")
+        self.assertEqual(app.rewindSeconds, 10)
+        self.assertFalse(app.autoplay)
+        self.assertFalse(app.features["night"])
+        self.assertEqual(app.collections, {"Избранное": [self.key]})
+        self.assertEqual(len(app.history["rows"]), 1)
+        self.assertEqual(app.history["rows"][0]["title"], "Test")
+        self.assertEqual(app._by_id[self.key]["watchedCount"], 1)
+
+        bad = self.root / "broken-backup.json"
+        bad.write_text('{"format":"not-better-mpv","version":1}', encoding="utf-8")
+        self.assertFalse(app.importBackup(str(bad)))
+        self.assertEqual(app.theme.themeId, "discord")
+        self.assertFalse(app.importBackup(str(self.root / "missing-backup.json")))
+
     def test_autoplay_plan_sleep_and_end(self):
         app = self.app
         commands = []

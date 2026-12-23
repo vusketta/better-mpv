@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 from collections import deque
+import json
 import logging
 import math
 import os
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -26,6 +28,7 @@ from media import (
 from player import FILE_ACTIONS
 from player import PlayerError, PlayerManager, default_state
 from thumbs import ThumbnailService
+from theme import DEFAULT_THEME
 from tmdb import MetadataService, ProviderError, probe_providers
 
 LIST_PAGES = ("continue", "series", "anime", "movie", "recent", "library")
@@ -1552,6 +1555,98 @@ class ControlBridge(PersonalBridge):
         self._sync_metadata_state(self.tmdb.generation)
         self.toast.emit("Привязка метаданных сброшена", "success")
         return True
+
+    @staticmethod
+    def _backup_local_path(path: str) -> str:
+        text = str(path or "").strip()
+        if not text:
+            return ""
+        url = QUrl(text)
+        if url.isLocalFile():
+            text = url.toLocalFile()
+        elif text.lower().startswith("file:"):
+            return ""
+        return os.path.abspath(os.path.expanduser(text))
+
+    @Slot(str, result=bool)
+    def exportBackup(self, path: str) -> bool:
+        target = self._backup_local_path(path)
+        error = "Не удалось сохранить резервную копию. Проверьте путь и права доступа."
+        if not target:
+            self.toast.emit(error, "error")
+            return False
+        temp = target + ".tmp"
+        try:
+            payload = self.journal.backup_data()
+            parent = os.path.dirname(target)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(temp, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+            os.replace(temp, target)
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            self.logger.exception("backup export failed: %s", target)
+            try:
+                if os.path.exists(temp):
+                    os.remove(temp)
+            except OSError:
+                pass
+            self.toast.emit(error, "error")
+            return False
+        self.toast.emit("Резервная копия сохранена", "success")
+        return True
+
+    @Slot(str, result=bool)
+    def importBackup(self, path: str) -> bool:
+        source = self._backup_local_path(path)
+        error = "Не удалось восстановить данные из резервной копии"
+        try:
+            if not source or not os.path.isfile(source):
+                raise ValueError("Файл резервной копии не найден")
+            if os.path.getsize(source) > 25 * 1024 * 1024:
+                raise ValueError("Файл резервной копии слишком большой")
+            with open(source, "r", encoding="utf-8-sig") as handle:
+                payload = json.load(handle)
+            if not isinstance(payload, dict):
+                raise ValueError("Неверный формат резервной копии")
+            self.journal.restore(payload)
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            self.logger.exception("backup import failed: %s", source)
+            self.toast.emit(error, "error")
+            return False
+        try:
+            self._restore_backup_state()
+        except Exception:  # noqa: BLE001
+            self.logger.exception("backup state apply failed")
+            self.toast.emit("Не удалось применить восстановленные настройки", "error")
+            return False
+        self.toast.emit("Данные восстановлены", "success")
+        return True
+
+    def _restore_backup_state(self) -> None:
+        saved = self.journal.options
+        saved_features = saved.get("features") if isinstance(saved.get("features"), dict) else {}
+        features = {name: bool(saved_features.get(name, default))
+                    for name, default in self._defaults.items()}
+        self.settings["features"] = features
+        theme_id = saved.get("theme") if isinstance(saved.get("theme"), str) else DEFAULT_THEME
+        if not self._theme.set_theme(theme_id):
+            self._theme.set_theme(DEFAULT_THEME)
+        self._filters = {}
+        self._facets = {}
+        self._qualities.clear()
+        self._track_path = ""
+        self._style_path = ""
+        self._level_path = ""
+        self._history_limit = 100
+        self.tmdb.allow_downloads(features.get("online", True))
+        self._apply_style()
+        self._sync_levels(self._player_raw)
+        self._update_plan()
+        self.optionsChanged.emit()
+        self.filtersChanged.emit()
+        self.activityChanged.emit()
+        self._reload_library(force_scan=True)
 
     # ------------------------------------------------------------------
     # Действия с библиотекой

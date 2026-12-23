@@ -864,6 +864,17 @@ class WindowTests(unittest.TestCase):
             self.wait_for(lambda: not app.metadataInfo(show_id)["hasOverride"])
             self.assertEqual(app.selectedOverview["displayTitle"], raw["folder"])
 
+    def test_backup_controls_in_settings(self):
+        self.click(self.find("section", "settings"))
+        self.click(self.find("objectName", "settings-tab-0"))
+        self.assertFalse(any(item.property("text") == "Резервная копия"
+                             for item in walk(self.window.contentItem())))
+        self.click(self.find("objectName", "settings-tab-1"))
+        QTest.qWait(40)
+        self.find("text", "Резервная копия")
+        self.find("text", "Экспортировать копию")
+        self.find("text", "Восстановить из копии")
+
     def test_real_titles_in_show_player_and_mpv(self):
         app = self.app
         show_id = app.latestCard["id"]

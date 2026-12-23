@@ -1,11 +1,13 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs as Dialogs
 import QtQuick.Layouts
 import 'theme.js' as T
 
 ColumnLayout {
     id: page
     property int tab: 0
+    property string pendingBackup: ''
     spacing: 16
     readonly property var sections: [
         [
@@ -57,6 +59,39 @@ ColumnLayout {
         }
         Item { Layout.fillWidth: true }
         UiButton { visible: page.tab === 0; glyph: 'subtitles'; text: 'Стиль субтитров'; onClicked: editor.open() }
+    }
+    Rectangle {
+        visible: page.tab === 1
+        Layout.fillWidth: true
+        Layout.preferredHeight: backupCol.implicitHeight + 32
+        radius: T.radius
+        color: app.theme.colors.panel
+        border.color: app.theme.colors.raised
+        ColumnLayout {
+            id: backupCol
+            anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 18; anchors.rightMargin: 18
+            spacing: 10
+            Text {
+                text: 'Резервная копия'
+                color: app.theme.colors.ink
+                font.family: T.family; font.pixelSize: 17; font.bold: true
+            }
+            Text {
+                Layout.fillWidth: true
+                text: 'Настройки, коллекции, отметки и история в локальном JSON-файле. Видеофайлы, кэш метаданных и ключи API не копируются.'
+                color: app.theme.colors.muted
+                font.family: T.family; font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                UiButton { glyph: 'storage'; text: 'Экспортировать копию'; onClicked: exportPicker.open() }
+                UiButton { glyph: 'history'; text: 'Восстановить из копии'; onClicked: importPicker.open() }
+                Item { Layout.fillWidth: true }
+            }
+        }
     }
     ListView {
         id: list
@@ -291,6 +326,60 @@ ColumnLayout {
                                 elide: Text.ElideRight
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+    Dialogs.FileDialog {
+        id: exportPicker
+        title: 'Сохранить резервную копию'
+        fileMode: Dialogs.FileDialog.SaveFile
+        nameFilters: ['Резервная копия BetterMPV (*.json)']
+        defaultSuffix: 'json'
+        onAccepted: app.exportBackup(selectedFile.toString())
+    }
+    Dialogs.FileDialog {
+        id: importPicker
+        title: 'Открыть резервную копию'
+        fileMode: Dialogs.FileDialog.OpenFile
+        nameFilters: ['Резервная копия BetterMPV (*.json)', 'Все файлы (*)']
+        onAccepted: {
+            page.pendingBackup = selectedFile.toString()
+            confirm.open()
+        }
+    }
+    Popup {
+        id: confirm
+        parent: Overlay.overlay; anchors.centerIn: parent; focus: true; modal: true
+        width: 500; padding: 24
+        background: Rectangle { color: app.theme.colors.panelAlt; radius: 22; border.color: app.theme.colors.raisedHover }
+        Overlay.modal: Rectangle { color: app.theme.colors.overlay }
+        contentItem: ColumnLayout {
+            spacing: 16
+            Text {
+                Layout.fillWidth: true
+                text: 'Восстановить резервную копию?'
+                color: app.theme.colors.ink
+                font.family: T.family; font.pixelSize: 22; font.bold: true
+                wrapMode: Text.Wrap
+            }
+            Text {
+                Layout.fillWidth: true
+                text: 'Текущие настройки, коллекции, отметки и история будут заменены. Видеофайлы и ключи API не затрагиваются.'
+                color: app.theme.colors.muted
+                font.family: T.family; font.pixelSize: 15
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                spacing: 10
+                Item { Layout.fillWidth: true }
+                UiButton { text: 'Отмена'; onClicked: confirm.close() }
+                UiButton {
+                    primary: true
+                    text: 'Восстановить'
+                    onClicked: {
+                        if (app.importBackup(page.pendingBackup)) confirm.close()
                     }
                 }
             }

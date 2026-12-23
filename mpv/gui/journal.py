@@ -415,3 +415,173 @@ class Journal:
                     month=elapsed(sum(v for k, v in days.items() if k.startswith(month))),
                     calendar=calendar, top=top, start=start.strftime("%d.%m"), end=today.strftime("%d.%m"))
 
+    def backup_data(self) -> dict:
+        with self.db() as db:
+            options = {str(name): json.loads(value)
+                       for name, value in db.execute("SELECT name, value FROM options ORDER BY name")}
+            progress = [
+                {"path": str(path), "updated": _finite(updated), "position": max(0.0, _finite(position)),
+                 "duration": max(0.0, _finite(duration)), "finished": bool(finished)}
+                for path, updated, position, duration, finished in db.execute(
+                    "SELECT path, updated, position, duration, finished FROM progress ORDER BY path")
+            ]
+            sessions = []
+            for path, series, title, label, started, seconds, day, finished, source_id in db.execute(
+                    "SELECT path, series, title, label, started, seconds, day, finished, source_id "
+                    "FROM sessions ORDER BY started, id"):
+                parsed = _parse_day(day)
+                sessions.append({
+                    "path": str(path or ""), "series": str(series or ""), "title": str(title or ""),
+                    "label": str(label or ""), "started": _finite(started), "seconds": max(0.0, _finite(seconds)),
+                    "day": parsed.isoformat() if parsed else str(day or ""),
+                    "finished": bool(finished), "source_id": str(source_id) if source_id else None,
+                })
+        options = {name: value for name, value in options.items()
+                   if name in _BACKUP_OPTIONS or name.startswith("tracks/")}
+        return {"format": "better-mpv-backup", "version": 1, "created_at": int(time.time()),
+                "options": options, "progress": progress, "sessions": sessions}
+
+    def restore(self, payload) -> dict:
+        if not isinstance(payload, dict) or payload.get("format") != "better-mpv-backup":
+            raise ValueError("Это не резервная копия BetterMPV")
+        if payload.get("version") != 1:
+            raise ValueError("Неподдерживаемая версия резервной копии")
+        options_raw = payload.get("options", {})
+        progress_raw = payload.get("progress", [])
+        sessions_raw = payload.get("sessions", [])
+        if not isinstance(options_raw, dict) or not isinstance(progress_raw, list) or not isinstance(sessions_raw, list):
+            raise ValueError("Повреждённая резервная копия")
+        if len(progress_raw) > 50000 or len(sessions_raw) > 50000:
+            raise ValueError("Слишком большой объём данных")
+        options = _backup_options(options_raw)
+        progress = []
+        seen_paths = set()
+        for item in progress_raw:
+            if not isinstance(item, dict):
+                raise ValueError("Повреждённая запись прогресса")
+            path = normalize_key(str(item.get("path") or ""))
+            if not path or len(path) > 4096 or path in seen_paths:
+                raise ValueError("Повреждённый путь прогресса")
+            updated = _epoch(item.get("updated"), None)
+            if updated is None:
+                raise ValueError("Повреждённое время прогресса")
+            position = _finite(item.get("position"), -1.0)
+            duration = _finite(item.get("duration"), -1.0)
+            if position < 0 or duration < 0:
+                raise ValueError("Повреждённая позиция прогресса")
+            if duration > 0:
+                position = min(position, duration)
+            finished = item.get("finished")
+            if not isinstance(finished, bool):
+                raise ValueError("Повреждённая отметка прогресса")
+            seen_paths.add(path)
+            progress.append((path, updated, position, duration, int(finished)))
+        sessions = []
+        seen_sources = set()
+        for item in sessions_raw:
+            if not isinstance(item, dict):
+                raise ValueError("Повреждённая запись истории")
+            path = item.get("path")
+            series = item.get("series")
+            title = item.get("title")
+            label = item.get("label")
+            started = _epoch(item.get("started"), None)
+            if started is None or not isinstance(path, str) or not path.strip():
+                raise ValueError("Повреждённая запись истории")
+            seconds = _finite(item.get("seconds"), -1.0)
+            if seconds <= 0:
+                raise ValueError("Повреждённая длительность истории")
+            parsed = _parse_day(item.get("day"))
+            day = (parsed or datetime.fromtimestamp(started)).strftime("%Y-%m-%d")
+            finished = item.get("finished")
+            if not isinstance(finished, bool):
+                raise ValueError("Повреждённая отметка истории")
+            source_id = item.get("source_id")
+            source_id = str(source_id) if isinstance(source_id, str) and _SESSION_ID.match(source_id) else None
+            if source_id in seen_sources:
+                source_id = None
+            if source_id:
+                seen_sources.add(source_id)
+            sessions.append((
+                path[:4096], str(series or "")[:200], str(title or "")[:300], str(label or "")[:200],
+                started, seconds, day, int(finished), source_id,
+            ))
+        with self.db() as db:
+            db.execute("DELETE FROM options")
+            db.execute("DELETE FROM progress")
+            db.execute("DELETE FROM sessions")
+            db.executemany(
+                "INSERT INTO options(name, value) VALUES (?, ?)",
+                [(name, json.dumps(value, ensure_ascii=False)) for name, value in options.items()],
+            )
+            db.executemany(
+                "INSERT INTO progress(path, updated, position, duration, finished) VALUES (?, ?, ?, ?, ?)",
+                progress,
+            )
+            db.executemany(
+                "INSERT INTO sessions(path, series, title, label, started, seconds, day, finished, source_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                sessions,
+            )
+            rows = db.execute("SELECT name, value FROM options").fetchall()
+        self.options = {str(name): json.loads(value) for name, value in rows}
+        self.current = None
+        self.last = None
+        return {"options": len(options), "progress": len(progress), "sessions": len(sessions)}
+
+
+_BACKUP_OPTIONS = {"theme", "features", "sub_style", "rewind", "autoplay", "collections"}
+
+
+def _backup_json(value, limit: int = 32768):
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+    if len(encoded) > limit:
+        return None
+    return json.loads(encoded)
+
+
+def _backup_options(raw: dict) -> dict:
+    result = {}
+    for name, value in raw.items():
+        if not isinstance(name, str) or len(name) > 200:
+            continue
+        if name == "theme":
+            if isinstance(value, str) and value.strip():
+                result[name] = value.strip()[:64]
+        elif name == "features":
+            if isinstance(value, dict):
+                result[name] = {str(k): v for k, v in value.items()
+                                if isinstance(k, str) and len(k) <= 80 and isinstance(v, bool)}
+        elif name == "sub_style":
+            clean = _backup_json(value, 4096)
+            if isinstance(clean, dict):
+                result[name] = clean
+        elif name == "rewind":
+            if isinstance(value, int) and not isinstance(value, bool) and value in (0, 5, 7, 10, 15):
+                result[name] = value
+        elif name == "autoplay":
+            if isinstance(value, bool):
+                result[name] = value
+        elif name == "collections":
+            if isinstance(value, dict):
+                clean = {}
+                for title, members in value.items():
+                    if not isinstance(title, str) or not title.strip() or len(title) > 60:
+                        continue
+                    if not isinstance(members, list):
+                        continue
+                    items = []
+                    for member in members:
+                        if isinstance(member, str) and member and member not in items:
+                            items.append(member)
+                    clean[title.strip()] = items
+                result[name] = clean
+        elif name.startswith("tracks/") and len(name) <= 160:
+            clean = _backup_json(value, 32768)
+            if isinstance(clean, dict):
+                result[name] = clean
+    return result
+
