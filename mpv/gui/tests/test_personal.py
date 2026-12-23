@@ -158,6 +158,82 @@ class PersonalTests(unittest.TestCase):
         app.setFeature("movie", True)
         self.assertEqual(app.librarySize, 2)
 
+    def test_movie_continue_actions_history_and_statistics(self):
+        app = self.app
+        folder = self.root / "Films"
+        folder.mkdir()
+        movie = folder / "Synthetic.Film.2020.1080p.mkv"
+        movie.touch()
+        state = Path(app.settings["resume_state_file"])
+        state.write_text(json.dumps({"entries": {"movie": {
+            "path": str(movie), "position": 120, "duration": 600, "updated": time.time() - 3600,
+        }}}), encoding="utf-8")
+        app.saveLibraryFolders([dict(path=str(folder), kind="movie")])
+        self.assertEqual(app.counts["continue"], 1)
+        self.assertEqual(app.counts["movie"], 1)
+        card = app.latestCard
+        movie_id = card["id"]
+        self.assertEqual(card["kind"], "movie")
+        self.assertEqual(card["progress"]["cardStatus"], "20% фильма")
+        self.assertEqual(card["progress"]["primaryLabel"], "Продолжить")
+        self.assertEqual(card["progress"]["restartLabel"], "Сначала")
+        self.assertEqual(card["progress"]["showNext"], False)
+        app.openShow(movie_id)
+        self.assertEqual(app.selectedOverview["kind"], "movie")
+        self.assertEqual(app.selectedOverview["watchedCount"], 0)
+        self.assertEqual(app.selectedOverview["seasons"][0]["label"], "Фильм")
+
+        played = []
+        app._start_play = lambda path, position, key: played.append((path, position, key))
+        episode_path = app._episode_index[normalize_key(str(movie))]["episode"]["path"]
+        app.playShow(movie_id)
+        app.playEpisode(str(movie), movie_id, True)
+        self.assertEqual(played, [(episode_path, 120.0, movie_id), (episode_path, 0.0, movie_id)])
+
+        now = time.time()
+        day = time.strftime("%Y-%m-%d", time.localtime(now - 10))
+        ledger = Path(app.journal.ledger_path)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps({
+            "v": 1, "id": "movie-session", "path": str(movie),
+            "started": now - 180, "at": now - 10, "total": 180,
+            "days": {day: 180.0}, "finished": False, "position": 180.0, "duration": 600.0,
+        }) + "\n", encoding="utf-8")
+        self.assertTrue(app.journal.ingest_ledger(app._resolve_watch_time))
+        app._reload_library(True, True)
+        title = app._by_id[movie_id]["displayTitle"]
+        history = app.history
+        self.assertEqual(len(history["rows"]), 1)
+        self.assertEqual(history["rows"][0]["title"], title)
+        self.assertEqual(history["rows"][0]["label"], "Фильм")
+        stats = app.statistics
+        self.assertEqual(stats["total"], "3 мин")
+        self.assertEqual(stats["top"][0]["title"], title)
+        self.assertEqual(stats["top"][0]["duration"], "3 мин")
+        self.assertEqual(app.latestCard["progress"]["cardStatus"], "30% фильма")
+        app.openShow(movie_id)
+        self.assertEqual(app.selectedOverview["progress"]["primaryLabel"], "Продолжить")
+
+        app.markProgress(movie_id, "", -1, True)
+        self.assertEqual(app.counts["continue"], 0)
+        self.assertEqual(app.latestCard, {})
+        self.assertEqual(app.counts["movie"], 1)
+        self.assertEqual(len(app.history["rows"]), 1)
+        self.assertEqual(app.statistics["total"], "3 мин")
+        app.openShow(movie_id)
+        self.assertEqual(app.selectedOverview["watchedCount"], 1)
+        self.assertEqual(app.selectedOverview["primaryLabel"], "Смотреть сначала")
+        self.assertEqual(app.selectedOverview["progress"]["finished"], True)
+        self.assertEqual(app._resume_target(str(movie))[0], 0)
+
+        app.markProgress(movie_id, "", -1, False)
+        app._reload_library(True, True)
+        self.assertEqual(app.counts["continue"], 0)
+        self.assertEqual(app.latestCard, {})
+        app.openShow(movie_id)
+        self.assertEqual(app.selectedOverview["watchedCount"], 0)
+        self.assertFalse(app.selectedOverview["hasProgress"])
+
     def test_settings_persist_and_disable_recording(self):
         app = self.app
         for flag in ("online", "tracks", "record", "autoScan", "intro"):

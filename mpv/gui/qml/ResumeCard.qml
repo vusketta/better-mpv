@@ -69,7 +69,7 @@ Rectangle {
         anchors.bottom: art.bottom
         anchors.rightMargin: 12
         anchors.bottomMargin: 14
-        visible: root.show && root.show.id
+        visible: !!(root.show && root.show.id)
         text: root.shortLeft()
         ink: app.theme.colors.ink
     }

@@ -52,14 +52,14 @@ ColumnLayout {
         }
     }
 
-    // Hero последнего сериала
+    // Hero последнего начатого видео
     HeroBanner {
         visible: page.hasShows
         Layout.fillWidth: true
         show: app.latestCard
     }
 
-    // Остальные начатые сериалы (карусель по три карточки)
+    // Остальные начатые видео (карусель по три карточки)
     ColumnLayout {
         visible: page.otherCount > 0
         Layout.fillWidth: true

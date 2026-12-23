@@ -8,6 +8,7 @@ Item {
     signal foldersRequested()
 
     implicitHeight: 92
+    readonly property bool libraryPage: ['continue', 'recent', 'movie', 'series', 'anime', 'library'].includes(app.page)
     readonly property string trackerQueryText: {
         let query = app.search.trim()
         if (query.length > 0) return query
@@ -90,6 +91,7 @@ Item {
 
         UiButton {
             id: trackerButton
+            visible: root.libraryPage
             Layout.preferredHeight: 42
             implicitHeight: 42
             glyph: 'open_in_new'
@@ -104,6 +106,7 @@ Item {
         // Поиск по всей библиотеке
         Rectangle {
             id: searchBox
+            visible: root.libraryPage
             Layout.preferredWidth: Math.min(278, Math.max(170, root.width * 0.28))
             Layout.preferredHeight: 42
             Layout.alignment: Qt.AlignVCenter
@@ -170,6 +173,7 @@ Item {
             spinning: app.refreshBusy
             glyph: app.refreshBusy ? 'autorenew' : 'refresh'
             hint: app.refreshBusy ? 'Обновляю…' : 'Обновить данные'
+            visible: root.libraryPage
             enabled: !app.refreshBusy
             onClicked: app.manualRefresh()
         }

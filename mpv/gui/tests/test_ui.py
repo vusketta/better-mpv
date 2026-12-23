@@ -22,6 +22,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 
 from bridge import ControlBridge
+from media import normalize_key
 from player import default_state
 
 
@@ -206,6 +207,52 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(app.page, "show")
         app.goBack()
         self.assertEqual(app.page, "storage")
+
+    def test_movie_continue_hero_actions(self):
+        app = self.app
+        root = Path(self.first).parents[2]
+        series = Path(self.first).parents[1]
+        films = root / "Films"
+        films.mkdir()
+        movie = films / "Cinema.Film.2024.1080p.mkv"
+        movie.touch()
+        state = Path(app.settings["resume_state_file"])
+        data = json.loads(state.read_text(encoding="utf-8"))
+        data["entries"]["movie"] = {
+            "path": str(movie), "position": 120, "duration": 600, "updated": time.time() - 1,
+        }
+        state.write_text(json.dumps(data), encoding="utf-8")
+        app.saveLibraryFolders([
+            dict(path=str(series), kind="series"),
+            dict(path=str(films), kind="movie"),
+        ])
+        self.assertEqual(app.counts["continue"], 2)
+        self.assertEqual(app.latestCard["kind"], "movie")
+        movie_id = app.latestCard["id"]
+        movie_title = app.latestCard["displayTitle"]
+        app.navigate("continue")
+        QTest.qWait(50)
+        episode_path = app._episode_index[normalize_key(str(movie))]["episode"]["path"]
+        played = []
+        app._start_play = lambda path, position, key: played.append((path, position, key))
+        self.click(self.find("text", "Продолжить"))
+        self.assertEqual(played[-1], (episode_path, 120.0, movie_id))
+        self.click(self.find("text", "Сначала"))
+        self.assertEqual(played[-1], (episode_path, 0.0, movie_id))
+        self.click(self.find("text", "Отметить просмотренным"))
+        QTest.qWait(50)
+        self.click(self.find("text", "Просмотрено"))
+        self.wait_for(lambda: app.counts["continue"] == 1)
+        QTest.qWait(50)
+        self.assertEqual(app.counts["movie"], 1)
+        self.assertEqual(app.latestCard["kind"], "series")
+        self.assertEqual(app._by_id[movie_id]["watchedCount"], 1)
+        app.navigate("movie")
+        QTest.qWait(50)
+        self.click(self.find("title", movie_title))
+        self.assertEqual(app.selectedOverview["kind"], "movie")
+        self.assertEqual(app.selectedOverview["watchedCount"], 1)
+        self.find("text", "Смотреть сначала")
 
     def test_new_controls(self):
         app = self.app
@@ -732,13 +779,42 @@ class WindowTests(unittest.TestCase):
             QTest.qWait(40)
             self.click(self.find("text", "Искать на RuTracker"))
             self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
-            self.click(self.find("text", "RuTracker"))
-            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
+            self.assertFalse(any(
+                item.property("text") == "RuTracker" for item in walk(self.window.contentItem())
+            ))
 
             app.navigate("player")
             QTest.qWait(40)
             self.click(self.find("hint", "Искать на RuTracker"))
             self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
+
+    def test_topbar_library_controls_only_in_media_library(self):
+        app = self.app
+
+        def visible(key, value):
+            return any(item.property(key) == value for item in walk(self.window.contentItem()))
+
+        controls = (
+            ("text", "RuTracker"),
+            ("placeholderText", "Поиск по библиотеке"),
+            ("hint", "Обновить данные"),
+        )
+        for page in ("continue", "recent", "movie", "series", "anime", "library"):
+            app.navigate(page)
+            QTest.qWait(30)
+            for key, value in controls:
+                self.assertTrue(visible(key, value), f"{key}={value!r} missing on {page}")
+
+        app.openShow(app.latestCard["id"])
+        QTest.qWait(30)
+        for key, value in controls:
+            self.assertFalse(visible(key, value), f"{key}={value!r} visible on show")
+
+        for page in ("history", "stats", "storage", "status", "settings", "player"):
+            app.navigate(page)
+            QTest.qWait(30)
+            for key, value in controls:
+                self.assertFalse(visible(key, value), f"{key}={value!r} visible on {page}")
 
     def test_real_titles_in_show_player_and_mpv(self):
         app = self.app

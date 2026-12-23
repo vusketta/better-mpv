@@ -231,10 +231,20 @@ Rectangle {
                 }
                 UiButton {
                     width: Math.min(implicitWidth, parent.width)
-                    visible: root.detail && (app.features.resume || !root.pr || root.pr.resumeKind !== 'continue') && !!(root.show && root.show.restartLabel && root.show.restartLabel.length > 0)
+                    visible: !!(root.show && root.show.restartLabel && root.show.restartLabel.length > 0)
+                             && (root.detail || (root.show.kind === 'movie' && root.pr && root.pr.resumeKind === 'continue'))
+                             && (app.features.resume || !root.pr || root.pr.resumeKind !== 'continue')
                     glyph: 'restart_alt'
                     text: root.show ? String(root.show.restartLabel || '') : ''
                     onClicked: app.playEpisode(root.pr.activePath, root.show.id, true)
+                }
+                MarkButton {
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: !root.detail && app.features.marks && !!root.show && root.show.kind === 'movie'
+                             && !!root.pr && !root.pr.finished
+                    title: 'Отметить просмотренным'
+                    showKey: root.show ? String(root.show.id || '') : ''
+                    done: false
                 }
                 UiButton {
                     width: Math.min(implicitWidth, parent.width)
