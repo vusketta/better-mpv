@@ -14,6 +14,7 @@ import sqlite3
 import threading
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt, QUrl
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
@@ -1554,6 +1555,80 @@ class ControlBridge(PersonalBridge):
         self.tmdb.prefetch([raw])
         self._sync_metadata_state(self.tmdb.generation)
         self.toast.emit("Привязка метаданных сброшена", "success")
+        return True
+
+    @staticmethod
+    def _manual_url(raw: str) -> str | None:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        if len(text) > 2048:
+            return None
+        if "://" not in text:
+            text = "https://" + text
+        parsed = urlparse(text)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return None
+        return text
+
+    @Slot(str, result="QVariantMap")
+    def manualEntry(self, entry_id: str) -> dict[str, Any]:
+        return self.journal.manual_entry(str(entry_id or "")) or {}
+
+    @Slot(str, str, str, str, bool, result=str)
+    def saveManualEntry(self, entry_id: str, kind: str, title: str, url: str, watched: bool) -> str:
+        kind = str(kind or "").strip().lower()
+        if kind not in ("series", "anime", "movie"):
+            self.toast.emit("Выберите тип записи", "error")
+            return ""
+        title = str(title or "").strip()
+        if not title:
+            self.toast.emit("Введите название", "error")
+            return ""
+        title = title[:200]
+        target_url = self._manual_url(url)
+        if target_url is None:
+            self.toast.emit("Укажите корректную ссылку http(s)://…", "error")
+            return ""
+        entry_id = str(entry_id or "").strip()
+        is_update = bool(entry_id and self.journal.manual_entry(entry_id))
+        try:
+            if is_update:
+                self.journal.save_manual(entry_id, kind, title, target_url, bool(watched))
+            else:
+                entry_id = self.journal.add_manual(kind, title, target_url, bool(watched))
+        except sqlite3.Error:
+            self.logger.exception("manual entry save failed")
+            self.toast.emit("Не удалось сохранить запись", "error")
+            return ""
+        self._reload_library()
+        self.toast.emit("Запись обновлена" if is_update else "Добавлено в библиотеку", "success")
+        return entry_id
+
+    @Slot(str, result=bool)
+    def deleteManualEntry(self, entry_id: str) -> bool:
+        try:
+            removed = self.journal.delete_manual(str(entry_id or ""))
+        except sqlite3.Error:
+            self.logger.exception("manual entry delete failed")
+            self.toast.emit("Не удалось удалить запись", "error")
+            return False
+        if not removed:
+            return False
+        self._reload_library()
+        self.toast.emit("Удалено из библиотеки", "success")
+        return True
+
+    @Slot(str, result=bool)
+    def openManualUrl(self, entry_id: str) -> bool:
+        entry = self.journal.manual_entry(str(entry_id or "")) or {}
+        url = str(entry.get("url") or "").strip()
+        if not url:
+            self.toast.emit("Ссылка не указана", "error")
+            return False
+        if not links.open_url(url):
+            self.toast.emit("Не удалось открыть ссылку", "error")
+            return False
         return True
 
     @staticmethod

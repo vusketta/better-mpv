@@ -879,6 +879,18 @@ class MediaLibrary:
             else:
                 show = old[2]
             shows.append(show)
+        if getattr(self, "journal", None):
+            for entry in self.journal.manual_entries():
+                shows.append({
+                    "id": entry["id"], "folder": entry["title"], "added": entry["added"],
+                    "show_dir": "", "root": "", "kind": entry["kind"], "episode_count": 1,
+                    "seasons": [], "episodes": [], "watched_count": 1 if entry["watched"] else 0,
+                    "started_count": 0, "progress": None,
+                    "updated": entry["watched_at"] if entry["watched"] else 0,
+                    "has_progress": bool(entry["watched"]), "manual": True,
+                    "manual_url": entry["url"], "manual_watched": bool(entry["watched"]),
+                    "manual_watched_at": entry["watched_at"],
+                })
         shows.sort(key=lambda s: (-s["updated"], s["folder"].lower(), s["id"]))
         result = {
             "shows": shows,

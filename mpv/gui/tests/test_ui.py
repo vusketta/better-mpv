@@ -1023,3 +1023,57 @@ class WindowTests(unittest.TestCase):
         app.navigate("player")
         QTest.qWait(60)
         self.find("text", "8.7")
+
+    def test_manual_library_entries_ui(self):
+        app = self.app
+        app.navigate("library")
+        QTest.qWait(50)
+        self.click(self.find("objectName", "manual-add"))
+        QTest.qWait(50)
+        title = self.find("placeholderText", "Название")
+        title.setProperty("text", "Ручной сериал")
+        url = self.find("placeholderText", "Ссылка для установки (необязательно)")
+        url.setProperty("text", "example.com/install")
+        self.click(self.find("text", "Добавить"))
+        self.wait_for(lambda: len(app.journal.manual_entries()) == 1)
+        entry_id = app.journal.manual_entries()[0]["id"]
+        self.assertEqual(app.counts["all"], 19)
+
+        app.setSearch("Ручной")
+        QTest.qWait(50)
+        card = next(item for item in walk(self.window.contentItem())
+                    if item.property("objectName") == "poster-card")
+        self.assertEqual(card.property("show")["id"], entry_id)
+        self.click(card)
+        QTest.qWait(50)
+        self.assertEqual(app.page, "show")
+        self.assertTrue(app.selectedOverview["manual"])
+        self.assertEqual(app.selectedOverview["displayTitle"], "Ручной сериал")
+
+        calls = []
+        with patch("links.open_url", side_effect=lambda link: calls.append(link) or True):
+            self.click(self.find("text", "Открыть ссылку"))
+        self.assertEqual(calls[-1], "https://example.com/install")
+
+        self.click(self.find("text", "Отметить просмотренным"))
+        QTest.qWait(50)
+        self.assertTrue(app._by_id[entry_id]["manualWatched"])
+        self.find("text", "Просмотрено")
+
+        self.click(self.find("text", "Изменить"))
+        QTest.qWait(50)
+        title = self.find("placeholderText", "Название")
+        title.setProperty("text", "Обновлённый сериал")
+        self.click(self.find("text", "Сохранить"))
+        QTest.qWait(50)
+        self.assertEqual(app.selectedOverview["displayTitle"], "Обновлённый сериал")
+        self.assertEqual(app.journal.manual_entry(entry_id)["title"], "Обновлённый сериал")
+
+        self.click(self.find("text", "Изменить"))
+        QTest.qWait(50)
+        self.click(self.find("text", "Удалить"))
+        QTest.qWait(40)
+        self.click(self.find("text", "Подтвердить удаление"))
+        self.wait_for(lambda: app.journal.manual_entry(entry_id) is None)
+        QTest.qWait(50)
+        self.assertEqual(app.counts["all"], 18)

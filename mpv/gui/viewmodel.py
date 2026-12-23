@@ -497,6 +497,27 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
     season_count = len(seasons)
     rating_text = f"{float(rating):.1f}" if isinstance(rating, (int, float)) and rating else ""
     year_text = str(year) if year else ""
+    manual = bool(show.get("manual"))
+    manual_watched = bool(show.get("manual_watched"))
+    manual_url = str(show.get("manual_url") or "")
+    if manual:
+        progress = None
+        primary_label = ""
+        primary_path = ""
+        restart_label = ""
+        restart_path = ""
+        episode_count = 1
+        season_count = 0
+        episode_count_text = "Без файла"
+        season_count_text = ""
+        watched_count = 1 if manual_watched else 0
+        has_progress = manual_watched
+    else:
+        episode_count_text = ("Фильм" if movie else
+                              f"{episode_count} {plural(episode_count, 'серия', 'серии', 'серий')}")
+        season_count_text = f"{season_count} {plural(season_count, 'сезон', 'сезона', 'сезонов')}"
+        watched_count = int(show.get("watched_count") or 0)
+        has_progress = progress is not None
 
     return {
         "id": show["id"],
@@ -528,12 +549,12 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "newestLabel": newest.get("label", ""),
         "newestTitle": newest_title,
         "addedText": time.strftime("%d.%m.%Y", time.localtime(show["added"])) if show.get("added") else "",
-        "episodeCountText": "Фильм" if movie else f"{episode_count} {plural(episode_count, 'серия', 'серии', 'серий')}",
+        "episodeCountText": episode_count_text,
         "seasonCount": season_count,
-        "seasonCountText": f"{season_count} {plural(season_count, 'сезон', 'сезона', 'сезонов')}",
-        "watchedCount": int(show.get("watched_count") or 0),
+        "seasonCountText": season_count_text,
+        "watchedCount": watched_count,
         "startedCount": int(show.get("started_count") or 0),
-        "hasProgress": progress is not None,
+        "hasProgress": has_progress,
         "updated": float(show.get("updated") or 0),
         "progress": progress,
         "seasons": seasons,
@@ -541,6 +562,10 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "primaryPath": primary_path,
         "restartLabel": restart_label,
         "restartPath": restart_path,
+        "manual": manual,
+        "manualUrl": manual_url,
+        "manualWatched": manual_watched,
+        "manualStatus": "Просмотрено" if manual_watched else "Не просмотрено",
     }
 
 

@@ -451,6 +451,56 @@ class PersonalTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("2024-02-15;") and line.endswith(";Фильм;300.0;5 мин") for line in lines))
         self.assertFalse(app.exportStatisticsCsv(""))
 
+    def test_manual_entries_without_files_watched_link_and_backup(self):
+        app = self.app
+        self.assertEqual(app.saveManualEntry("", "series", "  ", "https://example.com", True), "")
+        self.assertEqual(app.saveManualEntry("", "series", "Ручной сериал", "ftp://bad", False), "")
+        series_id = app.saveManualEntry("", "series", "Ручной сериал", "example.com/watch", True)
+        anime_id = app.saveManualEntry("", "anime", "Ручное аниме", "", False)
+        movie_id = app.saveManualEntry("", "movie", "Ручной фильм", "https://example.com/movie", False)
+        self.assertTrue(series_id.startswith("manual:"))
+        self.assertEqual(app.counts["series"], 2)
+        self.assertEqual(app.counts["anime"], 1)
+        self.assertEqual(app.counts["movie"], 1)
+        self.assertEqual(app.counts["all"], 4)
+        entry = app.manualEntry(series_id)
+        self.assertEqual(entry["title"], "Ручной сериал")
+        self.assertEqual(entry["url"], "https://example.com/watch")
+        self.assertTrue(entry["watched"])
+        self.assertEqual(app._by_id[series_id]["manualStatus"], "Просмотрено")
+
+        app.setSearch("Ручно")
+        self.assertEqual(app.librarySize, 3)
+        app.clearSearch()
+        with patch("links.open_url", return_value=True) as opened:
+            self.assertTrue(app.openManualUrl(movie_id))
+            opened.assert_called_once_with("https://example.com/movie")
+        self.assertFalse(app.openManualUrl(anime_id))
+
+        app.markProgress(anime_id, "", -1, True)
+        self.assertTrue(app.manualEntry(anime_id)["watched"])
+        self.assertEqual(app._by_id[anime_id]["manualStatus"], "Просмотрено")
+        app.markProgress(anime_id, "", -1, False)
+        self.assertFalse(app.manualEntry(anime_id)["watched"])
+        self.assertEqual(app._by_id[anime_id]["manualStatus"], "Не просмотрено")
+
+        self.assertTrue(app.editCollection("create", "", "Избранное"))
+        self.assertTrue(app.editCollection("toggle", "Избранное", series_id))
+        self.assertTrue(app.deleteManualEntry(series_id))
+        self.assertEqual(app.manualEntry(series_id), {})
+        self.assertEqual(app.collections.get("Избранное"), [])
+
+        backup = self.root / "manual-backup.json"
+        self.assertTrue(app.exportBackup(str(backup)))
+        payload = json.loads(backup.read_text(encoding="utf-8"))
+        self.assertEqual(len(payload["manual"]), 2)
+        self.assertTrue(app.deleteManualEntry(movie_id))
+        self.assertTrue(app.importBackup(str(backup)))
+        self.assertEqual(app.manualEntry(movie_id)["kind"], "movie")
+        restored = self.open()
+        self.assertEqual(restored.manualEntry(anime_id)["title"], "Ручное аниме")
+        self.assertEqual(restored.counts["movie"], 1)
+
     def test_autoplay_plan_sleep_and_end(self):
         app = self.app
         commands = []

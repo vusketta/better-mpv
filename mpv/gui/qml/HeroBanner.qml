@@ -19,6 +19,7 @@ Rectangle {
     }
     function kickerText() {
         if (!show || !show.id) return ''
+        if (show.manual) return String(show.kindLabel || 'Сериал') + ' · без файла'
         if (show.kind === 'movie') return 'Фильм'
         if (detail) return show.seasonCountText + ' · ' + show.episodeCountText
         if (pr && pr.activeLabel) return String(pr.activeLabel) + ' · ' + String(show.kindLabel || 'Сериал')
@@ -143,7 +144,7 @@ Rectangle {
                 }
                 Tag {
                     width: Math.min(implicitWidth, parent.width)
-                    visible: !(root.show && root.show.kind === "movie") && !(root.show && root.show.genresText && root.show.genresText.length > 0)
+                    visible: !(root.show && root.show.kind === "movie") && !(root.show && root.show.manual) && !(root.show && root.show.genresText && root.show.genresText.length > 0)
                     text: root.show ? String(root.show.episodeCountText || '') : ''
                     ink: app.theme.colors.ink
                 }
@@ -216,6 +217,7 @@ Rectangle {
 
                 UiButton {
                     width: Math.min(implicitWidth, parent.width)
+                    visible: !(root.show && root.show.manual)
                     primary: true
                     glyph: 'play_arrow'
                     text: !app.features.resume && root.pr && root.pr.resumeKind === 'continue' ? 'Сначала' : root.pr ? (root.pr.primaryLabel || 'Смотреть') : (root.show ? (root.show.primaryLabel || 'Смотреть') : 'Смотреть')

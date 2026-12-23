@@ -62,7 +62,7 @@ ListView {
     bottomMargin: 42
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 7 }
     spacing: 8
-    model: movie ? 0 : (currentSeason.rowCount || 0)
+    model: (movie || (show && show.manual)) ? 0 : (currentSeason.rowCount || 0)
     // Небольшой запас строк без незавершённых делегатов при быстрой смене страниц.
     cacheBuffer: 0
     displayMarginBeginning: 80
@@ -117,28 +117,48 @@ ListView {
                 onClicked: app.openTrackerForShow(page.show.id)
             }
             UiButton {
-                visible: page.hasShow
+                visible: page.hasShow && !(page.show && page.show.manual)
                 glyph: 'edit'
                 text: 'Метаданные'
                 onClicked: meta.openFor()
             }
             MetadataDialog { id: meta; showKey: page.show.id || '' }
+            UiButton {
+                visible: page.hasShow && page.show.manual && !!page.show.manualUrl
+                glyph: 'open_in_new'
+                text: 'Открыть ссылку'
+                onClicked: app.openManualUrl(page.show.id)
+            }
+            UiButton {
+                visible: page.hasShow && page.show.manual
+                glyph: 'edit'
+                text: 'Изменить'
+                onClicked: manualDialog.openFor(page.show.id)
+            }
+            ManualEntryDialog { id: manualDialog }
             Item { Layout.fillWidth: true }
             MarkButton {
-                visible: app.features.marks
+                visible: app.features.marks && !(page.show && page.show.manual)
                 title: page.movie ? 'Прогресс' : 'Весь сериал'; showKey: page.show.id || ''
                 done: page.show.watchedCount === page.show.episodeCount
             }
             MarkButton {
-                visible: app.features.marks && !page.movie
+                visible: app.features.marks && !page.movie && !(page.show && page.show.manual)
                 title: page.currentSeason.label || 'Сезон'; showKey: page.show.id || ''
                 season: page.season
                 done: page.currentSeason.watchedCount === page.currentSeason.episodeCount
             }
+            UiButton {
+                visible: page.hasShow && page.show.manual && app.features.marks
+                glyph: page.show.manualWatched ? 'check_circle' : 'radio_button_unchecked'
+                text: page.show.manualWatched ? 'Просмотрено' : 'Отметить просмотренным'
+                ink: page.show.manualWatched ? app.theme.colors.green : app.theme.colors.ink2
+                onClicked: app.markProgress(page.show.id, '', -1, !page.show.manualWatched)
+            }
         }
 
         Flow {
-            visible: page.hasShow && !page.movie && page.seasons.length > 0
+            visible: page.hasShow && !page.movie && !(page.show && page.show.manual) && page.seasons.length > 0
             Layout.fillWidth: true
             Layout.topMargin: 12
             Layout.bottomMargin: 2
@@ -171,7 +191,7 @@ ListView {
     }
 
     footer: Text {
-        visible: page.hasShow && !page.movie && page.count === 0
+        visible: page.hasShow && !page.movie && !(page.show && page.show.manual) && page.count === 0
         width: page.width
         height: visible ? 64 : 0
         horizontalAlignment: Text.AlignHCenter

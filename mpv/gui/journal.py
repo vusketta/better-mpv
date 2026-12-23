@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+import uuid
 
 from media import normalize_key
 
@@ -97,6 +98,9 @@ class Journal:
                 CREATE INDEX IF NOT EXISTS calendar ON sessions(day);
                 CREATE TABLE IF NOT EXISTS ledger_state (path TEXT PRIMARY KEY, offset INTEGER,
                     size INTEGER, mtime REAL, ino INTEGER, tail BLOB);
+                CREATE TABLE IF NOT EXISTS manual (id TEXT PRIMARY KEY, kind TEXT NOT NULL,
+                    title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', added REAL NOT NULL,
+                    watched INT NOT NULL DEFAULT 0, watched_at REAL NOT NULL DEFAULT 0);
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
             if "source_id" not in columns:
@@ -118,6 +122,101 @@ class Journal:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO options VALUES (?,?)", (name, json.dumps(value)))
         self.options[name] = value
+
+    @staticmethod
+    def _manual_row(row):
+        if not row:
+            return None
+        entry_id, kind, title, url, added, watched, watched_at = row
+        return dict(id=str(entry_id), kind=str(kind), title=str(title), url=str(url or ""),
+                    added=_finite(added), watched=bool(watched), watched_at=_finite(watched_at))
+
+    def manual_entries(self):
+        with self.db() as db:
+            rows = db.execute("SELECT id, kind, title, url, added, watched, watched_at "
+                              "FROM manual").fetchall()
+        entries = [self._manual_row(row) for row in rows]
+        entries.sort(key=lambda item: (-item["added"], item["title"].casefold(), item["id"]))
+        return entries
+
+    def manual_entry(self, entry_id):
+        entry_id = str(entry_id or "")
+        if not entry_id:
+            return None
+        with self.db() as db:
+            row = db.execute("SELECT id, kind, title, url, added, watched, watched_at "
+                             "FROM manual WHERE id = ?", (entry_id,)).fetchone()
+        return self._manual_row(row)
+
+    def add_manual(self, kind, title, url="", watched=False):
+        entry_id = "manual:" + uuid.uuid4().hex[:12]
+        now = time.time()
+        with self.db() as db:
+            db.execute("INSERT INTO manual(id, kind, title, url, added, watched, watched_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (entry_id, kind, title, url, now, int(bool(watched)), now if watched else 0.0))
+        return entry_id
+
+    def save_manual(self, entry_id, kind, title, url, watched):
+        now = time.time()
+        with self.db() as db:
+            row = db.execute("SELECT added, watched, watched_at FROM manual WHERE id = ?",
+                             (entry_id,)).fetchone()
+            if row is None:
+                db.execute("INSERT INTO manual(id, kind, title, url, added, watched, watched_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (entry_id, kind, title, url, now, int(bool(watched)), now if watched else 0.0))
+                return entry_id
+            _, was_watched, watched_at = row
+            if watched:
+                watched_at = watched_at if was_watched and watched_at else now
+            else:
+                watched_at = 0.0
+            db.execute("UPDATE manual SET kind = ?, title = ?, url = ?, watched = ?, watched_at = ? "
+                       "WHERE id = ?", (kind, title, url, int(bool(watched)), watched_at, entry_id))
+        return entry_id
+
+    def set_manual_watched(self, entry_id, watched):
+        now = time.time()
+        with self.db() as db:
+            row = db.execute("SELECT watched, watched_at FROM manual WHERE id = ?",
+                             (entry_id,)).fetchone()
+            if row is None:
+                return False
+            was_watched, watched_at = row
+            if watched:
+                watched_at = watched_at if was_watched and watched_at else now
+            else:
+                watched_at = 0.0
+            db.execute("UPDATE manual SET watched = ?, watched_at = ? WHERE id = ?",
+                       (int(bool(watched)), watched_at, entry_id))
+        return True
+
+    def delete_manual(self, entry_id):
+        entry_id = str(entry_id or "")
+        if not entry_id:
+            return False
+        with self.db() as db:
+            cursor = db.execute("DELETE FROM manual WHERE id = ?", (entry_id,))
+            if not cursor.rowcount:
+                return False
+            row = db.execute("SELECT value FROM options WHERE name = 'collections'").fetchone()
+            if row:
+                try:
+                    collections = json.loads(row[0])
+                except (TypeError, ValueError):
+                    collections = {}
+                changed = False
+                if isinstance(collections, dict):
+                    for name, members in list(collections.items()):
+                        if isinstance(members, list) and entry_id in members:
+                            collections[name] = [item for item in members if item != entry_id]
+                            changed = True
+                    if changed:
+                        db.execute("INSERT OR REPLACE INTO options VALUES ('collections', ?)",
+                                   (json.dumps(collections),))
+                        self.options["collections"] = collections
+        return True
 
     def discover(self, shows):
         if not shows:
@@ -484,10 +583,17 @@ class Journal:
                     "day": parsed.isoformat() if parsed else str(day or ""),
                     "finished": bool(finished), "source_id": str(source_id) if source_id else None,
                 })
+            manual = []
+            for entry_id, kind, title, url, added, watched, watched_at in db.execute(
+                    "SELECT id, kind, title, url, added, watched, watched_at FROM manual ORDER BY added, id"):
+                manual.append({
+                    "id": str(entry_id), "kind": str(kind), "title": str(title), "url": str(url or ""),
+                    "added": _finite(added), "watched": bool(watched), "watched_at": _finite(watched_at),
+                })
         options = {name: value for name, value in options.items()
                    if name in _BACKUP_OPTIONS or name.startswith("tracks/")}
         return {"format": "better-mpv-backup", "version": 1, "created_at": int(time.time()),
-                "options": options, "progress": progress, "sessions": sessions}
+                "options": options, "progress": progress, "sessions": sessions, "manual": manual}
 
     def restore(self, payload) -> dict:
         if not isinstance(payload, dict) or payload.get("format") != "better-mpv-backup":
@@ -497,9 +603,11 @@ class Journal:
         options_raw = payload.get("options", {})
         progress_raw = payload.get("progress", [])
         sessions_raw = payload.get("sessions", [])
-        if not isinstance(options_raw, dict) or not isinstance(progress_raw, list) or not isinstance(sessions_raw, list):
+        manual_raw = payload.get("manual", [])
+        if (not isinstance(options_raw, dict) or not isinstance(progress_raw, list)
+                or not isinstance(sessions_raw, list) or not isinstance(manual_raw, list)):
             raise ValueError("Повреждённая резервная копия")
-        if len(progress_raw) > 50000 or len(sessions_raw) > 50000:
+        if len(progress_raw) > 50000 or len(sessions_raw) > 50000 or len(manual_raw) > 50000:
             raise ValueError("Слишком большой объём данных")
         options = _backup_options(options_raw)
         progress = []
@@ -554,10 +662,38 @@ class Journal:
                 path[:4096], str(series or "")[:200], str(title or "")[:300], str(label or "")[:200],
                 started, seconds, day, int(finished), source_id,
             ))
+        manual = []
+        seen_manual = set()
+        for item in manual_raw:
+            if not isinstance(item, dict):
+                raise ValueError("Повреждённая запись библиотеки")
+            entry_id = item.get("id")
+            if (not isinstance(entry_id, str) or len(entry_id) > 64 or entry_id in seen_manual
+                    or not re.match(r"^manual:[A-Za-z0-9_-]{1,48}$", entry_id)):
+                raise ValueError("Повреждённая запись библиотеки")
+            kind = item.get("kind")
+            if kind not in ("series", "anime", "movie"):
+                raise ValueError("Повреждённый тип записи")
+            title = item.get("title")
+            if not isinstance(title, str) or not title.strip() or len(title) > 300:
+                raise ValueError("Повреждённое название записи")
+            url = item.get("url", "")
+            if not isinstance(url, str) or len(url) > 2048:
+                raise ValueError("Повреждённая ссылка записи")
+            added = _epoch(item.get("added"), None)
+            if added is None:
+                raise ValueError("Повреждённое время записи")
+            watched_at = _epoch(item.get("watched_at"), 0.0)
+            watched = item.get("watched")
+            if not isinstance(watched, bool):
+                raise ValueError("Повреждённая отметка записи")
+            seen_manual.add(entry_id)
+            manual.append((entry_id, kind, title.strip(), url.strip(), added, int(watched), watched_at))
         with self.db() as db:
             db.execute("DELETE FROM options")
             db.execute("DELETE FROM progress")
             db.execute("DELETE FROM sessions")
+            db.execute("DELETE FROM manual")
             db.executemany(
                 "INSERT INTO options(name, value) VALUES (?, ?)",
                 [(name, json.dumps(value, ensure_ascii=False)) for name, value in options.items()],
@@ -571,11 +707,17 @@ class Journal:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 sessions,
             )
+            db.executemany(
+                "INSERT INTO manual(id, kind, title, url, added, watched, watched_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                manual,
+            )
             rows = db.execute("SELECT name, value FROM options").fetchall()
         self.options = {str(name): json.loads(value) for name, value in rows}
         self.current = None
         self.last = None
-        return {"options": len(options), "progress": len(progress), "sessions": len(sessions)}
+        return {"options": len(options), "progress": len(progress), "sessions": len(sessions),
+                "manual": len(manual)}
 
 
 _BACKUP_OPTIONS = {"theme", "features", "sub_style", "rewind", "autoplay", "collections"}

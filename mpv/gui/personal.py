@@ -387,6 +387,15 @@ class PersonalBridge(QObject):
         show = self._built_by_id.get(key)
         if not show:
             return
+        if show.get("manual"):
+            try:
+                self.journal.set_manual_watched(key, watched)
+            except sqlite3.Error as exc:
+                self.toast.emit(str(exc), "error")
+                return
+            self._reload_library()
+            self.toast.emit("Отмечено как просмотренное" if watched else "Не просмотрено", "success")
+            return
         episodes = [e for e in show["episodes"] if (not path or path == e["path"])
                     and (season < 0 or season == e["season"])]
         if not episodes:

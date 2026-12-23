@@ -36,6 +36,7 @@ Item {
                                            : (show.newestLabel || show.kindLabel)
             return show.addedText + '   ·   ' + latest
         }
+        if (show.manual) return String(show.manualStatus || '') + (show.manualUrl ? '   ·   ссылка' : '')
         if (pr) return String(pr.cardStatus || '')
         var parts = []
         if (show.hasYear) parts.push(String(show.yearText || ''))

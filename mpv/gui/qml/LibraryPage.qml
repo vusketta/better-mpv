@@ -1,14 +1,30 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Layouts
 
 Column {
     signal foldersRequested()
     id: libraryPage
     spacing: 15
     FilterBar { id: bar; visible: app.features.filters || app.features.collections; width: parent.width }
+    RowLayout {
+        id: addRow
+        width: parent.width
+        height: 42
+        spacing: 10
+        UiButton {
+            objectName: 'manual-add'
+            glyph: 'add'
+            text: 'Добавить без файла'
+            onClicked: manualDialog.openFor('')
+        }
+    }
+    ManualEntryDialog { id: manualDialog }
     GridView {
         width: parent.width
-        height: Math.max(0, parent.height - (bar.visible ? bar.height + parent.spacing : 0))
+        height: Math.max(0, parent.height
+            - (addRow.visible ? addRow.height + parent.spacing : 0)
+            - (bar.visible ? bar.height + parent.spacing : 0))
         id: root
         readonly property bool hasShows: app.librarySize > 0
         readonly property int gap: 22
