@@ -26,7 +26,7 @@ from media import (
 from player import FILE_ACTIONS
 from player import PlayerError, PlayerManager, default_state
 from thumbs import ThumbnailService
-from tmdb import MetadataService, probe_providers
+from tmdb import MetadataService, ProviderError, probe_providers
 
 LIST_PAGES = ("continue", "series", "anime", "movie", "recent", "library")
 VALID_PAGES = LIST_PAGES + ("show", "player", "status", "history", "stats", "storage", "settings")
@@ -1463,6 +1463,95 @@ class ControlBridge(PersonalBridge):
         if "://" in query:
             query = ""
         return self.openTrackerSearch(query)
+
+    @Slot(str, result="QVariantMap")
+    def metadataInfo(self, show_id: str) -> dict[str, Any]:
+        raw = self._built_by_id.get(str(show_id or ""))
+        if not isinstance(raw, dict):
+            return {}
+        view = self._by_id.get(str(show_id or "")) or {}
+        info = self.tmdb.override_info(raw)
+        info["displayTitle"] = str(view.get("displayTitle") or raw.get("folder") or "")
+        info["kind"] = str(view.get("kind") or raw.get("kind") or "")
+        info["kindLabel"] = str(view.get("kindLabel") or "")
+        return info
+
+    @Slot(str, str, result="QVariantList")
+    def searchMetadata(self, show_id: str, query: str) -> list[dict[str, Any]]:
+        raw = self._built_by_id.get(str(show_id or ""))
+        if not isinstance(raw, dict):
+            return []
+        try:
+            return self.tmdb.search_titles(query, str(raw.get("kind") or "series"))
+        except ProviderError as exc:
+            self.toast.emit(str(exc) or "Не удалось выполнить поиск в TMDB", "error")
+        except Exception:  # noqa: BLE001
+            self.logger.exception("metadata search failed")
+            self.toast.emit("Не удалось выполнить поиск в TMDB", "error")
+        return []
+
+    @Slot(str, int, str, result=bool)
+    def bindMetadata(self, show_id: str, tmdb_id: int, title: str) -> bool:
+        raw = self._built_by_id.get(str(show_id or ""))
+        if not isinstance(raw, dict):
+            return False
+        try:
+            self.tmdb.bind_override(raw, tmdb_id, title)
+        except ProviderError as exc:
+            self.toast.emit(str(exc) or "Не удалось обновить метаданные", "error")
+            return False
+        except Exception:  # noqa: BLE001
+            self.logger.exception("metadata bind failed")
+            self.toast.emit("Не удалось обновить метаданные", "error")
+            return False
+        self._sync_metadata_state(self.tmdb.generation)
+        self._rebuild_views_only()
+        self._refresh_player_view()
+        self._request_show_ratings(show_id)
+        self.toast.emit("Метаданные обновлены", "success")
+        return True
+
+    @Slot(str, str, result=bool)
+    def saveMetadataTitle(self, show_id: str, title: str) -> bool:
+        raw = self._built_by_id.get(str(show_id or ""))
+        if not isinstance(raw, dict):
+            return False
+        try:
+            self.tmdb.set_override_title(raw, title)
+        except ProviderError as exc:
+            self.toast.emit(str(exc) or "Не удалось сохранить название", "error")
+            return False
+        except Exception:  # noqa: BLE001
+            self.logger.exception("metadata title save failed")
+            self.toast.emit("Не удалось сохранить название", "error")
+            return False
+        self._sync_metadata_state(self.tmdb.generation)
+        self._rebuild_views_only()
+        self._refresh_player_view()
+        self.toast.emit("Название сохранено" if str(title or "").strip() else "Название сброшено", "success")
+        return True
+
+    @Slot(str, result=bool)
+    def resetMetadata(self, show_id: str) -> bool:
+        raw = self._built_by_id.get(str(show_id or ""))
+        if not isinstance(raw, dict):
+            return False
+        try:
+            self.tmdb.clear_override(raw)
+        except ProviderError as exc:
+            self.toast.emit(str(exc) or "Не удалось сбросить привязку", "error")
+            return False
+        except Exception:  # noqa: BLE001
+            self.logger.exception("metadata reset failed")
+            self.toast.emit("Не удалось сбросить привязку", "error")
+            return False
+        self._sync_metadata_state(self.tmdb.generation)
+        self._rebuild_views_only()
+        self._refresh_player_view()
+        self.tmdb.prefetch([raw])
+        self._sync_metadata_state(self.tmdb.generation)
+        self.toast.emit("Привязка метаданных сброшена", "success")
+        return True
 
     # ------------------------------------------------------------------
     # Действия с библиотекой

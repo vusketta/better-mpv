@@ -116,6 +116,13 @@ ListView {
                 text: 'Искать на RuTracker'
                 onClicked: app.openTrackerForShow(page.show.id)
             }
+            UiButton {
+                visible: page.hasShow
+                glyph: 'edit'
+                text: 'Метаданные'
+                onClicked: meta.openFor()
+            }
+            MetadataDialog { id: meta; showKey: page.show.id || '' }
             Item { Layout.fillWidth: true }
             MarkButton {
                 visible: app.features.marks

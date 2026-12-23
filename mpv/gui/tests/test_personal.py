@@ -4,11 +4,13 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from bridge import ControlBridge
 from journal import match_track, preference
 from media import normalize_key
 from player import default_state
+from tmdb import MetadataService
 
 
 class PersonalTests(unittest.TestCase):
@@ -233,6 +235,64 @@ class PersonalTests(unittest.TestCase):
         app.openShow(movie_id)
         self.assertEqual(app.selectedOverview["watchedCount"], 0)
         self.assertFalse(app.selectedOverview["hasProgress"])
+
+    def test_manual_metadata_binding_and_title_override(self):
+        app = self.app
+        app.tmdb.cached = MetadataService.cached.__get__(app.tmdb, MetadataService)
+        app.tmdb._token = lambda: "offline"
+        app.tmdb.allow_downloads(False)
+        app.tmdb.request_episode_ratings = lambda *args, **kwargs: None
+        show_id = app.libraryCard(0)["id"]
+        raw = app._built_by_id[show_id]
+        urls = []
+
+        def fake_http(url, headers=None, timeout=8.0):
+            urls.append(url)
+            if "/search/tv" in url:
+                return {"results": [
+                    {"id": 900, "name": "Неправильный сериал", "original_name": "Wrong Show",
+                     "first_air_date": "2010-01-01", "overview": "Не то"},
+                    {"id": 777, "name": "Правильный сериал", "original_name": "Right Show",
+                     "first_air_date": "2020-05-01", "overview": "То, что нужно"},
+                ]}
+            if "/tv/777" in url:
+                return {"id": 777, "name": "Правильный сериал", "original_name": "Right Show",
+                        "first_air_date": "2020-05-01", "overview": "То, что нужно",
+                        "genres": [{"name": "Драма"}], "vote_average": 8.4,
+                        "number_of_seasons": 2, "number_of_episodes": 16, "status": "Returning Series"}
+            return {}
+
+        with patch("tmdb.http_json", side_effect=fake_http):
+            found = app.searchMetadata(show_id, "Правильный")
+            self.assertEqual([item["id"] for item in found], [900, 777])
+            self.assertEqual(found[1]["title"], "Правильный сериал")
+            self.assertEqual(found[1]["year"], "2020")
+            app.openShow(show_id)
+            self.assertTrue(app.bindMetadata(show_id, 777, ""))
+            self.assertEqual(app.selectedOverview["displayTitle"], "Правильный сериал")
+            self.assertEqual(app.selectedOverview["originalTitle"], "Right Show")
+            info = app.metadataInfo(show_id)
+            self.assertTrue(info["hasOverride"])
+            self.assertEqual(info["tmdbId"], 777)
+            self.assertEqual(info["baseTitle"], "Правильный сериал")
+            self.assertTrue(Path(app.tmdb.overrides_path).is_file())
+
+            self.assertTrue(app.saveMetadataTitle(show_id, "Моё название"))
+            self.assertEqual(app.selectedOverview["displayTitle"], "Моё название")
+            self.assertEqual(app.metadataInfo(show_id)["baseTitle"], "Правильный сериал")
+            app._reload_library(True, True)
+            app.openShow(show_id)
+            self.assertEqual(app.selectedOverview["displayTitle"], "Моё название")
+
+            app.tmdb.clear_cache()
+            self.assertTrue(Path(app.tmdb.overrides_path).is_file())
+            self.assertTrue(app.metadataInfo(show_id)["hasOverride"])
+            self.assertEqual(app.tmdb.cached(raw)["title"], "Моё название")
+
+            self.assertTrue(app.resetMetadata(show_id))
+            self.assertFalse(app.metadataInfo(show_id)["hasOverride"])
+            self.assertEqual(app.selectedOverview["displayTitle"], raw["folder"])
+            self.assertTrue(urls)
 
     def test_settings_persist_and_disable_recording(self):
         app = self.app

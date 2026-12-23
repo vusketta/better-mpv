@@ -816,6 +816,54 @@ class WindowTests(unittest.TestCase):
             for key, value in controls:
                 self.assertFalse(visible(key, value), f"{key}={value!r} visible on {page}")
 
+    def test_metadata_dialog_bind_and_title(self):
+        app = self.app
+        app.tmdb._token = lambda: "offline"
+        app.tmdb.allow_downloads(False)
+        app.tmdb.request_episode_ratings = lambda *args, **kwargs: None
+        show_id = app.latestCard["id"]
+        raw = app._built_by_id[show_id]
+
+        def fake_http(url, headers=None, timeout=8.0):
+            if "/search/tv" in url:
+                return {"results": [{
+                    "id": 777, "name": "Правильный сериал", "original_name": "Right Show",
+                    "first_air_date": "2020-05-01", "overview": "Описание",
+                }]}
+            if "/tv/777" in url:
+                return {
+                    "id": 777, "name": "Правильный сериал", "original_name": "Right Show",
+                    "overview": "Описание", "first_air_date": "2020-05-01",
+                    "genres": [{"name": "Драма"}], "vote_average": 8.1,
+                    "number_of_seasons": 1, "number_of_episodes": 8,
+                }
+            return {}
+
+        app.openShow(show_id)
+        QTest.qWait(50)
+        with patch("tmdb.http_json", side_effect=fake_http):
+            self.click(self.find("text", "Метаданные"))
+            field = self.find("placeholderText", "Название для поиска в TMDB")
+            field.setProperty("text", "Правильный")
+            QTest.qWait(30)
+            self.click(self.find("text", "Найти"))
+            self.assertTrue(app.metadataInfo(show_id)["hasOverride"] is False)
+            self.click(self.find("text", "Выбрать"))
+            QTest.qWait(50)
+            self.assertEqual(app.selectedOverview["displayTitle"], "Правильный сериал")
+            self.assertEqual(app.selectedOverview["originalTitle"], "Right Show")
+            self.assertTrue(app.metadataInfo(show_id)["hasOverride"])
+            title_field = self.find("placeholderText", "Название для отображения")
+            title_field.setProperty("text", "Моё название")
+            QTest.qWait(30)
+            self.click(self.find("text", "Сохранить название"))
+            QTest.qWait(50)
+            self.assertEqual(app.selectedOverview["displayTitle"], "Моё название")
+            self.assertEqual(app.metadataInfo(show_id)["baseTitle"], "Правильный сериал")
+            self.click(self.find("text", "Сбросить привязку"))
+            self.wait_for(lambda: not app.metadataInfo(show_id)["hasOverride"])
+            self.assertEqual(app.selectedOverview["displayTitle"], raw["folder"])
+
     def test_real_titles_in_show_player_and_mpv(self):
         app = self.app
         show_id = app.latestCard["id"]
