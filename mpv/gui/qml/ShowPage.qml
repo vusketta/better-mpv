@@ -155,6 +155,15 @@ ListView {
                 ink: page.show.manualWatched ? app.theme.colors.green : app.theme.colors.ink2
                 onClicked: app.markProgress(page.show.id, '', -1, !page.show.manualWatched)
             }
+            UiButton {
+                objectName: 'remove-movie'
+                visible: page.hasShow && !!page.show.missing
+                glyph: 'delete_outline'
+                text: app.translations['Убрать из библиотеки'] || 'Убрать из библиотеки'
+                ink: app.theme.colors.danger
+                onClicked: removal.ask([{ id: page.show.id, title: page.show.displayTitle || page.show.title || '' }])
+            }
+            RemoveMovies { id: removal }
         }
 
         Flow {

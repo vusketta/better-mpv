@@ -53,15 +53,26 @@ RowLayout {
         ToolTip.delay: 700
         ToolTip.text: field === 'genre' || field === 'year' || field === 'rating' ? 'По данным TMDB' : text
     }
+    readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
+        && Number(app.counts.missing || 0) > 0
     Facet { field: 'status'; caption: 'Просмотр'; choices: ['Не начато','В процессе','Просмотрено'] }
     Facet { field: 'genre'; caption: 'Жанр'; choices: app.facets.genre || [] }
     Facet { field: 'year'; caption: 'Год'; choices: app.facets.year || [] }
     Facet { field: 'rating'; caption: 'Рейтинг'; choices: ['5+','6+','7+','8+','9+'] }
     Facet { field: 'collection'; caption: 'Коллекция'; choices: Object.keys(app.collections).sort() }
     IconButton { visible: app.features.collections; glyph: 'collections_bookmark'; hint: 'Управление коллекциями'; onClicked: groups.open() }
+    UiButton {
+        objectName: 'clear-missing'
+        visible: bar.hasMissing
+        text: app.translations['Убрать все отсутствующие фильмы'] || 'Убрать все отсутствующие фильмы'
+        implicitHeight: 39
+        onClicked: removal.ask(app.missingMovies())
+    }
+    RemoveMovies { id: removal }
     Collections { id: groups }
     IconButton {
         glyph: 'close'; hint: 'Сбросить фильтры'; flatStyle: true
+        visible: Object.keys(app.filters).length > 0 || bar.hasMissing
         enabled: Object.keys(app.filters).length > 0
         onClicked: app.setFilter('', '')
     }

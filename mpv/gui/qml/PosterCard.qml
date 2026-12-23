@@ -80,6 +80,15 @@ Item {
             fraction: card.pr ? Number(card.pr.percentBar || 0) / 100.0 : 0
             fillColor: card.pr && card.pr.barGreen ? app.theme.colors.green : app.theme.colors.accent
         }
+        Tag {
+            visible: !!(card.show && card.show.missing)
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: 8
+            anchors.bottomMargin: 9
+            text: app.translations['Нет на диске'] || 'Нет на диске'
+            ink: app.theme.colors.ink
+        }
     }
 
     Text {

@@ -1,4 +1,5 @@
 """Local viewing sessions and library preferences, separate from mpv's files."""
+from i18n import ENGLISH, tr
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
@@ -20,8 +21,18 @@ _SESSION_ID = re.compile(r"^[A-Za-z0-9_.-]{1,96}$")
 def elapsed(seconds):
     hours, minutes = divmod(int(seconds) // 60, 60)
     if hours:
-        return f"{hours} ч {minutes:02} мин"
-    return f"{minutes} мин" if minutes else f"{int(seconds)} с"
+        return tr('{} ч {:02} мин').format(hours, minutes)
+    return tr('{} мин').format(minutes) if minutes else tr('{} с').format(int(seconds))
+
+
+def _history_duration(seconds):
+    whole = int(seconds)
+    if whole < 1:
+        return tr("меньше секунды")
+    rest = whole % 60
+    if whole < 60 or not rest:
+        return elapsed(whole)
+    return f"{elapsed(whole)} {elapsed(rest)}"
 
 
 def _finite(value, default=0.0):
@@ -89,6 +100,9 @@ class Journal:
         with self.db() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS discovered (path TEXT PRIMARY KEY, added REAL);
+                CREATE TABLE IF NOT EXISTS retained_movies (
+                    id TEXT PRIMARY KEY, path TEXT NOT NULL, root TEXT NOT NULL, added REAL);
+                CREATE TABLE IF NOT EXISTS cleared_movies (id TEXT PRIMARY KEY, cleared REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS options (name TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS progress (path TEXT PRIMARY KEY, updated REAL,
                     position REAL, duration REAL, finished INT);
@@ -122,6 +136,52 @@ class Journal:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO options VALUES (?,?)", (name, json.dumps(value)))
         self.options[name] = value
+
+    @contextmanager
+    def retain_movie(self, show):
+        """Commit the card before Storage removes the only video file."""
+        episode = show["episodes"][0]
+        with self.db() as db:
+            db.execute("INSERT OR REPLACE INTO retained_movies VALUES (?,?,?,?)",
+                       (show["id"], episode["path"], show["root"], show["added"]))
+            p = episode.get("progress")
+            if p:
+                db.execute("""
+                    INSERT INTO progress VALUES (?,?,?,?,?)
+                    ON CONFLICT(path) DO UPDATE SET updated=excluded.updated,
+                        position=excluded.position, duration=excluded.duration, finished=excluded.finished
+                    WHERE progress.updated < excluded.updated
+                """, (normalize_key(episode["path"]), p["updated"], p["position"], p["duration"], p["finished"]))
+        try:
+            yield
+        except (OSError, ValueError, RuntimeError):
+            with self.db() as db:
+                db.execute("DELETE FROM retained_movies WHERE id=?", (show["id"],))
+            raise
+
+    def retained_movies(self):
+        with self.db() as db:
+            return db.execute("SELECT path, root, added FROM retained_movies").fetchall()
+
+    def remove_movies(self, keys, erase):
+        groups = self.options.get("collections", {})
+        remaining = {name: [key for key in members if key not in keys] for name, members in groups.items()}
+        with self.db() as db:
+            now = time.time()
+            for key in keys:
+                row = db.execute("DELETE FROM retained_movies WHERE id=? RETURNING path", (key,)).fetchone()
+                if not row:
+                    raise ValueError(tr("Обновите библиотеку и повторите попытку"))
+                if erase:
+                    path = normalize_key(row[0])
+                    db.execute("DELETE FROM sessions WHERE series=? OR path=?", (key, path))
+                    db.execute("INSERT OR REPLACE INTO progress VALUES (?,?,0,0,0)", (path, now))
+                    db.execute("INSERT OR REPLACE INTO cleared_movies VALUES (?,?)", (key, now))
+            if remaining != groups:
+                db.execute("INSERT OR REPLACE INTO options VALUES ('collections',?)",
+                           (json.dumps(remaining, ensure_ascii=False),))
+        if remaining != groups:
+            self.options["collections"] = remaining
 
     @staticmethod
     def _manual_row(row):
@@ -372,6 +432,9 @@ class Journal:
     def _apply_ledger_events(self, db, events, resolve, record, progress):
         changed = False
         now = time.time()
+        # A rotated mpv ledger can replay old sessions after a movie is restored.
+        with self.db() as ledger_db:
+            cleared = dict(ledger_db.execute("SELECT id, cleared FROM cleared_movies"))
         for event in events:
             session_id = str(event.get("id") or "").strip()
             raw_path = str(event.get("path") or "").strip()
@@ -402,6 +465,8 @@ class Journal:
             label = str(info.get("label") or "")
             at = _epoch(event.get("at"), now)
             started = _epoch(event.get("started"), at)
+            if started <= cleared.get(series, 0):
+                continue
             position = max(0.0, _finite(event.get("position"), 0.0))
             duration = max(0.0, _finite(event.get("duration"), 0.0))
             near_end = duration > 0 and position >= duration - min(5.0, duration * 0.05)
@@ -472,40 +537,72 @@ class Journal:
         return start, end
 
     def history(self, views, limit, date_from=None, date_to=None, kind="all"):
-        rows = []
-        titles = {}
-        for view in (views or {}).values():
+        """One card per file and recorded local day, newest activity first."""
+        views = views or {}
+        library = {}
+        for view in views.values():
             for season in view.get("seasons") or []:
                 for ep in season.get("episodes") or []:
-                    title = str(ep.get("episodeTitle") or "").strip()
-                    if title:
-                        titles[normalize_key(ep.get("path"))] = title
+                    library[normalize_key(ep.get("path"))] = (view, ep)
         start_day, end_day = self._history_bounds(date_from, date_to)
         wanted_kind = kind if kind in ("series", "anime", "movie") else "all"
+        groups = {}
+        more = False
+        last_day = None
         with self.db() as db:
-            for series, title, label, path, start, seconds, done in db.execute(
-                    "SELECT series,title,label,path,started,seconds,finished FROM sessions "
-                    "ORDER BY started DESC, id DESC"):
-                stamp = datetime.fromtimestamp(start)
-                day = stamp.date()
-                if start_day and day < start_day:
+            sessions = db.execute("""
+                SELECT day, path, series, title, label, started, seconds, finished
+                FROM sessions ORDER BY day DESC, started DESC, id DESC
+            """)
+            for day, path, series, title, label, started, seconds, finished in sessions:
+                stamp = datetime.fromtimestamp(started)
+                parsed_day = _parse_day(day) or stamp.date()
+                if start_day and parsed_day < start_day:
                     continue
-                if end_day and day > end_day:
+                if end_day and parsed_day > end_day:
                     continue
-                view = views.get(series, {})
+                view, ep = library.get(normalize_key(path), ({}, {}))
                 if wanted_kind != "all" and view.get("kind") != wanted_kind:
                     continue
-                ep_title = titles.get(normalize_key(path)) if path else ""
-                display_label = str(label or "")
-                if ep_title and ep_title != display_label:
-                    display_label = f"{display_label} · {ep_title}" if display_label else ep_title
-                rows.append(dict(series=series, title=view.get("displayTitle", title), label=display_label,
-                                 day=stamp.strftime("%d.%m.%Y"), clock=stamp.strftime("%H:%M"),
-                                 duration=elapsed(seconds), finished=bool(done),
-                                 poster=view.get("posterUrl", ""), available=bool(view)))
-                if len(rows) > limit:
+                if limit is not None and len(groups) >= limit and day != last_day:
+                    more = True
                     break
-        return dict(rows=rows[:limit], more=len(rows) > limit)
+                file_key = normalize_key(path)
+                key = (day, file_key)
+                if key not in groups:
+                    if limit is not None and len(groups) >= limit:
+                        more = True
+                        continue
+                    last_day = day
+                    fallback = views.get(series, {})
+                    selected_view, selected_ep = (view, ep) if view else (fallback, {})
+                    if selected_view.get("kind") == "movie" or label in ("Фильм", ENGLISH["Фильм"]):
+                        label = tr("Фильм")
+                    else:
+                        label = selected_ep.get("label") or label or ""
+                    episode_title = str(selected_ep.get("episodeTitle") or "").strip()
+                    if episode_title and episode_title != label:
+                        label = f"{label} · {episode_title}" if label else episode_title
+                    groups[key] = dict(
+                        key=f"{day}|{file_key}", series=selected_view.get("id", series),
+                        title=selected_view.get("displayTitle") or title, label=label,
+                        day=parsed_day.strftime("%d.%m.%Y"), poster=selected_view.get("posterUrl", ""),
+                        available=bool(selected_view), seconds=0., finished=False, sessions=[],
+                    )
+                group = groups[key]
+                group["seconds"] += _finite(seconds)
+                group["finished"] |= bool(finished)
+                group["sessions"].append(dict(
+                    clock=stamp.strftime("%H:%M:%S"),
+                    duration=_history_duration(seconds), finished=bool(finished),
+                ))
+        rows = []
+        for group in groups.values():
+            group["sessions"].reverse()
+            group["clock"] = group["sessions"][0]["clock"][:5]
+            group["duration"] = _history_duration(group.pop("seconds"))
+            rows.append(group)
+        return dict(rows=rows, more=more)
 
     def stats_csv(self, views):
         groups = {}

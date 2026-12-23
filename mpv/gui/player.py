@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+from i18n import tr
 import copy
 import ctypes
 import json
@@ -400,10 +401,15 @@ class PlayerManager:
         except OSError:
             pass
 
+    def _send_language(self, ipc: MpvIpc) -> None:
+        if "language" in self.settings:
+            ipc.send(["set_property", "user-data/better_mpv/language", self.settings["language"]])
+
     def _attach_ipc_locked(
         self, ipc: MpvIpc, pipe: str, saved: dict[str, Any] | None, *, remember: bool = False,
     ) -> bool:
         initial = self._query_state(ipc)
+        self._send_language(ipc)
         pid = initial["pid"]
         self._ipc = ipc
         self._pipe_path = pipe
@@ -551,6 +557,7 @@ class PlayerManager:
             ipc = MpvIpc(pipe, name="mpv")
             try:
                 ipc.connect(timeout=12.0)
+                self._send_language(ipc)
                 # Убеждаемся, что IPC отвечает до возврата состояния.
                 initial = self._query_state(ipc)
             except PlayerError as exc:
@@ -851,7 +858,9 @@ class PlayerManager:
                 return False
 
     def _dispatch(self, ipc: MpvIpc, action: str, params: dict[str, Any]) -> None:
-        if action == "play_pause":
+        if action == "language":
+            self._send_language(ipc)
+        elif action == "play_pause":
             ipc.command(["cycle", "pause"])
         elif action == "pause":
             ipc.command(["set_property", "pause", bool(params.get("paused"))])

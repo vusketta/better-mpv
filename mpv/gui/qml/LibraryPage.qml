@@ -4,9 +4,11 @@ import QtQuick.Layouts
 
 Column {
     signal foldersRequested()
+    readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
+        && Number(app.counts.missing || 0) > 0
     id: libraryPage
     spacing: 15
-    FilterBar { id: bar; visible: app.features.filters || app.features.collections; width: parent.width }
+    FilterBar { id: bar; visible: app.features.filters || app.features.collections || libraryPage.hasMissing; width: parent.width }
     RowLayout {
         id: addRow
         width: parent.width

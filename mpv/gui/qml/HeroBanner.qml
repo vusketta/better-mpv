@@ -125,6 +125,12 @@ Rectangle {
 
                 Tag {
                     width: Math.min(implicitWidth, parent.width)
+                    visible: !!(root.show && root.show.missing)
+                    text: app.translations['Нет на диске'] || 'Нет на диске'
+                    ink: app.theme.colors.danger
+                }
+                Tag {
+                    width: Math.min(implicitWidth, parent.width)
                     visible: !!(root.show && root.show.hasRating)
                     glyph: 'star'
                     text: root.show ? String(root.show.ratingText || '') : ''
@@ -217,16 +223,16 @@ Rectangle {
 
                 UiButton {
                     width: Math.min(implicitWidth, parent.width)
-                    visible: !(root.show && root.show.manual)
+                    visible: !(root.show && root.show.manual) && !(root.show && root.show.missing)
                     primary: true
                     glyph: 'play_arrow'
                     text: !app.features.resume && root.pr && root.pr.resumeKind === 'continue' ? 'Сначала' : root.pr ? (root.pr.primaryLabel || 'Смотреть') : (root.show ? (root.show.primaryLabel || 'Смотреть') : 'Смотреть')
-                    enabled: !!(root.show && (root.pr ? root.pr.primaryPath : root.show.primaryPath))
+                    enabled: !!(root.show && !root.show.missing && (root.pr ? root.pr.primaryPath : root.show.primaryPath))
                     onClicked: app.playShow(root.show.id)
                 }
                 UiButton {
                     width: Math.min(implicitWidth, parent.width)
-                    visible: !!(root.pr && root.pr.showNext)
+                    visible: !!(root.pr && root.pr.showNext) && !(root.show && root.show.missing)
                     glyph: 'skip_next'
                     text: root.width >= 970 && root.pr && root.pr.nextLabel ? 'Следующая серия · ' + root.pr.nextLabel : 'Следующая серия'
                     onClicked: app.playShowNext(root.show.id)
@@ -234,6 +240,7 @@ Rectangle {
                 UiButton {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !!(root.show && root.show.restartLabel && root.show.restartLabel.length > 0)
+                             && !(root.show && root.show.missing)
                              && (root.detail || (root.show.kind === 'movie' && root.pr && root.pr.resumeKind === 'continue'))
                              && (app.features.resume || !root.pr || root.pr.resumeKind !== 'continue')
                     glyph: 'restart_alt'

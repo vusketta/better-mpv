@@ -195,6 +195,9 @@ ApplicationWindow {
     Connections {
         target: app
         function onToast(text, kind) { toast.show(text, kind) }
+        function onLanguageChanged() {
+            win.title = app.translations['BetterMPV — Центр управления'] || 'BetterMPV — Центр управления'
+        }
     }
 
     onClosing: function (close) {

@@ -1113,3 +1113,165 @@ class WindowTests(unittest.TestCase):
         self.wait_for(lambda: any(
             entry["title"] == "Игра в кальмара" for entry in app.journal.manual_entries()
         ))
+
+    def test_language_updates_open_settings_and_persists_per_profile(self):
+        import i18n
+        import viewmodel as vm
+        self.addCleanup(i18n.set_language, "ru")
+        app = self.app
+        app.enable_async_scans()
+        app.navigate("settings")
+        QTest.qWait(50)
+        self.assertEqual(app.languageId, "ru")
+        self.click(self.find("objectName", "language-en"))
+        self.wait_for(lambda: not app.scanActive)
+        self.assertEqual(app.headerTitle, "Settings")
+        self.assertEqual(self.window.title(), "BetterMPV — Control center")
+        self.find("text", "App language")
+        self.find("text", "Playback")
+        self.find("text", "Remember tracks")
+        self.assertEqual(vm.plural(21, "hour", "hours", "hours"), "hours")
+        self.assertEqual(vm.fmt_bytes(2048), "2.0 KB")
+        self.assertEqual(app.storage["rows"][0]["seasons"][0].split("   ")[0], "Season 1")
+        self.assertEqual(app.playerPanel["current"]["kindLabel"], "TV show")
+        app.navigate("storage")
+        QTest.qWait(60)
+        key = app.storage["rows"][0]["key"]
+        message = []
+        app.toast.connect(lambda text, kind: message.append(text))
+        self.assertFalse(app.prepareDeletion(key))
+        self.assertIn("Close this video in the player first", message)
+        other = ControlBridge(app.settings["config_dir"], app.settings["state_dir"],
+                              logger=logging.getLogger("test"))
+        self.addCleanup(other.shutdown)
+        self.assertEqual(other.languageId, "en")
+        with tempfile.TemporaryDirectory() as separate:
+            self.assertEqual(i18n.read_preference(separate), "ru")
+        QTest.qWait(300)
+        app.navigate("settings")
+        QTest.qWait(120)
+        self.click(self.find("objectName", "language-ru"))
+        self.wait_for(lambda: not app.scanActive)
+        QTest.qWait(120)
+        self.assertEqual(app.headerTitle, "Настройки")
+        self.find("text", "Воспроизведение")
+        self.assertEqual(i18n.read_preference(app.settings["control_dir"]), "ru")
+
+    def test_daily_history_expands_and_keeps_the_same_file_open(self):
+        from datetime import datetime
+        import i18n
+        self.addCleanup(i18n.set_language, "ru")
+        app = self.app
+        app.setLanguage("en")
+        start = datetime(2024, 5, 5, 18, 30).timestamp()
+        sql = """INSERT INTO sessions
+            (path,series,title,label,started,seconds,day,finished)
+            VALUES(?,?,?,?,?,?, '2024-05-05', 0)"""
+        key = app.latestCard["id"]
+        with app.journal.db() as db:
+            db.executemany(sql, [
+                ("gone.mkv", "removed", "Left", "Фильм", start, 7),
+                ("gone.mkv", "removed", "Ушёл", "Movie", start + 11, 14),
+                (self.first, key, "Sample", "S01E01", start + 20, 6),
+                (self.first, key, "Sample", "S01E01", start + 35, 9),
+            ])
+        app.navigate("history")
+        QTest.qWait(70)
+        self.assertEqual(len(app.history["rows"]), 2)
+        self.find("text", "Movie   ·   Outside library")
+        self.find("text", "15 s")
+        self.click(self.find("objectName", "history-summary-0"))
+        self.find("text", "18:30:20")
+        self.find("text", "18:30:35")
+        with app.journal.db() as db:
+            db.execute(sql, (self.second, key, "Sample", "S02E01", start + 45, 3))
+        app.activityChanged.emit()
+        QTest.qWait(50)
+        self.find("objectName", "history-session-1-0")
+        self.find("text", "18:30:35")
+        self.click(self.find("objectName", "history-toggle-1"))
+        self.assertFalse(any(i.property("text") == "18:30:35" for i in walk(self.window.contentItem())))
+        self.click(self.find("objectName", "history-toggle-2"))
+        self.find("text", "18:30:11")
+        self.click(self.find("objectName", "history-open-1"))
+        self.assertEqual(app.page, "show")
+
+    def test_storage_confirmation_and_permanent_delete(self):
+        app = self.app
+        app.navigate("storage")
+        QTest.qWait(60)
+        key = app.storage["rows"][0]["key"]
+        target = app._built_by_id[key]["episodes"]
+        paths = [Path(ep["path"]) for ep in target]
+        sidecar = paths[0].with_suffix(".srt")
+        sidecar.write_text("test")
+        other = Path(self.first).parents[1] / "Sample 17" / "S01E01.mkv"
+        self.raw.update(default_state())
+        app._sync_player()
+        self.click(self.find("objectName", "delete-" + key))
+        self.click(self.find("objectName", "cancel-delete"))
+        self.assertTrue(all(path.exists() for path in paths))
+        self.click(self.find("objectName", "delete-" + key))
+        self.click(self.find("objectName", "confirm-delete"))
+        self.assertFalse(any(path.exists() for path in paths))
+        self.assertTrue(sidecar.exists())
+        self.assertTrue(other.exists())
+        self.assertNotIn(key, app._built_by_id)
+
+    def test_retained_movie_removal_and_english_ui(self):
+        import i18n
+        self.addCleanup(i18n.set_language, "ru")
+        app = self.app
+        folder = Path(self.first).parents[2] / "Films"
+        folder.mkdir()
+        video = folder / ("В поисках далёкой планеты " * 3 + "2020.mkv")
+        video.write_bytes(b"synthetic")
+        other = folder / "Январь.mkv"
+        other.touch()
+        Path(app.settings["resume_state_file"]).write_text(json.dumps({
+            "entries": {"a": {"path": str(video), "position": 60, "duration": 900}}
+        }), encoding="utf-8")
+        self.raw.update(default_state())
+        app._sync_player()
+        self.assertEqual(app.saveLibraryFolders([dict(path=str(folder), kind="movie")]), "")
+        key = app.latestCard["id"]
+        app.enable_async_scans()
+        app.navigate("storage")
+        QTest.qWait(60)
+        self.click(self.find("objectName", "delete-" + key))
+        self.find("text", "Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.")
+        self.click(self.find("objectName", "confirm-delete"))
+        self.wait_for(lambda: not app.scanActive)
+        self.assertFalse(video.exists())
+        self.assertEqual(app.counts["movie"], 2)
+        self.assertEqual(len(app.storage["rows"]), 1)
+        app.navigate("movie")
+        QTest.qWait(60)
+        self.find("text", "Нет на диске")
+        self.click(self.find("objectName", "clear-missing"))
+        self.find("text", video.stem)
+        self.click(self.find("objectName", "cancel-removal"))
+        app.openShow(key)
+        QTest.qWait(60)
+        self.assertTrue(app.selectedShow["hasProgress"])
+        self.assertFalse(app.selectedShow["progress"]["primaryPath"])
+        self.assertFalse(app.selectedShow["restartLabel"])
+        app.setLanguage("en")
+        self.wait_for(lambda: not app.scanActive)
+        QTest.qWait(60)
+        self.find("text", "Not on disk")
+        app.navigate("movie")
+        QTest.qWait(60)
+        self.click(self.find("objectName", "clear-missing"))
+        self.click(self.find("objectName", "erase-watch-data"))
+        self.find("text", "Watch history and progress will be permanently erased.")
+        self.click(self.find("objectName", "cancel-removal"))
+        app.openShow(key)
+        QTest.qWait(60)
+        self.click(self.find("objectName", "remove-movie"))
+        self.assertFalse(self.find("objectName", "erase-watch-data").property("checked"))
+        self.click(self.find("objectName", "confirm-removal"))
+        self.wait_for(lambda: not app.scanActive)
+        self.assertEqual(app.page, "movie")
+        self.assertNotIn(key, app._by_id)
+        self.assertTrue(other.is_file())

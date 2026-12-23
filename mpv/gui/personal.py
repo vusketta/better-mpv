@@ -1,4 +1,6 @@
 """Qt bindings for the local journal, library facets and episode transitions."""
+import i18n
+from i18n import tr
 import re
 import shutil
 import sqlite3
@@ -18,6 +20,7 @@ from theme import DEFAULT_THEME, ThemeBackend
 
 class PersonalBridge(QObject):
     _qualityResult = Signal(object)
+    languageChanged = Signal()
     optionsChanged = Signal()
     filtersChanged = Signal()
     probeChanged = Signal()
@@ -28,6 +31,8 @@ class PersonalBridge(QObject):
     def _init_personal(self):
         self.journal = Journal(self.settings["control_dir"], self.settings.get("watch_time_file"))
         self.library.journal = self.journal
+        self.settings["language"] = i18n.read_preference(self.settings["control_dir"])
+        i18n.set_language(self.languageId)
         self._theme = ThemeBackend(self.journal.options.get("theme", DEFAULT_THEME), self)
         self._ledger_poll = 0.0
         self._level_path = ""
@@ -60,10 +65,41 @@ class PersonalBridge(QObject):
         try:
             self.journal.save(name, value)
         except sqlite3.Error as exc:
-            self.toast.emit(f"Не удалось сохранить изменения: {exc}", "error")
+            self.toast.emit(tr('Не удалось сохранить изменения: {}').format(exc), "error")
             return False
         self.optionsChanged.emit()
         return True
+
+    @Property(str, notify=languageChanged)
+    def languageId(self):
+        return self.settings["language"]
+
+    @Property("QVariantMap", notify=languageChanged)
+    def translations(self):
+        return i18n.ENGLISH if self.languageId == "en" else {}
+
+    @Slot(str)
+    def setLanguage(self, code):
+        if code not in ("ru", "en") or code == self.languageId:
+            return
+        try:
+            i18n.save_preference(self.settings["control_dir"], code)
+        except OSError as exc:
+            self.toast.emit(tr("Не удалось сохранить изменения: {}").format(exc), "error")
+            return
+        statuses = ("Не начато", "В процессе", "Просмотрено")
+        status = next((s for s in statuses if tr(s) == self._filters.get("status")), None)
+        i18n.set_language(code)
+        self.settings["language"] = code
+        if status:
+            self._filters["status"] = tr(status)
+        # TMDB genre names are language-specific. A stale selection hides results.
+        self._filters.pop("genre", None)
+        self.filtersChanged.emit()
+        self.filterSelectionChanged.emit()
+        self.tmdb.set_language(code)
+        self.languageChanged.emit()
+        self._language_changed()
 
     @Property(QObject, constant=True)
     def theme(self):
@@ -118,7 +154,7 @@ class PersonalBridge(QObject):
             self._level_path = ""
             self._sync_levels(self._player_raw)
         if key == "intro" and self._player_raw.get("running"):
-            self.toast.emit("Настройка вступит в силу после перезапуска mpv", "info")
+            self.toast.emit(tr("Настройка вступит в силу после перезапуска mpv"), "info")
 
     def _resolve_watch_time(self, key, event):
         hit = self._episode_index.get(key)
@@ -474,6 +510,7 @@ class PersonalBridge(QObject):
                 or self._page not in ("series", "anime", "movie", "recent", "library")):
             return
         paths = [v["seasons"][0]["episodes"][0]["path"] for v in views if not v["qualities"]
+                 and not v.get("missing")
                  and v["seasons"] and v["seasons"][0]["episodes"]]
         batch = [p for p in paths if p not in self._qualities][:6]
         if batch:

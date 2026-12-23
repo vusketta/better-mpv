@@ -6,10 +6,13 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import nullcontext
 import json
 import logging
 import math
 import os
+from pathlib import Path
+import secrets
 import sqlite3
 import threading
 import time
@@ -20,7 +23,9 @@ from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt, QUrl
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 import links
+import storage_delete
 import viewmodel as vm
+from i18n import tr
 from personal import PersonalBridge
 from config import APP_VERSION, load_settings, save_library_folders
 from media import (
@@ -172,8 +177,8 @@ class ControlBridge(PersonalBridge):
         self._nav_section = self._return_page = self._page
         self._search = ""
         self._selected_id = ""
-        self._header_title = "Продолжить просмотр" if self._page == "continue" else "Вся библиотека"
-        self._header_subtitle = "Загрузка библиотеки…"
+        self._header_title = tr("Продолжить просмотр") if self._page == "continue" else tr("Вся библиотека")
+        self._header_subtitle = tr("Загрузка библиотеки…")
 
         # Данные
         self._built: dict[str, Any] | None = None
@@ -185,7 +190,7 @@ class ControlBridge(PersonalBridge):
         self._library_views: list[dict[str, Any]] = []
         self._library_rows = _LibraryRows(self)
         self._selected_view: dict[str, Any] = {}
-        self._counts: dict[str, int] = {"continue": 0, "series": 0, "anime": 0, "movie": 0, "all": 0}
+        self._counts: dict[str, int] = {"continue": 0, "series": 0, "anime": 0, "movie": 0, "all": 0, "missing": 0}
         self._episode_index: dict[str, dict[str, Any]] = {}
         self._player_raw: dict[str, Any] = default_state()
         self._player_view: dict[str, Any] = vm.build_player_view(self._player_raw, {}, self.tmdb)
@@ -245,6 +250,7 @@ class ControlBridge(PersonalBridge):
         self._panel_source = self._player_view
         self.playerChanged.connect(self._notify_panel)
         self._roots: list[dict[str, Any]] = []
+        self._deletion: tuple[str, str, tuple[Path, ...], tuple[storage_delete.Video, ...]] | None = None
         self._status_active = False
         self._status_pending = False
         self._statusFinished.connect(self._on_status_finished)
@@ -420,6 +426,90 @@ class ControlBridge(PersonalBridge):
     @Property("QVariantMap", notify=storageChanged)
     def storage(self):
         return vm.storage_report(self._built_by_id, self._by_id)
+
+    @Slot(result="QVariantList")
+    def missingMovies(self) -> list[dict[str, Any]]:
+        return [{"id": view["id"], "title": view["displayTitle"]}
+                for view in self._all_views if view.get("missing")]
+
+    @Slot("QStringList", bool)
+    def removeMissingMovies(self, ids: list[str], erase: bool) -> None:
+        keys = set(ids)
+        if not keys:
+            return
+        try:
+            for key in keys:
+                movie = self._built_by_id.get(key)
+                if not movie or not movie.get("missing") or os.path.exists(movie["show_dir"]):
+                    raise ValueError(tr("Список файлов изменился. Проверьте его снова."))
+            self.journal.remove_movies(keys, erase)
+        except (ValueError, sqlite3.Error) as exc:
+            self.toast.emit(str(exc), "error")
+        else:
+            self.optionsChanged.emit()
+            self.activityChanged.emit()
+        self._reload_library(force_scan=True)
+
+    def _deletion_snapshot(self, key: str):
+        show = self._built_by_id.get(key)
+        if self._page != "storage" or not show or show.get("missing") or self._player_busy or self._rescan_busy:
+            raise ValueError(tr("Обновите библиотеку и повторите попытку"))
+        if not self.features.get("storage"):
+            raise ValueError(tr("Хранилище отключено"))
+        roots = tuple(Path(root) for root in self.settings["library_roots"])
+        state = self.player_manager.state()
+        active = state.get("path") if state.get("running") and not state.get("idle") else None
+        return roots, storage_delete.snapshot(show, roots, active)
+
+    @Slot(str, result="QVariantMap")
+    def prepareDeletion(self, key: str) -> dict[str, Any]:
+        self._deletion = None
+        try:
+            roots, files = self._deletion_snapshot(key)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.toast.emit(str(exc), "error")
+            return {}
+        token = secrets.token_hex(16)
+        self._deletion = (token, key, roots, files)
+        show = self._by_id[key]
+        return {"token": token, "title": show["displayTitle"], "kind": show["kind"],
+                "files": [str(file.path) for file in files],
+                "amount": vm.fmt_bytes(sum(file.size for file in files))}
+
+    @Slot()
+    def cancelDeletion(self) -> None:
+        self._deletion = None
+
+    @Slot(str)
+    def confirmDeletion(self, token: str) -> None:
+        pending, self._deletion = self._deletion, None
+        if not pending or pending[0] != token:
+            return
+        _, key, roots, files = pending
+        deleted = 0
+        kind = "success"
+        try:
+            if self._deletion_snapshot(key) != (roots, files):
+                raise ValueError(tr("Список файлов изменился. Проверьте его снова."))
+            show = self._built_by_id[key]
+            with self.journal.retain_movie(show) if show["kind"] == "movie" else nullcontext():
+                for file in files:
+                    if storage_delete.inspect_video(file.path, roots) != file:
+                        raise ValueError(tr("Файл изменился. Проверьте список снова."))
+                    file.path.unlink()
+                    deleted += 1
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            kind = "error"
+            message = tr("Удалено файлов: {} из {}. {}").format(deleted, len(files), exc)
+        else:
+            message = tr("Удалено видеофайлов: {}").format(deleted)
+        if self._async_scans:
+            self._request_scan("deletion")
+        else:
+            self._reload_library(force_scan=True)
+        self.toast.emit(message, kind)
+        if deleted and self._page == "storage":
+            self.storageChanged.emit()
 
     @Property("QVariantList", notify=rootsChanged)
     def libraryRoots(self) -> list[dict[str, Any]]:
@@ -602,6 +692,8 @@ class ControlBridge(PersonalBridge):
         by_id: dict[str, dict[str, Any]] = {}
         for show in built.get("shows") or []:
             by_id[show["id"]] = show
+            if show.get("missing"):
+                continue
             episodes = show.get("episodes") or []
             for i, ep in enumerate(episodes):
                 index[normalize_key(ep["path"])] = {
@@ -621,7 +713,9 @@ class ControlBridge(PersonalBridge):
         shows = built["shows"]
         before = self._built_by_id
         changed = [s for s in shows if before.get(s["id"]) is not s]
-        if len(before) != len(shows) or len(changed) == len(shows):
+        if (len(before) != len(shows) or len(changed) == len(shows)
+                or any(s["id"] not in before or s.get("missing") != before[s["id"]].get("missing")
+                       for s in changed)):
             return self._index_shows(built)
         if not changed:
             return before, self._episode_index
@@ -678,7 +772,7 @@ class ControlBridge(PersonalBridge):
             mtime = self._file_mtime()
             if "folders" in reasons:
                 self.library.expire_scan()
-            built = self.library.build(force_scan=bool(reasons & {"initial", "rescan"}))
+            built = self.library.build(force_scan=bool(reasons & {"initial", "rescan", "deletion", "language"}))
             if not self._closing and self.features["online"]:
                 shows = built.get("shows") or []
                 if reasons == {"folders"}:
@@ -710,7 +804,7 @@ class ControlBridge(PersonalBridge):
             self.toast.emit(error, "error")
         else:
             built, views, mtime, generation, indices = result
-            if "rescan" in reasons:
+            if reasons & {"rescan", "deletion"}:
                 self._qualities.clear()
             self._install_library(built)
             self._set_episode_index(*indices)
@@ -802,6 +896,22 @@ class ControlBridge(PersonalBridge):
             self._meta_fetching = fetching_now
             self.metaChanged.emit()
 
+    def _language_changed(self) -> None:
+        if self._player_raw.get("connected"):
+            self._command("language")
+        self._view_sources = {}
+        self._update_header(force=True)
+        self._refresh_player_view()
+        self.activityChanged.emit()
+        self.storageChanged.emit()
+        if self._status or self._status_active:
+            self._refresh_status()
+        # A fresh scan also regenerates season names and cached movie labels.
+        if self._async_scans:
+            self._request_scan("language")
+        else:
+            self._reload_library(force_scan=True)
+
     def _finish_library_reload(self, initial: bool) -> None:
         self._rebuild_views_only()
         self._refresh_player_view()
@@ -848,7 +958,7 @@ class ControlBridge(PersonalBridge):
             self.storageChanged.emit()
         if refresh_history:
             self.activityChanged.emit()
-        self._continue_views = [view for view in views if view.get("hasProgress")
+        self._continue_views = [view for view in views if not view.get("missing") and view.get("hasProgress")
                                 and view["watchedCount"] < view["episodeCount"]]
         self.continueShowsChanged.emit()
 
@@ -859,6 +969,7 @@ class ControlBridge(PersonalBridge):
             "series": series_count,
             "anime": anime_count,
             "movie": sum(1 for view in views if view.get("kind") == "movie"),
+            "missing": sum(1 for view in views if view.get("missing")),
             "all": len(views),
         }
         if counts != self._counts:
@@ -1190,52 +1301,56 @@ class ControlBridge(PersonalBridge):
             episodes = sum(v["episodeCount"] for v in views if v["kind"] == self._page)
 
         if self._page == "continue":
-            title = "Продолжить просмотр"
+            title = tr("Продолжить просмотр")
             if built is None:
-                subtitle = "Загрузка библиотеки…"
+                subtitle = tr("Загрузка библиотеки…")
                 if self._library_error and not self._loading:
-                    subtitle = "Ошибка загрузки библиотеки"
+                    subtitle = tr("Ошибка загрузки библиотеки")
             else:
                 n = len(self._continue_views)
-                subtitle = f"Начато: {n} · В библиотеке: {total}"
+                subtitle = tr("Начато: {} · В библиотеке: {}").format(n, total)
         elif self._page == "series":
-            title = "Сериалы"
+            title = tr("Сериалы")
             query = self._search.strip()
             if query:
-                subtitle = f"Поиск «{query}» · найдено {len(self._library_views)}"
+                subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
             else:
-                subtitle = f"{self._counts['series']} {vm.plural(self._counts['series'], 'сериал', 'сериала', 'сериалов')} · {episodes} {vm.plural(episodes, 'серия', 'серии', 'серий')} в библиотеке"
+                subtitle = tr("{} {} · {} {} в библиотеке").format(
+                    self._counts['series'], vm.plural(self._counts['series'], tr('сериал'), tr('сериала'), tr('сериалов')),
+                    episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
         elif self._page == "anime":
-            title = "Аниме"
+            title = tr("Аниме")
             query = self._search.strip()
             if query:
-                subtitle = f"Поиск «{query}» · найдено {len(self._library_views)}"
+                subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
             else:
-                subtitle = f"{self._counts['anime']} {vm.plural(self._counts['anime'], 'сериал', 'сериала', 'сериалов')} · {episodes} {vm.plural(episodes, 'серия', 'серии', 'серий')} в библиотеке"
+                subtitle = tr("{} {} · {} {} в библиотеке").format(
+                    self._counts['anime'], vm.plural(self._counts['anime'], tr('сериал'), tr('сериала'), tr('сериалов')),
+                    episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
         elif self._page == "movie":
-            title, subtitle = "Фильмы", f"В библиотеке: {self._counts['movie']}"
+            title, subtitle = tr("Фильмы"), tr("В библиотеке: {}").format(self._counts['movie'])
         elif self._page == "recent":
-            title, subtitle = "Недавно добавлено", "По дате добавления фильма или последней серии"
+            title, subtitle = tr("Недавно добавлено"), tr("По дате добавления фильма или последней серии")
         elif self._page == "settings":
-            title, subtitle = "Настройки", "Изменения сохраняются на этом устройстве"
+            title, subtitle = tr("Настройки"), tr("Изменения сохраняются на этом устройстве")
         elif self._page == "storage":
-            title, subtitle = "Хранилище", "Размер видео в доступных папках библиотеки"
+            title, subtitle = tr("Хранилище"), tr("Размер видео в доступных папках библиотеки")
         elif self._page == "library":
-            title = "Вся библиотека"
+            title = tr("Вся библиотека")
             query = self._search.strip()
             if query:
-                subtitle = f"Поиск «{query}» · найдено {len(self._library_views)}"
+                subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
             else:
-                subtitle = f"В библиотеке: {total}  ·  Видеофайлов: {episodes}"
+                subtitle = tr("В библиотеке: {}  ·  Видеофайлов: {}").format(total, episodes)
         elif self._page == "history":
-            title, subtitle = "История просмотра", "Сеансы на этом устройстве"
+            title, subtitle = tr("История просмотра"), tr("По дням · первый запуск и общее время просмотра")
         elif self._page == "stats":
-            title, subtitle = "Статистика", "Время просмотра без пауз и перемоток"
+            title, subtitle = tr("Статистика"), tr("Время просмотра без пауз и перемоток")
         elif self._page == "show":
             selected = self._selected_view
             if selected:
-                title = selected.get("displayTitle") or selected.get("folder") or "Сериал"
-                parts = [selected.get("kindLabel") or "Сериал"]
+                title = selected.get("displayTitle") or selected.get("folder") or tr("Сериал")
+                parts = [tr(selected.get("kindLabel") or "Сериал")]
                 original = str(selected.get("originalTitle") or "").strip()
                 if original and original != title:
                     parts.append(original)
@@ -1244,10 +1359,10 @@ class ControlBridge(PersonalBridge):
                     parts.append(year)
                 subtitle = " · ".join(p for p in parts if p)
             else:
-                title = "Сериал"
+                title = tr("Сериал")
                 subtitle = ""
         elif self._page == "player":
-            title = "Сейчас в плеере"
+            title = tr("Сейчас в плеере")
             p = self._player_view
             current = p.get("current")
             if p.get("playerState") == "playing" and current:
@@ -1257,15 +1372,15 @@ class ControlBridge(PersonalBridge):
                     sub = str(current.get("filename") or "").strip()
                 subtitle = f"{show} · {sub}".strip(" ·") if sub and sub != show else show
             elif p.get("running"):
-                subtitle = "mpv запущен, файл не открыт"
+                subtitle = tr("mpv запущен, файл не открыт")
             else:
-                subtitle = "mpv не запущен"
+                subtitle = tr("mpv не запущен")
         elif self._page == "status":
-            title = "Статус и кэш"
-            subtitle = "Библиотека, доступность API, постеры и таймкоды Intro Skip"
+            title = tr("Статус и кэш")
+            subtitle = tr("Библиотека, доступность API, постеры и таймкоды Intro Skip")
 
         if self._filters and self._page in ("series", "anime", "movie", "recent", "library"):
-            subtitle = f"Найдено: {len(self._library_views)}"
+            subtitle = tr("Найдено: {}").format(len(self._library_views))
         if force or title != self._header_title or subtitle != self._header_subtitle:
             self._header_title = title
             self._header_subtitle = subtitle
@@ -1278,6 +1393,8 @@ class ControlBridge(PersonalBridge):
     def _set_page_internal(self, page: str) -> None:
         if page not in VALID_PAGES:
             page = "continue"
+        if page != "storage":
+            self.cancelDeletion()
         old_page = self._page
         old_nav = self._nav_section
         self._page = page

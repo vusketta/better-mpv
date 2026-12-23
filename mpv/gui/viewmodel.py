@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from config import APP_NAME, APP_VERSION, INTRO_DEFAULTS, parse_int
+from i18n import language, tr
 from media import (
     episode_label, file_basename, is_url, parse_episode_info, read_intro_skip_cache,
 )
@@ -38,23 +39,24 @@ def fmt_time(seconds: Any) -> str:
 def fmt_human(seconds: Any) -> str:
     total = max(0, int(float(seconds or 0)))
     if total < 60:
-        return "меньше минуты"
+        return tr("меньше минуты")
     mins = int(round(total / 60.0))
     if mins < 60:
-        return f"{mins} мин"
+        return tr('{} мин').format(mins)
     h, m = divmod(mins, 60)
-    return f"{h} ч {m} мин" if m else f"{h} ч"
+    return tr('{} ч {} мин').format(h, m) if m else tr('{} ч').format(h)
 
 
 def fmt_bytes(value: Any) -> str:
     size = max(0.0, float(value or 0))
     if size < 1024:
-        return f"{int(size)} Б"
-    for unit in ("КБ", "МБ", "ГБ", "ТБ"):
+        return tr('{} Б').format(int(size))
+    units = (tr("КБ"), tr("МБ"), tr("ГБ"), tr("ТБ"))
+    for index, unit in enumerate(units):
         size /= 1024.0
-        if size < 1024 or unit == "ТБ":
+        if size < 1024 or index == len(units) - 1:
             return f"{round(size)} {unit}" if size >= 10 else f"{size:.1f} {unit}"
-    return f"{size:.1f} ГБ"
+    return tr('{:.1f} ГБ').format(size)
 
 
 def rel_time(timestamp: Any) -> str:
@@ -63,18 +65,20 @@ def rel_time(timestamp: Any) -> str:
         return "—"
     diff = max(0.0, time.time() - ts)
     if diff < 60:
-        return "только что"
+        return tr("только что")
     if diff < 3600:
-        return f"{int(diff // 60)} мин назад"
+        return tr('{} мин назад').format(int(diff // 60))
     if diff < 86400:
-        return f"{int(diff // 3600)} ч назад"
+        return tr('{} ч назад').format(int(diff // 3600))
     if diff < 2 * 86400:
-        return "вчера"
+        return tr("вчера")
     return time.strftime("%d.%m.%Y", time.localtime(ts))
 
 
 def plural(count: Any, one: str, few: str, many: str) -> str:
     n = abs(int(count or 0))
+    if language() == "en":
+        return one if n == 1 else many
     n10, n100 = n % 10, n % 100
     if n10 == 1 and n100 != 11:
         return one
@@ -113,7 +117,7 @@ def local_file_url(path: Any) -> str:
 
 
 def kind_label(kind: Any) -> str:
-    return KIND_LABELS.get(str(kind or ""), "Фрагмент")
+    return tr(KIND_LABELS.get(str(kind or ""), "Фрагмент"))
 
 
 def lang_label(lang: Any, external: bool = False, track_type: str = "audio") -> str:
@@ -451,9 +455,12 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
     for season_info in show.get("seasons") or []:
         season_number = int(season_info.get("season") or 0)
         eps = [ep for ep in episode_views if ep["season"] == season_number]
+        label = season_info.get("label") or (tr("Сезон {}").format(season_number) if language() == "en" else f"Сезон {season_number}")
+        if language() == "en" and label.startswith("Сезон "):
+            label = "Season " + label[len("Сезон "):]
         seasons.append({
             "season": season_number,
-            "label": season_info.get("label") or f"Сезон {season_number}",
+            "label": label,
             "episodeCount": int(season_info.get("episode_count") or len(eps)),
             "watchedCount": int(season_info.get("watched_count") or 0),
             "progressText": f"{int(season_info.get('watched_count') or 0)}/{int(season_info.get('episode_count') or len(eps))}",
@@ -493,6 +500,11 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
     newest_title = str((newest_view or {}).get("episodeTitle") or "")
     if movie:
         restart_label = progress["restartLabel"] if progress else ""
+    missing = bool(show.get("missing"))
+    if missing:
+        primary_path = restart_path = restart_label = ""
+        if progress:
+            progress.update(primaryPath="", restartPath="", restartLabel="", showNext=False)
     episode_count = int(show.get("episode_count") or len(episode_views))
     season_count = len(seasons)
     rating_text = f"{float(rating):.1f}" if isinstance(rating, (int, float)) and rating else ""
@@ -523,6 +535,7 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "id": show["id"],
         "folder": title,
         "kind": show.get("kind") or "series",
+        "missing": missing,
         "kindLabel": {"movie": "Фильм", "anime": "Аниме"}.get(show.get("kind"), "Сериал"),
         "displayTitle": display_title,
         "originalTitle": original_title,
@@ -629,14 +642,14 @@ def build_player_view(raw: dict[str, Any], episode_index: dict[str, dict[str, An
     player["nextPath"] = ""
     player["skipActive"] = bool(raw.get("intro_skip_active"))
     player["skipKind"] = str(raw.get("intro_skip_kind") or "")
-    player["skipText"] = f"Найден фрагмент: {kind_label(raw.get('intro_skip_kind'))} — пропустить?" if raw.get("intro_skip_active") else ""
+    player["skipText"] = tr("Найден фрагмент: {} — пропустить?").format(kind_label(raw.get('intro_skip_kind'))) if raw.get("intro_skip_active") else ""
     player["blurOn"] = bool(raw.get("vf_active"))
     player["levelsOn"] = bool(raw.get("levels"))
     player["delay"] = raw.get("delay", 0)
     player["nightOn"] = bool(raw.get("af_night"))
     player["sleepActive"] = bool(raw.get("sleep_active"))
     player["sleepRemaining"] = int(raw.get("sleep_remaining") or 0)
-    player["sleepText"] = fmt_time(raw.get("sleep_remaining") or 0) if raw.get("sleep_active") else "выкл"
+    player["sleepText"] = fmt_time(raw.get("sleep_remaining") or 0) if raw.get("sleep_active") else tr("выкл")
     volume = max(0.0, float(raw.get("volume") or 0.0))
     volume_int = int(round(volume))
     player["volumeInt"] = volume_int
@@ -705,7 +718,7 @@ def build_player_view(raw: dict[str, Any], episode_index: dict[str, dict[str, An
         entry = tmdb.cached(show) if tmdb is not None else None
         meta = entry or {}
         kind = show.get("kind") or "series"
-        kind_label = {"movie": "Фильм", "anime": "Аниме"}.get(kind, "Сериал")
+        kind_label = tr({"movie": "Фильм", "anime": "Аниме"}.get(kind, "Сериал"))
         movie = kind == "movie"
         title = str(meta.get("title") or show["folder"])
         original_title = str(meta.get("original_title") or "") if entry else ""
@@ -934,7 +947,7 @@ def build_status_view(
     movies = sum(1 for s in built_shows if s.get("kind") == "movie")
     anime_count = sum(1 for s in built_shows if s.get("kind") == "anime")
     show_count = len(built_shows)
-    episode_count = int(built.get("episode_count") or 0) - movies
+    episode_count = sum(int(s.get("episode_count") or 0) for s in built_shows if s.get("kind") != "movie")
 
     return {
         "app": {
@@ -997,12 +1010,14 @@ def build_status_view(
 
 def storage_report(shows, views):
     """Logical video bytes, excluding duplicate paths and non-media cache files."""
-    groups = {"movie": "Фильмы", "series": "Сериалы", "anime": "Аниме"}
+    groups = {"movie": tr("Фильмы"), "series": tr("Сериалы"), "anime": tr("Аниме")}
     totals = dict.fromkeys(groups, 0)
     quality = {}
     seen, rows = set(), []
     unavailable = 0
     for key, show in shows.items():
+        if show.get("missing"):
+            continue
         by_season = {}
         size = count = 0
         for ep in show["episodes"]:
@@ -1019,13 +1034,13 @@ def storage_report(shows, views):
             season = ep["season"]
             by_season[season] = by_season.get(season, 0) + amount
             labels = quality_labels(ep["filename"]) or quality_labels(show["folder"])
-            label = next(iter(labels)) if len(labels) == 1 else "Без метки"
+            label = next(iter(labels)) if len(labels) == 1 else tr("Без метки")
             quality[label] = quality.get(label, 0) + amount
         if not count:
             continue
         totals[show["kind"]] += size
         view = views.get(key, {})
-        seasons = [f'{s["label"]}   {fmt_bytes(by_season[s["season"]])}' for s in show["seasons"]
+        seasons = [f'{("Season " + s["label"][len("Сезон "):]) if language() == "en" and s["label"].startswith("Сезон ") else (tr(s["label"]) if language() == "en" else s["label"])}   {fmt_bytes(by_season[s["season"]])}' for s in show["seasons"]
                    if s["season"] in by_season and show["kind"] != "movie"]
         rows.append(dict(key=key, title=view.get("displayTitle", show["folder"]), size=size,
                          kind=show["kind"], label=groups[show["kind"]], poster=view.get("posterUrl", ""),

@@ -8,7 +8,6 @@ ListView {
     readonly property var report: app.storage
     readonly property var inks: app.theme.chartInks
     property bool byQuality: false
-    property string expanded: ''
     readonly property var breakdown: byQuality ? report.qualities : report.groups
     model: report.rows
     reuseItems: true; clip: true; spacing: 7; bottomMargin: 24
@@ -107,6 +106,16 @@ ListView {
                     enabled: !!item.modelData.seasons.length; hint: 'Размер по сезонам'
                     onClicked: page.expanded = item.opened ? '' : item.modelData.key
                 }
+                IconButton {
+                    objectName: 'delete-' + item.modelData.key
+                    glyph: 'delete_outline'; ink: app.theme.colors.danger; flatStyle: true
+                    hint: (app.translations['Удалить с устройства · '] || 'Удалить с устройства · ') + item.modelData.title
+                    enabled: !app.rescanBusy && !app.playerBusy
+                    onClicked: {
+                        removal.selection = app.prepareDeletion(item.modelData.key)
+                        if (removal.selection.token) removal.open()
+                    }
+                }
                 IconButton { glyph: 'chevron_right'; hint: 'Открыть'; flatStyle: true; onClicked: app.openShow(item.modelData.key) }
             }
             Flow {
@@ -115,6 +124,90 @@ ListView {
                 Repeater {
                     model: item.opened ? item.modelData.seasons : []
                     Copy { required property string modelData; text: modelData; color: app.theme.colors.green }
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: removal
+        property var selection: ({})
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(640, parent.width - 48)
+        padding: 24
+        modal: true
+        focus: true
+        objectName: 'delete-dialog'
+        onOpened: cancel.forceActiveFocus()
+        onClosed: { app.cancelDeletion(); selection = ({}) }
+        background: Rectangle {
+            radius: 18
+            color: app.theme.colors.panel
+            border.color: app.theme.colors.raisedHover
+        }
+        contentItem: ColumnLayout {
+            spacing: 14
+            RowLayout {
+                spacing: 10
+                UiIcon { glyph: 'delete_forever'; color: app.theme.colors.danger; size: 26 }
+                Copy {
+                    text: app.translations['Удалить с устройства?'] || 'Удалить с устройства?'
+                    font.pixelSize: 22; font.bold: true
+                }
+            }
+            Copy { text: removal.selection.title || ''; font.pixelSize: 17; font.bold: true }
+            Copy {
+                color: app.theme.colors.muted
+                text: (app.translations['Видеофайлов: '] || 'Видеофайлов: ') + (removal.selection.files ? removal.selection.files.length : 0)
+                    + '   ·   ' + (removal.selection.amount || '')
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(150, contentHeight)
+                clip: true; spacing: 4
+                model: removal.selection.files || []
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Text {
+                    required property string modelData
+                    width: ListView.view.width - 16
+                    text: modelData
+                    color: app.theme.colors.ink2
+                    font.family: T.mono; font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                    textFormat: Text.PlainText
+                }
+            }
+            Copy {
+                visible: removal.selection.kind === 'movie'
+                color: app.theme.colors.ink2
+                text: app.translations['Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.']
+                    || 'Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.'
+            }
+            Copy {
+                color: app.theme.colors.danger; font.pixelSize: 14
+                text: app.translations['Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.']
+                    || 'Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.'
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 12
+                UiButton {
+                    id: cancel
+                    objectName: 'cancel-delete'
+                    text: app.translations['Отмена'] || 'Отмена'
+                    onClicked: removal.close()
+                }
+                UiButton {
+                    objectName: 'confirm-delete'
+                    text: app.translations['Удалить навсегда'] || 'Удалить навсегда'
+                    ink: app.theme.colors.danger
+                    enabled: !!removal.selection.token && !app.playerBusy && !app.rescanBusy
+                    onClicked: {
+                        const token = removal.selection.token
+                        app.confirmDeletion(token)
+                        removal.close()
+                    }
                 }
             }
         }
