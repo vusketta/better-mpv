@@ -49,9 +49,9 @@ Popup {
     contentItem: ColumnLayout {
         spacing: 10
         RowLayout {
-            LabelText { text: 'Субтитры'; font.pixelSize: 24; color: app.theme.colors.ink; font.bold: true }
+            LabelText { text: (app.translations['Субтитры'] || 'Субтитры'); font.pixelSize: 24; color: app.theme.colors.ink; font.bold: true }
             Item { Layout.fillWidth: true }
-            IconButton { glyph: 'close'; hint: 'Закрыть'; flatStyle: true; onClicked: editor.close() }
+            IconButton { glyph: 'close'; hint: (app.translations['Закрыть'] || 'Закрыть'); flatStyle: true; onClicked: editor.close() }
         }
         Item {
             Layout.fillWidth: true; Layout.preferredHeight: 116
@@ -80,7 +80,7 @@ Popup {
                     ctx.lineWidth = line * 1.25
                     ctx.fillStyle = ink
                     let y = pixels * .65 + 6 + (height - pixels * 1.3 - 12) * placement / 100
-                    let sample = 'Видишь звёзды над озером?'
+                    let sample = (app.translations['Видишь звёзды над озером?'] || 'Видишь звёзды над озером?')
                     if (line > 0) ctx.strokeText(sample, width/2, y)
                     ctx.fillText(sample, width/2, y)
                 }
@@ -99,14 +99,14 @@ Popup {
         }
         RowLayout {
             spacing: 14
-            LabelText { text: 'Цвет'; Layout.preferredWidth: 92 }
+            LabelText { text: (app.translations['Цвет'] || 'Цвет'); Layout.preferredWidth: 92 }
             Repeater {
                 model: editor.colors
                 Button {
                     id: swatch
                     required property string modelData
                     implicitHeight: 30; implicitWidth: 30
-                    Accessible.name: 'Цвет ' + modelData
+                    Accessible.name: (app.translations['Цвет '] || 'Цвет ') + modelData
                     background: Rectangle {
                         radius: 15; color: swatch.modelData
                         border.color: swatch.visualFocus ? app.theme.colors.danger : app.theme.colors.ink; border.width: swatch.visualFocus ? 3 : 0
@@ -116,33 +116,33 @@ Popup {
                 }
             }
         }
-        Adjust { id: size; title: 'Размер'; low: 18; high: 76 }
-        Adjust { id: outline; title: 'Обводка'; low: 0; high: 8 }
-        Adjust { id: pos; title: 'Положение'; low: 0; high: 100 }
+        Adjust { id: size; title: (app.translations['Размер'] || 'Размер'); low: 18; high: 76 }
+        Adjust { id: outline; title: (app.translations['Обводка'] || 'Обводка'); low: 0; high: 8 }
+        Adjust { id: pos; title: (app.translations['Положение'] || 'Положение'); low: 0; high: 100 }
         RowLayout {
             visible: app.playerPanel.playerState === 'playing'
-            LabelText { text: 'Сдвиг в этом видео'; Layout.fillWidth: true }
-            UiButton { text: '−0,1 с'; onClicked: editor.adjust(editor.sync - 0.1) }
+            LabelText { text: (app.translations['Сдвиг в этом видео'] || 'Сдвиг в этом видео'); Layout.fillWidth: true }
+            UiButton { text: (app.translations['−0,1 с'] || '−0,1 с'); onClicked: editor.adjust(editor.sync - 0.1) }
             LabelText {
                 Layout.preferredWidth: 84; horizontalAlignment: Text.AlignHCenter
-                text: (editor.sync > 0 ? '+' : '') + editor.sync.toFixed(2) + ' с'
+                text: (editor.sync > 0 ? '+' : '') + editor.sync.toFixed(2) + (app.translations[' с'] || ' с')
             }
-            UiButton { text: '+0,1 с'; onClicked: editor.adjust(editor.sync + 0.1) }
-            IconButton { glyph: 'restart_alt'; hint: 'Сбросить сдвиг'; onClicked: editor.adjust(0) }
+            UiButton { text: (app.translations['+0,1 с'] || '+0,1 с'); onClicked: editor.adjust(editor.sync + 0.1) }
+            IconButton { glyph: 'restart_alt'; hint: (app.translations['Сбросить сдвиг'] || 'Сбросить сдвиг'); onClicked: editor.adjust(0) }
         }
         LabelText {
             Layout.fillWidth: true; wrapMode: Text.Wrap
-            text: 'Стиль применяется к текстовым субтитрам. Сдвиг меняется сразу, плюс показывает текст позже.'
+            text: (app.translations['Стиль применяется к текстовым субтитрам. Сдвиг меняется сразу, плюс показывает текст позже.'] || 'Стиль применяется к текстовым субтитрам. Сдвиг меняется сразу, плюс показывает текст позже.')
             color: app.theme.colors.muted; font.pixelSize: 13
         }
         RowLayout {
             UiButton {
-                text: 'Вернуть стиль mpv'; flatStyle: true
+                text: (app.translations['Вернуть стиль mpv'] || 'Вернуть стиль mpv'); flatStyle: true
                 onClicked: { app.saveSubtitles('', 0, '', 0, 0); editor.close() }
             }
             Item { Layout.fillWidth: true }
             UiButton {
-                text: 'Применить стиль'; primary: true
+                text: (app.translations['Применить стиль'] || 'Применить стиль'); primary: true
                 onClicked: { app.saveSubtitles(editor.face, size.value, editor.ink, outline.value, pos.value); editor.close() }
             }
         }

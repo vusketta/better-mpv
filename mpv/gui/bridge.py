@@ -559,6 +559,17 @@ class ControlBridge(PersonalBridge):
     def playerTime(self) -> dict[str, Any]:
         return {key: self._player_view[key] for key in ("position", "positionText", "duration")}
 
+    @Property(bool, notify=playerPanelChanged)
+    def embeddedVideo(self) -> bool:
+        return bool(self._player_raw.get("embedded") and self._player_raw.get("path")
+                    and not self._player_raw.get("idle") and self._player_raw.get("running"))
+
+    @Slot(str)
+    def videoKey(self, key: str) -> None:
+        if self.embeddedVideo and key in {"F6", "F7", "F8", "ENTER", "ESC", "UP", "DOWN",
+                                           "LEFT", "RIGHT", "m", "j", "v", "a", "s", "[", "]"}:
+            self._command("keypress", {"key": key})
+
     @Property("QVariantMap", notify=playerPanelChanged)
     def playerPanel(self) -> dict[str, Any]:
         return {key: value for key, value in self._player_view.items()
@@ -1551,7 +1562,7 @@ class ControlBridge(PersonalBridge):
             self.logger.exception("cannot open tracker search in browser")
             opened = False
         if not opened:
-            self.toast.emit("Не удалось открыть браузер", "error")
+            self.toast.emit(tr("Не удалось открыть браузер"), "error")
         return bool(opened)
 
     @Slot(str, result=bool)
@@ -1585,6 +1596,40 @@ class ControlBridge(PersonalBridge):
         if "://" in query:
             query = ""
         return self.openTrackerSearch(query)
+
+    def _tracker_show_query(self, show_id: str) -> str:
+        view = self._by_id.get(str(show_id or ""))
+        if isinstance(view, dict):
+            return str(view.get("displayTitle") or view.get("originalTitle") or view.get("folder") or "")
+        return ""
+
+    def _tracker_current_query(self) -> str:
+        current = self._player_view.get("current") or {}
+        if not isinstance(current, dict):
+            return ""
+        show_id = current.get("showId") if isinstance(current, dict) else ""
+        if show_id and show_id in self._by_id:
+            return self._tracker_show_query(show_id)
+        if current.get("inLibrary"):
+            return str(current.get("showTitle") or current.get("episodeTitle") or "")
+        if "://" not in str(current.get("path") or ""):
+            return str(current.get("episodeTitle") or current.get("showTitle") or "")
+        return ""
+
+    @Slot(str, result=bool)
+    def openPirateBaySearch(self, query: str) -> bool:
+        """Открыть поиск The Pirate Bay по запросу (пустой — форма поиска)."""
+        return self._open_tracker_url(links.piratebay_search_url(query))
+
+    @Slot(str, result=bool)
+    def openPirateBayForShow(self, show_id: str) -> bool:
+        query = self._tracker_show_query(show_id)
+        return self.openPirateBaySearch(query if links.clean_query(query) else "")
+
+    @Slot(result=bool)
+    def openPirateBayForCurrent(self) -> bool:
+        query = self._tracker_current_query()
+        return self.openPirateBaySearch(query if links.clean_query(query) else "")
 
     @Slot(str, result="QVariantMap")
     def metadataInfo(self, show_id: str) -> dict[str, Any]:
@@ -2522,7 +2567,7 @@ class ControlBridge(PersonalBridge):
 
     @Slot()
     def shutdown(self) -> None:
-        """Закрытие окна: отсоединяем IPC, но оставляем mpv играть."""
+        """Закрытие окна: встроенный mpv завершается, отдельный сеанс F9 остаётся."""
         if self._closing:
             return
         self._closing = True

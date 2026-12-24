@@ -74,7 +74,7 @@ ColumnLayout {
     RowLayout {
         spacing: 8
         Repeater {
-            model: [page.tr('Воспроизведение'), page.tr('Данные'), page.tr('Интерфейс'), 'Оформление']
+            model: [page.tr('Воспроизведение'), page.tr('Данные'), page.tr('Интерфейс'), (app.translations['Оформление'] || 'Оформление')]
             UiButton {
                 required property int index
                 required property string modelData
@@ -99,13 +99,13 @@ ColumnLayout {
             anchors.leftMargin: 18; anchors.rightMargin: 18
             spacing: 10
             Text {
-                text: 'Резервная копия'
+                text: (app.translations['Резервная копия'] || 'Резервная копия')
                 color: app.theme.colors.ink
                 font.family: T.family; font.pixelSize: 17; font.bold: true
             }
             Text {
                 Layout.fillWidth: true
-                text: 'Настройки, коллекции, отметки и история в локальном JSON-файле. Видеофайлы, кэш метаданных и ключи API не копируются.'
+                text: (app.translations['Настройки, коллекции, отметки и история в локальном JSON-файле. Видеофайлы, кэш метаданных и ключи API не копируются.'] || 'Настройки, коллекции, отметки и история в локальном JSON-файле. Видеофайлы, кэш метаданных и ключи API не копируются.')
                 color: app.theme.colors.muted
                 font.family: T.family; font.pixelSize: 13
                 wrapMode: Text.Wrap
@@ -113,8 +113,8 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                UiButton { glyph: 'storage'; text: 'Экспортировать копию'; onClicked: exportPicker.open() }
-                UiButton { glyph: 'history'; text: 'Восстановить из копии'; onClicked: importPicker.open() }
+                UiButton { glyph: 'storage'; text: (app.translations['Экспортировать копию'] || 'Экспортировать копию'); onClicked: exportPicker.open() }
+                UiButton { glyph: 'history'; text: (app.translations['Восстановить из копии'] || 'Восстановить из копии'); onClicked: importPicker.open() }
                 Item { Layout.fillWidth: true }
             }
         }
@@ -167,7 +167,7 @@ ColumnLayout {
                         model: row.key === 'rewind' ? [5,7,10,15] : []
                         UiButton {
                             required property int modelData
-                            implicitWidth: 60; implicitHeight: 34; text: modelData + ' с'
+                            implicitWidth: 60; implicitHeight: 34; text: modelData + (app.translations[' с'] || ' с')
                             checked: app.rewindSeconds === modelData
                             onClicked: app.setRewind(modelData)
                         }
@@ -210,13 +210,13 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
                 Text {
-                    text: 'Тема оформления'
+                    text: (app.translations['Тема оформления'] || 'Тема оформления')
                     color: app.theme.colors.ink
                     font.family: T.family; font.pixelSize: 21; font.weight: Font.DemiBold
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: 'Выберите тему — интерфейс, ночной пейзаж и графики обновятся сразу. Выбор сохраняется и действует при следующем запуске.'
+                    text: (app.translations['Выберите тему — интерфейс, ночной пейзаж и графики обновятся сразу. Выбор сохраняется и действует при следующем запуске.'] || 'Выберите тему — интерфейс, ночной пейзаж и графики обновятся сразу. Выбор сохраняется и действует при следующем запуске.')
                     color: app.theme.colors.muted
                     font.family: T.family; font.pixelSize: 14
                     wrapMode: Text.Wrap
@@ -243,7 +243,7 @@ ColumnLayout {
                         hoverEnabled: true
                         focusPolicy: Qt.StrongFocus
                         objectName: 'theme-' + modelData.id
-                        Accessible.name: 'Тема ' + modelData.name
+                        Accessible.name: (app.translations['Тема '] || 'Тема ') + modelData.name
                         Accessible.role: Accessible.RadioButton
                         Accessible.checked: active
                         onClicked: app.setTheme(modelData.id)
@@ -333,7 +333,7 @@ ColumnLayout {
                                         spacing: 4
                                         UiIcon { glyph: 'check'; size: 15; color: app.theme.colors.accent; anchors.verticalCenter: parent.verticalCenter }
                                         Text {
-                                            text: 'Выбрана'
+                                            text: (app.translations['Выбрана'] || 'Выбрана')
                                             color: app.theme.colors.accent
                                             font.family: T.family; font.pixelSize: 12; font.weight: Font.DemiBold
                                             anchors.verticalCenter: parent.verticalCenter
@@ -359,17 +359,17 @@ ColumnLayout {
     }
     Dialogs.FileDialog {
         id: exportPicker
-        title: 'Сохранить резервную копию'
+        title: (app.translations['Сохранить резервную копию'] || 'Сохранить резервную копию')
         fileMode: Dialogs.FileDialog.SaveFile
-        nameFilters: ['Резервная копия BetterMPV (*.json)']
+        nameFilters: [(app.translations['Резервная копия BetterMPV (*.json)'] || 'Резервная копия BetterMPV (*.json)')]
         defaultSuffix: 'json'
         onAccepted: app.exportBackup(selectedFile.toString())
     }
     Dialogs.FileDialog {
         id: importPicker
-        title: 'Открыть резервную копию'
+        title: (app.translations['Открыть резервную копию'] || 'Открыть резервную копию')
         fileMode: Dialogs.FileDialog.OpenFile
-        nameFilters: ['Резервная копия BetterMPV (*.json)', 'Все файлы (*)']
+        nameFilters: [(app.translations['Резервная копия BetterMPV (*.json)'] || 'Резервная копия BetterMPV (*.json)'), (app.translations['Все файлы (*)'] || 'Все файлы (*)')]
         onAccepted: {
             page.pendingBackup = selectedFile.toString()
             confirm.open()
@@ -385,14 +385,14 @@ ColumnLayout {
             spacing: 16
             Text {
                 Layout.fillWidth: true
-                text: 'Восстановить резервную копию?'
+                text: (app.translations['Восстановить резервную копию?'] || 'Восстановить резервную копию?')
                 color: app.theme.colors.ink
                 font.family: T.family; font.pixelSize: 22; font.bold: true
                 wrapMode: Text.Wrap
             }
             Text {
                 Layout.fillWidth: true
-                text: 'Текущие настройки, коллекции, отметки и история будут заменены. Видеофайлы и ключи API не затрагиваются.'
+                text: (app.translations['Текущие настройки, коллекции, отметки и история будут заменены. Видеофайлы и ключи API не затрагиваются.'] || 'Текущие настройки, коллекции, отметки и история будут заменены. Видеофайлы и ключи API не затрагиваются.')
                 color: app.theme.colors.muted
                 font.family: T.family; font.pixelSize: 15
                 wrapMode: Text.Wrap
@@ -400,10 +400,10 @@ ColumnLayout {
             RowLayout {
                 spacing: 10
                 Item { Layout.fillWidth: true }
-                UiButton { text: 'Отмена'; onClicked: confirm.close() }
+                UiButton { text: (app.translations['Отмена'] || 'Отмена'); onClicked: confirm.close() }
                 UiButton {
                     primary: true
-                    text: 'Восстановить'
+                    text: (app.translations['Восстановить'] || 'Восстановить')
                     onClicked: {
                         if (app.importBackup(page.pendingBackup)) confirm.close()
                     }

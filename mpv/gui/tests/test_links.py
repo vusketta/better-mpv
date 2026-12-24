@@ -57,7 +57,7 @@ class TrackerBridgeTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve(strict=True)
         self.episode = self.root / "Media" / "GOT" / "S01E01.mkv"
         self.episode.parent.mkdir(parents=True)
         self.episode.touch()

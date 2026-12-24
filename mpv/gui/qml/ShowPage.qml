@@ -5,6 +5,8 @@ import 'theme.js' as T
 
 ListView {
     id: page
+    readonly property var trMap: app.translations
+    function tr(source) { return trMap[source] || source }
 
     readonly property var show: app.selectedOverview
     readonly property bool hasShow: !!show.id
@@ -88,9 +90,9 @@ ListView {
             Layout.fillWidth: true
             Layout.topMargin: 16
             iconName: 'error_outline'
-            title: 'Сериал не найден'
-            text: 'Возможно, библиотека изменилась. Вернитесь к списку.'
-            actions: [{ label: 'Назад', glyph: 'arrow_back', primary: true, action: 'back' }]
+            title: page.tr('Сериал не найден')
+            text: page.tr('Возможно, библиотека изменилась. Вернитесь к списку.')
+            actions: [{ label: page.tr('Назад'), glyph: 'arrow_back', primary: true, action: 'back' }]
             onActionTriggered: function (action) { if (action === 'back') app.goBack() }
         }
 
@@ -106,52 +108,59 @@ ListView {
             Layout.fillWidth: true
             UiButton {
                 visible: app.features.collections
-                text: 'Коллекции'; glyph: 'collections_bookmark'
+                text: page.tr('Коллекции'); glyph: 'collections_bookmark'
                 onClicked: groups.open()
             }
             Collections { id: groups; showKey: page.show.id || '' }
             UiButton {
                 visible: page.hasShow
                 glyph: 'open_in_new'
-                text: 'Искать на RuTracker'
+                text: page.tr('Искать на RuTracker')
                 onClicked: app.openTrackerForShow(page.show.id)
+            }
+            IconButton {
+                objectName: 'pirateBayShowButton'
+                visible: page.hasShow
+                glyph: 'open_in_new'
+                hint: page.tr('Искать на The Pirate Bay')
+                onClicked: app.openPirateBayForShow(page.show.id)
             }
             UiButton {
                 visible: page.hasShow && !(page.show && page.show.manual)
                 glyph: 'edit'
-                text: 'Метаданные'
+                text: page.tr('Метаданные')
                 onClicked: meta.openFor()
             }
             MetadataDialog { id: meta; showKey: page.show.id || '' }
             UiButton {
                 visible: page.hasShow && page.show.manual && !!page.show.manualUrl
                 glyph: 'open_in_new'
-                text: 'Открыть ссылку'
+                text: page.tr('Открыть ссылку')
                 onClicked: app.openManualUrl(page.show.id)
             }
             UiButton {
                 visible: page.hasShow && page.show.manual
                 glyph: 'edit'
-                text: 'Изменить'
+                text: page.tr('Изменить')
                 onClicked: manualDialog.openFor(page.show.id)
             }
             ManualEntryDialog { id: manualDialog }
             Item { Layout.fillWidth: true }
             MarkButton {
                 visible: app.features.marks && !(page.show && page.show.manual)
-                title: page.movie ? 'Прогресс' : 'Весь сериал'; showKey: page.show.id || ''
+                title: page.movie ? page.tr('Прогресс') : page.tr('Весь сериал'); showKey: page.show.id || ''
                 done: page.show.watchedCount === page.show.episodeCount
             }
             MarkButton {
                 visible: app.features.marks && !page.movie && !(page.show && page.show.manual)
-                title: page.currentSeason.label || 'Сезон'; showKey: page.show.id || ''
+                title: page.currentSeason.label || page.tr('Сезон'); showKey: page.show.id || ''
                 season: page.season
                 done: page.currentSeason.watchedCount === page.currentSeason.episodeCount
             }
             UiButton {
                 visible: page.hasShow && page.show.manual && app.features.marks
                 glyph: page.show.manualWatched ? 'check_circle' : 'radio_button_unchecked'
-                text: page.show.manualWatched ? 'Просмотрено' : 'Отметить просмотренным'
+                text: page.show.manualWatched ? page.tr('Просмотрено') : page.tr('Отметить просмотренным')
                 ink: page.show.manualWatched ? app.theme.colors.green : app.theme.colors.ink2
                 onClicked: app.markProgress(page.show.id, '', -1, !page.show.manualWatched)
             }
@@ -205,7 +214,7 @@ ListView {
         height: visible ? 64 : 0
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
-        text: 'В этом сезоне нет серий.'
+        text: page.tr('В этом сезоне нет серий.')
         color: app.theme.colors.muted
         font.family: T.family
         font.pixelSize: 15

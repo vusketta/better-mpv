@@ -9,6 +9,9 @@ Item {
 
     implicitHeight: 92
     readonly property bool libraryPage: ['continue', 'recent', 'movie', 'series', 'anime', 'library'].includes(app.page)
+    readonly property bool searchFocused: searchField.activeFocus
+    readonly property var trMap: app.translations
+    function tr(source) { return trMap[source] || source }
     readonly property string trackerQueryText: {
         let query = app.search.trim()
         if (query.length > 0) return query
@@ -19,8 +22,27 @@ Item {
         return ''
     }
     readonly property string trackerHintText: trackerQueryText.length > 0
-        ? 'Искать «' + trackerQueryText + '» на RuTracker'
-        : 'Открыть поиск на RuTracker'
+        ? root.tr('Искать «') + trackerQueryText + root.tr('» на RuTracker')
+        : root.tr('Открыть поиск на RuTracker')
+    readonly property string pirateBayHintText: trackerQueryText.length > 0
+        ? root.tr('Искать «') + trackerQueryText + root.tr('» на The Pirate Bay')
+        : root.tr('Открыть поиск на The Pirate Bay')
+
+    function openPirateBay() {
+        if (app.search.trim().length > 0) {
+            app.openPirateBaySearch(app.search)
+            return
+        }
+        if (app.page === 'show' && app.selectedShow && app.selectedShow.id) {
+            app.openPirateBayForShow(app.selectedShow.id)
+            return
+        }
+        if (app.page === 'player' && app.playerPanel && app.playerPanel.current) {
+            app.openPirateBayForCurrent()
+            return
+        }
+        app.openPirateBaySearch('')
+    }
 
     function openTracker() {
         if (app.search.trim().length > 0) {
@@ -47,7 +69,7 @@ Item {
         IconButton {
             visible: app.page === 'show'
             glyph: 'arrow_back'
-            hint: 'Назад'
+            hint: root.tr('Назад')
             flatStyle: true
             onClicked: app.goBack()
         }
@@ -60,7 +82,7 @@ Item {
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                text: app.page === 'library' && app.search.trim().length > 0 ? 'Поиск' : app.headerTitle
+                text: app.page === 'library' && app.search.trim().length > 0 ? root.tr('Поиск') : app.headerTitle
                 color: app.theme.colors.ink
                 font.family: T.family
                 font.pixelSize: 26
@@ -84,7 +106,7 @@ Item {
         UiButton {
             visible: ['library', 'recent', 'movie', 'series', 'anime', 'status', 'continue'].includes(app.page)
             glyph: 'folder_open'
-            text: 'Папки библиотеки'
+            text: root.tr('Папки библиотеки')
             implicitHeight: 42
             onClicked: root.foldersRequested()
         }
@@ -101,6 +123,21 @@ Item {
             ToolTip.delay: 450
             ToolTip.text: root.trackerHintText
             onClicked: root.openTracker()
+        }
+
+        UiButton {
+            id: pirateBayButton
+            objectName: 'pirateBayButton'
+            visible: root.libraryPage
+            Layout.preferredHeight: 42
+            implicitHeight: 42
+            glyph: 'open_in_new'
+            text: root.width >= 1180 ? 'The Pirate Bay' : ''
+            Accessible.name: root.pirateBayHintText
+            ToolTip.visible: hovered
+            ToolTip.delay: 450
+            ToolTip.text: root.pirateBayHintText
+            onClicked: root.openPirateBay()
         }
 
         // Поиск по всей библиотеке
@@ -139,7 +176,7 @@ Item {
                     bottomPadding: 0
                     background: Item {}
                     color: app.theme.colors.ink
-                    placeholderText: 'Поиск по библиотеке'
+                    placeholderText: root.tr('Поиск по библиотеке')
                     placeholderTextColor: app.theme.colors.muted
                     font.family: T.family
                     font.pixelSize: 15
@@ -162,7 +199,7 @@ Item {
                     implicitWidth: 34
                     implicitHeight: 34
                     glyph: 'close'
-                    hint: 'Очистить поиск'
+                    hint: root.tr('Очистить поиск')
                     flatStyle: true
                     onClicked: app.clearSearch()
                 }
@@ -172,7 +209,7 @@ Item {
         IconButton {
             spinning: app.refreshBusy
             glyph: app.refreshBusy ? 'autorenew' : 'refresh'
-            hint: app.refreshBusy ? 'Обновляю…' : 'Обновить данные'
+            hint: app.refreshBusy ? root.tr('Обновляю…') : root.tr('Обновить данные')
             visible: root.libraryPage
             enabled: !app.refreshBusy
             onClicked: app.manualRefresh()

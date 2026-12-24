@@ -130,7 +130,7 @@ Popup {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                text: dialog.isEdit ? 'Изменить запись' : 'Добавить без файла'
+                text: dialog.isEdit ? (app.translations['Изменить запись'] || 'Изменить запись') : (app.translations['Добавить без файла'] || 'Добавить без файла')
                 color: app.theme.colors.ink
                 font.family: T.family
                 font.pixelSize: 25
@@ -139,13 +139,13 @@ Popup {
                 elide: Text.ElideRight
             }
             IconButton {
-                glyph: 'close'; hint: 'Закрыть'; flatStyle: true
+                glyph: 'close'; hint: (app.translations['Закрыть'] || 'Закрыть'); flatStyle: true
                 onClicked: dialog.close()
             }
         }
         Text {
             Layout.fillWidth: true
-            text: 'Запись без видеофайла: отметка просмотра и ссылка сохраняются локально.'
+            text: (app.translations['Запись без видеофайла: отметка просмотра и ссылка сохраняются локально.'] || 'Запись без видеофайла: отметка просмотра и ссылка сохраняются локально.')
             color: app.theme.colors.muted
             font.family: T.family
             font.pixelSize: 13
@@ -155,9 +155,9 @@ Popup {
             spacing: 8
             Repeater {
                 model: [
-                    { value: 'series', label: 'Сериал' },
-                    { value: 'anime', label: 'Аниме' },
-                    { value: 'movie', label: 'Фильм' }
+                    { value: 'series', label: (app.translations['Сериал'] || 'Сериал') },
+                    { value: 'anime', label: (app.translations['Аниме'] || 'Аниме') },
+                    { value: 'movie', label: (app.translations['Фильм'] || 'Фильм') }
                 ]
                 UiButton {
                     required property var modelData
@@ -177,7 +177,7 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: 44
             leftPadding: 14
-            placeholderText: 'Название'
+            placeholderText: (app.translations['Название'] || 'Название')
             font.family: T.family
             font.pixelSize: 15
             color: app.theme.colors.ink
@@ -283,7 +283,7 @@ Popup {
             Layout.fillWidth: true
             Layout.preferredHeight: 44
             leftPadding: 14
-            placeholderText: 'Ссылка для установки (необязательно)'
+            placeholderText: (app.translations['Ссылка для установки (необязательно)'] || 'Ссылка для установки (необязательно)')
             font.family: T.family
             font.pixelSize: 15
             color: app.theme.colors.ink
@@ -302,7 +302,7 @@ Popup {
         UiButton {
             Layout.fillWidth: true
             glyph: dialog.watched ? 'check_circle' : 'radio_button_unchecked'
-            text: dialog.watched ? 'Просмотрено' : 'Не просмотрено'
+            text: dialog.watched ? (app.translations['Просмотрено'] || 'Просмотрено') : (app.translations['Не просмотрено'] || 'Не просмотрено')
             checked: dialog.watched
             onClicked: dialog.watched = !dialog.watched
         }
@@ -313,14 +313,14 @@ Popup {
                 visible: dialog.isEdit
                 flatStyle: true
                 glyph: dialog.confirmDelete ? 'delete' : 'delete_outline'
-                text: dialog.confirmDelete ? 'Подтвердить удаление' : 'Удалить'
+                text: dialog.confirmDelete ? (app.translations['Подтвердить удаление'] || 'Подтвердить удаление') : (app.translations['Удалить'] || 'Удалить')
                 onClicked: dialog.remove()
             }
             Item { Layout.fillWidth: true }
-            UiButton { flatStyle: true; text: 'Отмена'; onClicked: dialog.close() }
+            UiButton { flatStyle: true; text: (app.translations['Отмена'] || 'Отмена'); onClicked: dialog.close() }
             UiButton {
                 primary: true
-                text: dialog.isEdit ? 'Сохранить' : 'Добавить'
+                text: dialog.isEdit ? (app.translations['Сохранить'] || 'Сохранить') : (app.translations['Добавить'] || 'Добавить')
                 enabled: titleField.text.trim().length > 0
                 onClicked: dialog.save()
             }

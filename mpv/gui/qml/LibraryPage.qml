@@ -7,6 +7,8 @@ Column {
     readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
         && Number(app.counts.missing || 0) > 0
     id: libraryPage
+    readonly property var trMap: app.translations
+    function tr(source) { return trMap[source] || source }
     spacing: 15
     FilterBar { id: bar; visible: app.features.filters || app.features.collections || libraryPage.hasMissing; width: parent.width }
     RowLayout {
@@ -17,7 +19,7 @@ Column {
         UiButton {
             objectName: 'manual-add'
             glyph: 'add'
-            text: 'Добавить без файла'
+            text: libraryPage.tr('Добавить без файла')
             onClicked: manualDialog.openFor('')
         }
     }
@@ -73,9 +75,9 @@ Column {
             visible: !app.loading && !root.hasShows && root.filtered
             width: root.width; y: 16
             iconName: 'filter_list'
-            title: app.probing ? 'Проверяю разрешение видео…' : 'Нет совпадений'
-            text: app.probing ? 'Результаты появятся по мере проверки файлов.' : app.filters.collection ? 'Добавляйте фильмы и сериалы через их карточки или измените фильтры.' : 'Измените фильтры или поисковый запрос.'
-            actions: [{label:'Сбросить фильтры', glyph:'close', primary:true, action:'clear'}]
+            title: app.probing ? libraryPage.tr('Проверяю разрешение видео…') : libraryPage.tr('Нет совпадений')
+            text: app.probing ? libraryPage.tr('Результаты появятся по мере проверки файлов.') : app.filters.collection ? libraryPage.tr('Добавляйте фильмы и сериалы через их карточки или измените фильтры.') : libraryPage.tr('Измените фильтры или поисковый запрос.')
+            actions: [{label:libraryPage.tr('Сбросить фильтры'), glyph:'close', primary:true, action:'clear'}]
             onActionTriggered: app.setFilter('', '')
         }
 
@@ -84,14 +86,15 @@ Column {
             width: root.width
             y: 16
             iconName: 'search'
-            title: 'Ничего не найдено'
-            text: 'По запросу «' + app.search.trim() + '» ничего не найдено.'
+            title: libraryPage.tr('Ничего не найдено')
+            text: libraryPage.tr('По запросу «') + app.search.trim() + libraryPage.tr('» ничего не найдено.')
             actions: [
-                { label: 'Искать на RuTracker', glyph: 'open_in_new', primary: true, action: 'tracker' },
-                { label: 'Сбросить поиск', glyph: 'close', action: 'clear' }
+                { label: libraryPage.tr('Искать на The Pirate Bay'), glyph: 'open_in_new', primary: true, action: 'piratebay' }, { label: libraryPage.tr('Искать на RuTracker'), glyph: 'open_in_new', action: 'tracker' },
+                { label: libraryPage.tr('Сбросить поиск'), glyph: 'close', action: 'clear' }
             ]
             onActionTriggered: function (action) {
-                if (action === 'tracker') app.openTrackerSearch(app.search)
+                if (action === 'piratebay') app.openPirateBaySearch(app.search)
+                else if (action === 'tracker') app.openTrackerSearch(app.search)
                 else if (action === 'clear') app.clearSearch()
             }
         }
@@ -101,16 +104,17 @@ Column {
             width: root.width
             y: 16
             iconName: app.page === 'anime' ? 'auto_awesome' : 'video_library'
-            title: app.page === 'movie' ? 'Нет фильмов' : app.page === 'anime' ? 'Аниме пока не найдено' : (app.page === 'series' ? 'Сериалов пока не найдено' : 'Библиотека пуста')
-            text: 'Укажите папки с видео. Если вы уже добавили файлы в выбранные папки, пересканируйте библиотеку.'
+            title: app.page === 'movie' ? libraryPage.tr('Нет фильмов') : app.page === 'anime' ? libraryPage.tr('Аниме пока не найдено') : (app.page === 'series' ? libraryPage.tr('Сериалов пока не найдено') : libraryPage.tr('Библиотека пуста'))
+            text: libraryPage.tr('Укажите папки с видео. Если вы уже добавили файлы в выбранные папки, пересканируйте библиотеку.')
             actions: [
-                { label: 'Выбрать папки', glyph: 'folder_open', primary: true, action: 'folders' },
-                { label: 'Пересканировать', glyph: 'refresh', action: 'rescan' },
-                { label: 'Поиск на RuTracker', glyph: 'open_in_new', action: 'tracker' }
+                { label: libraryPage.tr('Выбрать папки'), glyph: 'folder_open', primary: true, action: 'folders' },
+                { label: libraryPage.tr('Пересканировать'), glyph: 'refresh', action: 'rescan' },
+                { label: libraryPage.tr('Поиск на RuTracker'), glyph: 'open_in_new', action: 'tracker' }, { label: libraryPage.tr('The Pirate Bay'), glyph: 'open_in_new', action: 'piratebay' }
             ]
             onActionTriggered: function (action) {
                 if (action === 'rescan') app.rescan()
                 else if (action === 'folders') libraryPage.foldersRequested()
+                else if (action === 'piratebay') app.openPirateBaySearch('')
                 else if (action === 'tracker') app.openTrackerSearch('')
             }
         }

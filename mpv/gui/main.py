@@ -192,7 +192,6 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
     )
     bridge.enable_async_commands()
     bridge.enable_async_scans()
-    bridge.initialize()
     bridge.logger.info("native control center starting (config=%s, state=%s)",
                        bridge.settings["config_dir"], bridge.settings["state_dir"])
 
@@ -234,6 +233,15 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
         except Exception:  # noqa: BLE001
             pass
         bridge.logger.info("QML window created: %sx%s", window.width(), window.height())
+        if sys.platform == "win32" and app.platformName() == "windows":
+            try:
+                from video_host import VideoHost
+
+                video = VideoHost(window)
+                bridge.player_manager.video_handle = video.handle
+            except Exception:  # noqa: BLE001
+                bridge.logger.exception("embedded video surface unavailable")
+    bridge.initialize()
 
     # Локальный сервер для повторного F9: поднимает уже открытое окно.
     def on_new_connection() -> None:

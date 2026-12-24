@@ -6,6 +6,10 @@
 -- автоматически получают алиасы: b <-> и/И, h <-> р/Р и т.д.
 
 local mp = require "mp"
+local function tr(ru, en)
+    return mp.get_property("user-data/better_mpv/language") == "en" and en or ru
+end
+
 
 local options = {
     toggle_key = "b",
@@ -362,9 +366,9 @@ local function toggle_blur()
     state.toggle = not state.toggle
     apply_blur_desired(was_desired)
     if desired_blur() then
-        show_osd("Блюр: вкл")
+        show_osd(tr("Блюр: вкл", "Blur: on"))
     else
-        show_osd("Блюр: выкл")
+        show_osd(tr("Блюр: выкл", "Blur: off"))
     end
 end
 

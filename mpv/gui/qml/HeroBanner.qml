@@ -19,11 +19,11 @@ Rectangle {
     }
     function kickerText() {
         if (!show || !show.id) return ''
-        if (show.manual) return String(show.kindLabel || 'Сериал') + ' · без файла'
-        if (show.kind === 'movie') return 'Фильм'
+        if (show.manual) return String(show.kindLabel || (app.translations['Сериал'] || 'Сериал')) + (app.translations[' · без файла'] || ' · без файла')
+        if (show.kind === 'movie') return (app.translations['Фильм'] || 'Фильм')
         if (detail) return show.seasonCountText + ' · ' + show.episodeCountText
-        if (pr && pr.activeLabel) return String(pr.activeLabel) + ' · ' + String(show.kindLabel || 'Сериал')
-        return String(show.kindLabel || 'Сериал')
+        if (pr && pr.activeLabel) return String(pr.activeLabel) + ' · ' + String(show.kindLabel || (app.translations['Сериал'] || 'Сериал'))
+        return String(show.kindLabel || (app.translations['Сериал'] || 'Сериал'))
     }
 
     readonly property int baseHeight: detail ? 368 : Math.max(352, Math.min(382, width * 0.46))
@@ -166,7 +166,7 @@ Rectangle {
                     if (!root.show) return ''
                     var ov = String(root.show.overview || '')
                     if (ov.length > 0) return ov
-                    if (app.metaFetching && !root.show.metaAvailable) return 'Загружаем описание и постер…'
+                    if (app.metaFetching && !root.show.metaAvailable) return (app.translations['Загружаем описание и постер…'] || 'Загружаем описание и постер…')
                     return ''
                 }
                 color: app.theme.colors.ink2
@@ -226,7 +226,7 @@ Rectangle {
                     visible: !(root.show && root.show.manual) && !(root.show && root.show.missing)
                     primary: true
                     glyph: 'play_arrow'
-                    text: !app.features.resume && root.pr && root.pr.resumeKind === 'continue' ? 'Сначала' : root.pr ? (root.pr.primaryLabel || 'Смотреть') : (root.show ? (root.show.primaryLabel || 'Смотреть') : 'Смотреть')
+                    text: !app.features.resume && root.pr && root.pr.resumeKind === 'continue' ? (app.translations['Сначала'] || 'Сначала') : root.pr ? (root.pr.primaryLabel || 'Смотреть') : (root.show ? (root.show.primaryLabel || 'Смотреть') : (app.translations['Смотреть'] || 'Смотреть'))
                     enabled: !!(root.show && !root.show.missing && (root.pr ? root.pr.primaryPath : root.show.primaryPath))
                     onClicked: app.playShow(root.show.id)
                 }
@@ -234,7 +234,7 @@ Rectangle {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !!(root.pr && root.pr.showNext) && !(root.show && root.show.missing)
                     glyph: 'skip_next'
-                    text: root.width >= 970 && root.pr && root.pr.nextLabel ? 'Следующая серия · ' + root.pr.nextLabel : 'Следующая серия'
+                    text: root.width >= 970 && root.pr && root.pr.nextLabel ? (app.translations['Следующая серия · '] || 'Следующая серия · ') + root.pr.nextLabel : (app.translations['Следующая серия'] || 'Следующая серия')
                     onClicked: app.playShowNext(root.show.id)
                 }
                 UiButton {
@@ -251,7 +251,7 @@ Rectangle {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !root.detail && app.features.marks && !!root.show && root.show.kind === 'movie'
                              && !!root.pr && !root.pr.finished
-                    title: 'Отметить просмотренным'
+                    title: (app.translations['Отметить просмотренным'] || 'Отметить просмотренным')
                     showKey: root.show ? String(root.show.id || '') : ''
                     done: false
                 }
@@ -259,7 +259,7 @@ Rectangle {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !root.detail
                     glyph: 'info'
-                    text: 'Подробнее'
+                    text: (app.translations['Подробнее'] || 'Подробнее')
                     onClicked: app.openShow(root.show.id)
                 }
             }

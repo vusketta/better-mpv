@@ -17,7 +17,7 @@ class PersonalTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve(strict=True)
         self.paths = []
         for name in ("Test.S01E01.1080p", "Test.S01E02.720p", "Test.S02E01.2160p"):
             path = self.root / "Media" / "Test" / (name + ".mkv")

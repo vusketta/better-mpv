@@ -1,9 +1,10 @@
-"""Управление отдельным экземпляром mpv через JSON IPC (Windows named pipe).
+"""Управление mpv через JSON IPC (Windows named pipe).
 
 Центр управления запускает mpv с `--idle=yes --force-window=yes` и
-`resume_last-autoload=no`, а нужную серию загружает сам. При закрытии окна
-центра mpv продолжает работать; новый запуск центра переподключается к нему
-по сохранённому пути канала.
+`resume_last-autoload=no`, а нужную серию загружает сам. Видео из библиотеки
+играет внутри окна центра и закрывается вместе с ним. Отдельный mpv,
+запущенный вручную и подключённый по F9, продолжает работать; новый запуск
+центра переподключается к нему по сохранённому пути канала.
 """
 from __future__ import annotations
 
@@ -355,6 +356,7 @@ class PlayerManager:
         self._state_revision = 0
         self._process: subprocess.Popen[bytes] | None = None
         self._ipc: MpvIpc | None = None
+        self.video_handle: int | None = None
         self._pipe_path: str | None = None
         self._mpv_pid: int | None = None
         self._generation = 0
@@ -520,6 +522,12 @@ class PlayerManager:
             "--script-opts=" + ",".join(script_opts),
         ]
         args.extend(cleaned)
+        if self.video_handle is not None:
+            handle = self.video_handle
+            if not isinstance(handle, int) or isinstance(handle, bool) or not 0 < handle <= 0xFFFFFFFF:
+                raise PlayerError('Недоступна область видео')
+            args.extend([f'--wid={handle}', '--fullscreen=no', '--osc=no',
+                         '--input-cursor=no', '--input-vo-keyboard=no'])
         return args
 
     def launch(self) -> dict[str, Any]:
@@ -527,10 +535,13 @@ class PlayerManager:
             if self._closed.is_set():
                 raise PlayerError("Центр управления закрывается")
             if self._ipc is not None and not self._ipc.closed.is_set():
-                return self.state()
+                if self.video_handle is None or self._process is not None:
+                    return self.state()
+                # Embedded playback replaces a standalone session connected via F9.
+                self.quit()
             # Возможно, mpv уже работает: свой из player.json или вручную
             # запущенный с общим каналом (F9/open_gui.lua).
-            if self.try_reconnect(launching=True):
+            if self.video_handle is None and self.try_reconnect(launching=True):
                 return self.state()
 
             exe = resolve_mpv_exe(self.mpv_exe)
@@ -560,6 +571,7 @@ class PlayerManager:
                 self._send_language(ipc)
                 # Убеждаемся, что IPC отвечает до возврата состояния.
                 initial = self._query_state(ipc)
+                initial["embedded"] = self.video_handle is not None
             except PlayerError as exc:
                 ipc.close()
                 self._remove_player_json(pipe)
@@ -641,6 +653,7 @@ class PlayerManager:
             "night": prop("user-data/night-next"),
             "running": True,
             "connected": not ipc.closed.is_set(),
+            "embedded": self.video_handle is not None and self._process is not None,
             "idle": idle,
             "path": path,
             "filename": filename,
@@ -860,6 +873,8 @@ class PlayerManager:
     def _dispatch(self, ipc: MpvIpc, action: str, params: dict[str, Any]) -> None:
         if action == "language":
             self._send_language(ipc)
+        elif action == "keypress":
+            ipc.command(["keypress", str(params.get("key") or "")])
         elif action == "play_pause":
             ipc.command(["cycle", "pause"])
         elif action == "pause":
@@ -889,6 +904,7 @@ class PlayerManager:
                 if track_id <= 0:
                     raise PlayerError("Некорректная дорожка субтитров")
                 ipc.command(["set_property", "sid", track_id])
+                ipc.command(["set_property", "sub-visibility", True])
         elif action == "night_plan":
             ipc.command(["script-message", "night-plan", params["current"], params["path"],
                          params["label"], str(params["position"])])
@@ -992,15 +1008,15 @@ class PlayerManager:
                 self._disconnect_locked(ipc)
 
     def shutdown(self, terminate: bool = False) -> None:
-        """Остановка сервера: по умолчанию mpv остаётся играть."""
+        """Остановка сервера: встроенный mpv закрывается, отдельный остаётся играть."""
+        self._closed.set()
         if terminate:
             self.quit()
-            self._closed.set()
             return
-        self._closed.set()
         if not self._lock.acquire(blocking=False):
             # Дождаться текущей команды вне потока интерфейса.
-            threading.Thread(target=self._detach, name="mpv-detach", daemon=True).start()
+            threading.Thread(target=self._detach, name="mpv-detach",
+                             daemon=self.video_handle is None).start()
             return
         try:
             self._detach()
@@ -1008,6 +1024,9 @@ class PlayerManager:
             self._lock.release()
 
     def _detach(self) -> None:
+        if self.video_handle is not None and self._process is not None:
+            self.quit()
+            return
         with self._lock:
             ipc = self._ipc
             if ipc is not None:

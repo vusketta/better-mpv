@@ -18,8 +18,10 @@ class LibraryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        app = self.app = bridge.ControlBridge(temp.name, temp.name, logger=logging.getLogger("test"))
+        # Windows может вернуть TEMP через короткий псевдоним 8.3: проверки
+        # библиотеки сравнивают канонические пути.
+        self.root = Path(temp.name).resolve(strict=True)
+        app = self.app = bridge.ControlBridge(str(self.root), str(self.root), logger=logging.getLogger("test"))
         self.addCleanup(app.shutdown)
         app.tmdb._token = lambda: ""
         app.tmdb.prefetch = lambda shows: False

@@ -61,15 +61,15 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                UiButton { objectName: 'history-kind-all'; text: 'Все'; checked: (root.filter.kind || 'all') === 'all'; onClicked: root.setKind('all') }
-                UiButton { objectName: 'history-kind-series'; text: 'Сериалы'; checked: root.filter.kind === 'series'; onClicked: root.setKind('series') }
-                UiButton { objectName: 'history-kind-anime'; text: 'Аниме'; checked: root.filter.kind === 'anime'; onClicked: root.setKind('anime') }
-                UiButton { objectName: 'history-kind-movie'; text: 'Фильмы'; checked: root.filter.kind === 'movie'; onClicked: root.setKind('movie') }
+                UiButton { objectName: 'history-kind-all'; text: (app.translations['Все'] || 'Все'); checked: (root.filter.kind || 'all') === 'all'; onClicked: root.setKind('all') }
+                UiButton { objectName: 'history-kind-series'; text: (app.translations['Сериалы'] || 'Сериалы'); checked: root.filter.kind === 'series'; onClicked: root.setKind('series') }
+                UiButton { objectName: 'history-kind-anime'; text: (app.translations['Аниме'] || 'Аниме'); checked: root.filter.kind === 'anime'; onClicked: root.setKind('anime') }
+                UiButton { objectName: 'history-kind-movie'; text: (app.translations['Фильмы'] || 'Фильмы'); checked: root.filter.kind === 'movie'; onClicked: root.setKind('movie') }
                 Item { Layout.fillWidth: true }
                 UiButton {
                     objectName: 'history-reset'
                     visible: root.hasFilter
-                    glyph: 'close'; text: 'Сбросить'
+                    glyph: 'close'; text: (app.translations['Сбросить'] || 'Сбросить')
                     onClicked: root.resetFilter()
                 }
             }
@@ -77,7 +77,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 8
                 Text {
-                    text: 'Период:'; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 13
+                    text: (app.translations['Период:'] || 'Период:'); color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 13
                 }
                 TextField {
                     id: fromField
@@ -86,7 +86,7 @@ ColumnLayout {
                     leftPadding: 12; rightPadding: 12
                     font.family: T.family; font.pixelSize: 13
                     color: app.theme.colors.ink; placeholderTextColor: app.theme.colors.muted
-                    placeholderText: 'Дата с (ГГГГ-ММ-ДД)'
+                    placeholderText: (app.translations['Дата с (ГГГГ-ММ-ДД)'] || 'Дата с (ГГГГ-ММ-ДД)')
                     maximumLength: 10; selectByMouse: true
                     background: Rectangle {
                         radius: 10; color: app.theme.colors.panel
@@ -102,7 +102,7 @@ ColumnLayout {
                     leftPadding: 12; rightPadding: 12
                     font.family: T.family; font.pixelSize: 13
                     color: app.theme.colors.ink; placeholderTextColor: app.theme.colors.muted
-                    placeholderText: 'Дата по (ГГГГ-ММ-ДД)'
+                    placeholderText: (app.translations['Дата по (ГГГГ-ММ-ДД)'] || 'Дата по (ГГГГ-ММ-ДД)')
                     maximumLength: 10; selectByMouse: true
                     background: Rectangle {
                         radius: 10; color: app.theme.colors.panel
@@ -112,7 +112,7 @@ ColumnLayout {
                 }
                 UiButton {
                     objectName: 'history-apply'
-                    glyph: 'search'; text: 'Применить'
+                    glyph: 'search'; text: (app.translations['Применить'] || 'Применить')
                     onClicked: root.applyFilter()
                 }
                 Item { Layout.fillWidth: true }
@@ -135,10 +135,10 @@ ColumnLayout {
         ScrollBar.vertical: ScrollBar {}
         EmptyState {
             visible: !list.count; width: list.width
-            title: root.hasFilter ? 'Ничего не найдено' : root.tr('История пока пуста')
+            title: root.hasFilter ? (app.translations['Ничего не найдено'] || 'Ничего не найдено') : root.tr('История пока пуста')
             iconName: 'schedule'
             text: root.hasFilter
-                  ? 'Измените даты или тип контента, чтобы увидеть другие сеансы.'
+                  ? (app.translations['Измените даты или тип контента, чтобы увидеть другие сеансы.'] || 'Измените даты или тип контента, чтобы увидеть другие сеансы.')
                   : root.tr('Здесь появятся сеансы просмотра из библиотеки. Ручные отметки в историю не попадают.')
             actions: [root.hasFilter
                       ? {label: root.tr('Сбросить фильтр'), glyph: 'close', primary: true, action: 'reset'}
@@ -154,7 +154,7 @@ ColumnLayout {
             readonly property int count: modelData.sessions ? modelData.sessions.length : 0
             readonly property string countText: count + ' ' + (app.languageId === 'en'
                 ? (count === 1 ? 'session' : 'sessions')
-                : T.plural(count, 'сеанс', 'сеанса', 'сеансов'))
+                : T.plural(count, (app.translations['сеанс'] || 'сеанс'), (app.translations['сеанса'] || 'сеанса'), (app.translations['сеансов'] || 'сеансов')))
             readonly property string toggleLabel: opened ? root.tr('Свернуть сеансы') : root.tr('Показать сеансы')
             readonly property real heading: first ? (index ? 56 : 42) : 0
             width: list.width - 12

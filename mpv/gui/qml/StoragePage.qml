@@ -23,13 +23,13 @@ ListView {
             ColumnLayout {
                 Copy { text: page.report.total; font.pixelSize: 49; font.weight: Font.Bold }
                 Copy {
-                    text: 'Видеофайлов: ' + page.report.files + (page.report.unavailable ? '   ·   Размер неизвестен: ' + page.report.unavailable : '')
+                    text: (app.translations['Видеофайлов: '] || 'Видеофайлов: ') + page.report.files + (page.report.unavailable ? (app.translations['   ·   Размер неизвестен: '] || '   ·   Размер неизвестен: ') + page.report.unavailable : '')
                     color: app.theme.colors.muted
                 }
             }
             Item { Layout.fillWidth: true }
-            UiButton { text: 'По разделам'; checked: !page.byQuality; onClicked: page.byQuality = false }
-            UiButton { text: 'По разрешению'; checked: page.byQuality; onClicked: page.byQuality = true }
+            UiButton { text: (app.translations['По разделам'] || 'По разделам'); checked: !page.byQuality; onClicked: page.byQuality = false }
+            UiButton { text: (app.translations['По разрешению'] || 'По разрешению'); checked: page.byQuality; onClicked: page.byQuality = true }
         }
         Rectangle {
             Layout.fillWidth: true; height: 34; radius: 8; color: app.theme.colors.panel
@@ -63,11 +63,11 @@ ListView {
         }
         Copy {
             visible: page.byQuality; color: app.theme.colors.muted; font.pixelSize: 13
-            text: 'Разрешение по меткам в названиях файлов и папок'
+            text: (app.translations['Разрешение по меткам в названиях файлов и папок'] || 'Разрешение по меткам в названиях файлов и папок')
         }
         Copy {
             Layout.topMargin: 12; Layout.bottomMargin: 7
-            text: page.count ? 'Больше всего места' : 'Добавьте папку с видео в библиотеку'
+            text: page.count ? (app.translations['Больше всего места'] || 'Больше всего места') : (app.translations['Добавьте папку с видео в библиотеку'] || 'Добавьте папку с видео в библиотеку')
             font.pixelSize: 22; font.weight: Font.DemiBold
         }
     }
@@ -92,7 +92,7 @@ ListView {
                     Copy { Layout.fillWidth: true; text: item.modelData.title; font.pixelSize: 17; font.weight: Font.DemiBold }
                     Copy {
                         Layout.fillWidth: true; color: app.theme.colors.muted; font.pixelSize: 13
-                        text: item.modelData.kind === 'movie' ? 'Фильм' : item.modelData.label + '   ·   Файлов: ' + item.modelData.count
+                        text: item.modelData.kind === 'movie' ? (app.translations['Фильм'] || 'Фильм') : item.modelData.label + (app.translations['   ·   Файлов: '] || '   ·   Файлов: ') + item.modelData.count
                     }
                 }
                 Rectangle {
@@ -103,7 +103,7 @@ ListView {
                 IconButton {
                     glyph: item.opened ? 'expand_less' : 'expand_more'; flatStyle: true
                     opacity: item.modelData.seasons.length ? 1 : 0
-                    enabled: !!item.modelData.seasons.length; hint: 'Размер по сезонам'
+                    enabled: !!item.modelData.seasons.length; hint: (app.translations['Размер по сезонам'] || 'Размер по сезонам')
                     onClicked: page.expanded = item.opened ? '' : item.modelData.key
                 }
                 IconButton {
@@ -116,7 +116,7 @@ ListView {
                         if (removal.selection.token) removal.open()
                     }
                 }
-                IconButton { glyph: 'chevron_right'; hint: 'Открыть'; flatStyle: true; onClicked: app.openShow(item.modelData.key) }
+                IconButton { glyph: 'chevron_right'; hint: (app.translations['Открыть'] || 'Открыть'); flatStyle: true; onClicked: app.openShow(item.modelData.key) }
             }
             Flow {
                 Layout.fillWidth: true; Layout.leftMargin: 58; spacing: 18
@@ -182,12 +182,12 @@ ListView {
                 visible: removal.selection.kind === 'movie'
                 color: app.theme.colors.ink2
                 text: app.translations['Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.']
-                    || 'Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.'
+                    || (app.translations['Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.'] || 'Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.')
             }
             Copy {
                 color: app.theme.colors.danger; font.pixelSize: 14
                 text: app.translations['Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.']
-                    || 'Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.'
+                    || (app.translations['Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.'] || 'Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.')
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight

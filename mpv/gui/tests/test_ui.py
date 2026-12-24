@@ -45,7 +45,8 @@ class WindowTests(unittest.TestCase):
         self.messages = []
         previous = qInstallMessageHandler(lambda level, context, message: self.messages.append(message))
         self.addCleanup(qInstallMessageHandler, previous)
-        self.app = app = ControlBridge(tmp.name, tmp.name, logger=logging.getLogger("test"))
+        self.root = Path(tmp.name).resolve(strict=True)
+        self.app = app = ControlBridge(str(self.root), str(self.root), logger=logging.getLogger("test"))
         app.tmdb._token = lambda: ""
         app.player_manager.try_reconnect = lambda: False
 
@@ -60,7 +61,7 @@ class WindowTests(unittest.TestCase):
                 pass
 
         app._thumbs = NoopThumbs()
-        folder = Path(tmp.name) / "Series"
+        folder = self.root / "Series"
         app.settings["library_roots"] = [str(folder)]
         for i in range(18):
             show = folder / f"Sample {i:02}"

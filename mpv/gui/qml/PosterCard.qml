@@ -9,7 +9,7 @@ Item {
     objectName: 'poster-card'
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
-    Accessible.name: 'Открыть: ' + title
+    Accessible.name: (app.translations['Открыть: '] || 'Открыть: ') + title
     Keys.onReturnPressed: activate()
     Keys.onEnterPressed: activate()
     Keys.onSpacePressed: activate()
@@ -23,7 +23,7 @@ Item {
     readonly property string artPath: show ? String(show.posterUrl || '') : ''
     readonly property bool isAnime: show ? show.kind === 'anime' : false
     readonly property bool isFinished: !!show && show.episodeCount > 0 && show.watchedCount === show.episodeCount
-    readonly property string topRightText: isAnime ? 'Аниме' : (isFinished ? 'Просмотрено' : '')
+    readonly property string topRightText: isAnime ? (app.translations['Аниме'] || 'Аниме') : (isFinished ? (app.translations['Просмотрено'] || 'Просмотрено') : '')
     readonly property color topRightInk: isAnime ? app.theme.colors.ink : app.theme.colors.green
 
     implicitHeight: art.height + 64
@@ -36,7 +36,7 @@ Item {
                                            : (show.newestLabel || show.kindLabel)
             return show.addedText + '   ·   ' + latest
         }
-        if (show.manual) return String(show.manualStatus || '') + (show.manualUrl ? '   ·   ссылка' : '')
+        if (show.manual) return String(show.manualStatus || '') + (show.manualUrl ? (app.translations['   ·   ссылка'] || '   ·   ссылка') : '')
         if (pr) return String(pr.cardStatus || '')
         var parts = []
         if (show.hasYear) parts.push(String(show.yearText || ''))

@@ -60,15 +60,15 @@ Popup {
         RowLayout {
             Text {
                 Layout.fillWidth: true
-                text: 'Метаданные'
+                text: (app.translations['Метаданные'] || 'Метаданные')
                 font.family: T.family; font.pixelSize: 25; font.bold: true
                 color: app.theme.colors.ink
             }
-            IconButton { glyph: 'close'; hint: 'Закрыть'; flatStyle: true; onClicked: dialog.close() }
+            IconButton { glyph: 'close'; hint: (app.translations['Закрыть'] || 'Закрыть'); flatStyle: true; onClicked: dialog.close() }
         }
         Text {
             Layout.fillWidth: true
-            text: dialog.info.hasOverride ? 'Ручная привязка TMDB' : 'Автоматический выбор TMDB'
+            text: dialog.info.hasOverride ? (app.translations['Ручная привязка TMDB'] || 'Ручная привязка TMDB') : (app.translations['Автоматический выбор TMDB'] || 'Автоматический выбор TMDB')
             color: app.theme.colors.muted
             font.family: T.family; font.pixelSize: 14
         }
@@ -78,7 +78,7 @@ Popup {
                 id: searchField
                 Layout.fillWidth: true; Layout.preferredHeight: 44; leftPadding: 14
                 font.family: T.family; font.pixelSize: 15; color: app.theme.colors.ink
-                placeholderText: 'Название для поиска в TMDB'
+                placeholderText: (app.translations['Название для поиска в TMDB'] || 'Название для поиска в TMDB')
                 placeholderTextColor: app.theme.colors.muted
                 maximumLength: 200; selectByMouse: true
                 background: Rectangle {
@@ -89,7 +89,7 @@ Popup {
                 onAccepted: dialog.findTitles()
             }
             UiButton {
-                text: 'Найти'; glyph: 'search'; primary: true
+                text: (app.translations['Найти'] || 'Найти'); glyph: 'search'; primary: true
                 enabled: !!searchField.text.trim()
                 onClicked: dialog.findTitles()
             }
@@ -99,7 +99,7 @@ Popup {
             Layout.fillWidth: true; Layout.fillHeight: true
             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
             wrapMode: Text.Wrap
-            text: !dialog.searched ? 'Введите название и нажмите «Найти»' : 'Ничего не найдено'
+            text: !dialog.searched ? (app.translations['Введите название и нажмите «Найти»'] || 'Введите название и нажмите «Найти»') : (app.translations['Ничего не найдено'] || 'Ничего не найдено')
             color: app.theme.colors.muted
             font.family: T.family; font.pixelSize: 15
         }
@@ -157,7 +157,7 @@ Popup {
                         Layout.fillWidth: true; Layout.topMargin: 4
                         Item { Layout.fillWidth: true }
                         UiButton {
-                            text: 'Выбрать'; primary: true
+                            text: (app.translations['Выбрать'] || 'Выбрать'); primary: true
                             onClicked: {
                                 if (app.bindMetadata(dialog.showKey, modelData.id, ''))
                                     dialog.reload()
@@ -173,7 +173,7 @@ Popup {
                 id: titleField
                 Layout.fillWidth: true; Layout.preferredHeight: 44; leftPadding: 14
                 font.family: T.family; font.pixelSize: 15; color: app.theme.colors.ink
-                placeholderText: 'Название для отображения'
+                placeholderText: (app.translations['Название для отображения'] || 'Название для отображения')
                 placeholderTextColor: app.theme.colors.muted
                 maximumLength: 200; selectByMouse: true
                 background: Rectangle {
@@ -184,7 +184,7 @@ Popup {
                 onAccepted: dialog.saveTitle()
             }
             UiButton {
-                text: 'Сохранить название'
+                text: (app.translations['Сохранить название'] || 'Сохранить название')
                 onClicked: dialog.saveTitle()
             }
         }
@@ -192,14 +192,14 @@ Popup {
             spacing: 8
             UiButton {
                 visible: !!dialog.info.hasOverride
-                text: 'Сбросить привязку'; glyph: 'restart_alt'
+                text: (app.translations['Сбросить привязку'] || 'Сбросить привязку'); glyph: 'restart_alt'
                 onClicked: {
                     if (app.resetMetadata(dialog.showKey))
                         dialog.close()
                 }
             }
             Item { Layout.fillWidth: true }
-            UiButton { text: 'Готово'; primary: true; onClicked: dialog.close() }
+            UiButton { text: (app.translations['Готово'] || 'Готово'); primary: true; onClicked: dialog.close() }
         }
     }
 }

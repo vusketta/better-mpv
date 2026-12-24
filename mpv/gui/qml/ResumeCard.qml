@@ -8,7 +8,7 @@ Rectangle {
     objectName: 'resume-card'
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
-    Accessible.name: 'Продолжить: ' + title
+    Accessible.name: (app.translations['Продолжить: '] || 'Продолжить: ') + title
     Keys.onReturnPressed: activate()
     Keys.onEnterPressed: activate()
     Keys.onSpacePressed: activate()
@@ -27,7 +27,7 @@ Rectangle {
         if (!pr) return ''
         if (Number(pr.remainingSeconds || 0) > 0) {
             let mins = Math.max(1, Math.ceil(Number(pr.remainingSeconds) / 60))
-            return mins + ' мин'
+            return mins + (app.translations[' мин'] || ' мин')
         }
         return String(pr.remainingLabel || '')
     }
@@ -133,7 +133,7 @@ Rectangle {
 
         IconButton {
             glyph: 'info'
-            hint: 'Подробнее'
+            hint: (app.translations['Подробнее'] || 'Подробнее')
             flatStyle: true
             onClicked: app.openShow(root.show.id)
         }

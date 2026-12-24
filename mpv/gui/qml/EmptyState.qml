@@ -160,7 +160,7 @@ Item {
                     ColumnLayout {
                         spacing: 1
                         Text {
-                            text: folder.modelData.kind === 'movie' ? 'Фильмы' : folder.modelData.kind === 'anime' ? 'Аниме' : 'Сериалы'
+                            text: folder.modelData.kind === 'movie' ? (app.translations['Фильмы'] || 'Фильмы') : folder.modelData.kind === 'anime' ? (app.translations['Аниме'] || 'Аниме') : (app.translations['Сериалы'] || 'Сериалы')
                             color: app.theme.colors.ink
                             font.family: T.family
                             font.weight: Font.DemiBold
@@ -177,7 +177,7 @@ Item {
                         }
                     }
                     Text {
-                        text: folder.modelData.exists ? 'Найдено' : 'Нет папки'
+                        text: folder.modelData.exists ? (app.translations['Найдено'] || 'Найдено') : (app.translations['Нет папки'] || 'Нет папки')
                         color: folder.modelData.exists ? app.theme.colors.green
                             : (root.cinema ? app.theme.colors.danger : app.theme.colors.muted)
                         font.family: T.family

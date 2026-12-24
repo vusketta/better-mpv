@@ -5,6 +5,10 @@
 -- F7 — сон-таймер: циклический выбор 15 → 30 → 45 → 60 → 90 → выкл.
 
 local mp = require "mp"
+local function tr(ru, en)
+    return mp.get_property("user-data/better_mpv/language") == "en" and en or ru
+end
+
 
 local options = {
     night_mode_key = "F6",
@@ -76,10 +80,10 @@ local function toggle_night_mode()
         local _, err = mp.command_native({ "af", "remove", "@" .. FILTER_LABEL })
         if err then
             mp.msg.error("Failed to remove night filter: " .. tostring(err))
-            show_osd("Ночной режим: ошибка")
+            show_osd(tr(tr("Ночной режим: ошибка", "Night mode: error"), "Night mode: error"))
             return
         end
-        show_osd("Ночной режим: выкл")
+        show_osd(tr(tr("Ночной режим: выкл", "Night mode: off"), "Night mode: off"))
         return
     end
 
@@ -90,10 +94,10 @@ local function toggle_night_mode()
     local _, err = mp.command_native({ "af", "add", "@" .. FILTER_LABEL .. ":" .. filter })
     if err then
         mp.msg.error("Failed to add night filter: " .. tostring(err))
-        show_osd("Ночной режим: ошибка")
+        show_osd(tr(tr("Ночной режим: ошибка", "Night mode: error"), "Night mode: error"))
         return
     end
-    show_osd("Ночной режим: вкл")
+    show_osd(tr(tr("Ночной режим: вкл", "Night mode: on"), "Night mode: on"))
 end
 
 -- ============================================================
@@ -145,9 +149,9 @@ end
 
 local function format_minutes(minutes)
     if math.abs(minutes - math.floor(minutes + 0.5)) < 0.001 then
-        return string.format("%d мин", math.floor(minutes + 0.5))
+        return string.format(tr(tr("%d мин", "%d min"), "%d min"), math.floor(minutes + 0.5))
     end
-    return string.format("%.1f мин", minutes)
+    return string.format(tr(tr("%.1f мин", "%.1f min"), "%.1f min"), minutes)
 end
 
 local function cancel_sleep(show_message)
@@ -161,7 +165,7 @@ local function cancel_sleep(show_message)
     sleep.saved_volume = nil
     publish_sleep(false)
     if show_message then
-        show_osd("Сон-таймер: выкл")
+        show_osd(tr(tr("Сон-таймер: выкл", "Sleep timer: off"), "Sleep timer: off"))
     end
 end
 
@@ -173,8 +177,8 @@ local function arm_sleep(seconds, minutes)
     sleep.fading = false
     sleep.saved_volume = nil
     publish_sleep(true)
-    local suffix = options.sleep_action == "quit" and ", затем выход" or ""
-    show_osd("Сон-таймер: " .. format_minutes(minutes) .. suffix)
+    local suffix = options.sleep_action == "quit" and tr(tr(", затем выход", ", then quit"), ", then quit") or ""
+    show_osd(tr(tr("Сон-таймер: ", "Sleep timer: "), "Sleep timer: ") .. format_minutes(minutes) .. suffix)
 end
 
 local function finish_sleep(generation)
@@ -197,7 +201,7 @@ local function finish_sleep(generation)
     else
         mp.set_property_bool("pause", true)
         mp.msg.info("Sleep timer fired: paused")
-        show_osd("Сон-таймер: пауза")
+        show_osd(tr(tr("Сон-таймер: пауза", "Sleep timer: paused"), "Sleep timer: paused"))
     end
 end
 
