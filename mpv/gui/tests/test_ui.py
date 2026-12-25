@@ -16,7 +16,7 @@ if "WINDIR" in os.environ:
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QImage
-from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQml import QQmlApplicationEngine, QQmlEngine, QQmlExpression
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -950,13 +950,44 @@ class WindowTests(unittest.TestCase):
 
     def test_continue_heading_fits_toolbar(self):
         self.app.setLanguage("ru")
-        self.app.navigate("continue")
-        for width in (1020, 1140, 1280, 1400):
-            with self.subTest(width=width):
-                self.window.resize(width, 650)
-                QTest.qWait(80)
-                title = self.find("objectName", "pageHeaderTitle")
-                self.assertFalse(title.property("truncated"), title.property("text"))
+        self.app.setSearch("")
+        for page, expected in (("continue", "Продолжить просмотр"), ("library", "Вся библиотека")):
+            self.app.navigate(page)
+            for width in (1020, 1140, 1280, 1400):
+                with self.subTest(page=page, width=width):
+                    self.window.resize(width, 650)
+                    QTest.qWait(80)
+                    title = self.find("objectName", "pageHeaderTitle")
+                    self.wait_for(lambda: title.property("text") == expected)
+                    self.assertFalse(title.property("truncated"), title.property("text"))
+
+    def test_long_russian_movie_title_in_library(self):
+        app = self.app
+        app.navigate("library")
+        title = ("Путешествие за полярный круг: история зимней экспедиции к берегам "
+                 "Северного Ледовитого океана и возвращения домой через заснеженные "
+                 "горные перевалы Восточной Сибири")
+        entry_id = app.saveManualEntry("", "movie", title, "", False)
+        self.assertTrue(entry_id)
+        app.setSearch("Путешествие за полярный круг")
+
+        def find_card():
+            return next((item for item in walk(self.window.contentItem())
+                         if item.property("objectName") == "poster-card"
+                         and item.property("show")["id"] == entry_id), None)
+
+        self.wait_for(find_card)
+        card = find_card()
+        label = next(item for item in card.childItems() if item.property("text") == title)
+        self.assertEqual(label.property("maximumLineCount"), 1)
+        self.wait_for(lambda: label.width() > 0)
+        self.assertTrue(label.property("truncated"))
+        elides_right = QQmlExpression(QQmlEngine.contextForObject(label), label, "elide === Text.ElideRight")
+        self.assertTrue(elides_right.evaluate()[0], elides_right.error().toString())
+        self.click(card)
+        self.wait_for(lambda: app.page == "show")
+        self.assertEqual(app.selectedOverview["id"], entry_id)
+        self.assertEqual(app.selectedOverview["displayTitle"], title)
 
     def test_external_search_layout_and_language(self):
         app = self.app
