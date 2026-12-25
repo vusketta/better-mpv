@@ -6,17 +6,66 @@ import 'theme.js' as T
 ApplicationWindow {
     id: win
     visible: true
-    width: 1400
-    height: 900
+    // Reserve room for the Windows frame on high-DPI displays.
+    readonly property int availableHeight: Screen.desktopAvailableHeight || 948
+    width: Math.min(1400, (Screen.desktopAvailableWidth || 1424) - 24)
+    height: Math.min(900, availableHeight - 48)
     minimumWidth: 1020
-    minimumHeight: 700
-    title: 'BetterMPV — Центр управления'
+    minimumHeight: Math.min(700, availableHeight - 48)
+    title: app.translations['BetterMPV — Центр управления'] || 'BetterMPV — Центр управления'
     color: app.theme.colors.bg
 
     FontLoader { source: Qt.resolvedUrl('media/manrope.ttf') }
     FontLoader { source: Qt.resolvedUrl('media/oswald.ttf') }
     FontLoader { id: icons; source: Qt.resolvedUrl('media/Round.ttf') }
     readonly property string iconFamily: icons.status === FontLoader.Ready ? icons.name : ''
+    readonly property var trMap: app.translations
+    function tr(source) { return trMap[source] || source }
+
+    property bool cinema: false
+    property bool restoreMaximized: false
+    property bool controlsShown: true
+    property bool tracksOpen: false
+    readonly property Item videoOverlay: tracksOpen && cinema ? trackPicker : null
+    readonly property bool live: app.page === 'player' && app.embeddedVideo
+    readonly property Item videoTarget: !live || app.playerBusy || folders.visible ||
+        !pages.item || pages.item.videoBlocked ? null : cinema ? stage : (pages.item.videoSlot ?? null)
+    readonly property Item videoClip: cinema ? unobscured : pages
+    readonly property Item transportDock: dock
+    function setCinema(on) {
+        if (cinema === on || (on && !live)) return
+        if (on) {
+            restoreMaximized = visibility === Window.Maximized
+            cinema = true
+            showFullScreen()
+            cinemaInput.forceActiveFocus()
+            controlsShown = true
+        } else {
+            tracksOpen = false
+            cinema = false
+            controlsShown = true
+            if (restoreMaximized) showMaximized()
+            else showNormal()
+            if (live && pages.item && pages.item.focusVideo) pages.item.focusVideo()
+        }
+    }
+    // EOF and the Lua countdown arrive through separate Qt signals.
+    Timer {
+        id: leaveCinema
+        interval: 600
+        onTriggered: if (!win.live && !app.countdown.seconds) win.setCinema(false)
+    }
+    function syncCinema() {
+        if (!cinema) return
+        if (app.page !== 'player') setCinema(false)
+        else if (live || app.countdown.seconds) leaveCinema.stop()
+        else leaveCinema.restart()
+    }
+    onLiveChanged: syncCinema()
+    Connections {
+        target: app
+        function onCountdownChanged() { win.syncCinema() }
+    }
 
     readonly property bool compactSidebar: width < 1140
     readonly property int sideWidth: compactSidebar ? 72 : 268
@@ -41,9 +90,40 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequences: ['Return', 'Enter']
+        enabled: !!app.countdown.seconds && !folders.visible && !bar.searchFocused
+        onActivated: app.countdownAction(true)
+    }
+    Shortcut {
         sequence: 'Esc'
-        enabled: app.search.length > 0 && !app.playerBusy && !folders.visible
+        enabled: !!app.countdown.seconds && !folders.visible && !bar.searchFocused
+        onActivated: app.countdownAction(false)
+    }
+    Shortcut {
+        sequence: 'Esc'
+        enabled: !win.cinema && (!app.countdown.seconds || bar.searchFocused) && app.search.length > 0 && !app.playerBusy && !folders.visible
         onActivated: app.clearSearch()
+    }
+
+    Shortcut {
+        sequence: 'Esc'
+        enabled: win.cinema && !app.countdown.seconds
+        onActivated: {
+            if (win.tracksOpen) win.tracksOpen = false
+            else win.setCinema(false)
+        }
+    }
+    Shortcut {
+        sequences: ['F11', 'F', 'А']
+        autoRepeat: false
+        enabled: win.live && !!win.videoTarget && (win.cinema || !bar.searchFocused)
+        onActivated: win.setCinema(!win.cinema)
+    }
+    Shortcut {
+        sequence: 'Space'
+        autoRepeat: false
+        enabled: win.live && !!win.videoTarget && (win.cinema || !bar.searchFocused)
+        onActivated: app.togglePause()
     }
 
     function openLibraryFolders() { folders.open() }
@@ -66,12 +146,14 @@ ApplicationWindow {
         spacing: 0
 
         TopBar {
+            id: bar
             onFoldersRequested: win.openLibraryFolders()
             Layout.fillWidth: true
             Layout.preferredHeight: win.height < 760 ? 96 : 112
         }
 
         Loader {
+            id: pages
             Layout.fillWidth: true
             Layout.fillHeight: true
             sourceComponent: win.pageComponent
@@ -82,6 +164,9 @@ ApplicationWindow {
     component ScrollingPage: Flickable {
         id: scroller
         required property Component page
+        function focusVideo() { content.item?.focusVideo() }
+        readonly property Item videoSlot: content.item?.videoSlot ?? null
+        readonly property bool videoBlocked: !!content.item?.videoBlocked
         clip: true
         contentWidth: width
         contentHeight: content.height + 42
@@ -92,6 +177,48 @@ ApplicationWindow {
             id: content
             width: scroller.width
             sourceComponent: scroller.page
+        }
+    }
+
+    Rectangle {
+        id: stage
+        anchors.fill: parent
+        z: 700
+        color: 'black'
+        visible: win.cinema
+        Item {
+            id: unobscured
+            width: parent.width
+            height: parent.height - (bottomBar.visible ? bottomBar.height : 0)
+        }
+        VideoGestures { id: cinemaInput; anchors.fill: parent }
+        MouseArea {
+            anchors.fill: parent
+            visible: win.tracksOpen
+            onClicked: win.tracksOpen = false
+        }
+        TrackPicker {
+            id: trackPicker
+            anchors.right: parent.right
+            anchors.bottom: bottomBar.top
+            anchors.rightMargin: 18
+            anchors.bottomMargin: 8
+            visible: win.tracksOpen
+        }
+        Rectangle {
+            id: bottomBar
+            objectName: 'cinemaBar'
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: dock.implicitHeight + 12
+            color: app.theme.colors.panel
+            visible: win.controlsShown || win.tracksOpen
+            MouseArea { anchors.fill: parent }
+            ColumnLayout {
+                id: dock
+                anchors.centerIn: parent
+                width: parent.width - 36
+            }
         }
     }
 
@@ -144,14 +271,14 @@ ApplicationWindow {
                 ColumnLayout {
                     spacing: 3
                     Text {
-                        text: app.busyText || 'Подождите…'
+                        text: app.busyText || win.tr('Подождите…')
                         color: app.theme.colors.ink
                         font.family: T.family
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
                     Text {
-                        text: (app.busyText || '').indexOf('Закрываю') >= 0 ? 'Закрытие mpv' : 'Окно mpv откроется отдельно'
+                        text: (app.busyText || '').indexOf(win.tr('Закрываю')) >= 0 ? win.tr('Закрытие mpv') : win.tr('Подготовка видео')
                         color: app.theme.colors.muted
                         font.family: T.family
                         font.pixelSize: 12
@@ -176,11 +303,11 @@ ApplicationWindow {
             Text {
                 Layout.fillWidth: true
                 color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 17; font.bold: true
-                text: 'Далее  ' + (app.countdown.label || '') + '   ·   ' + (app.countdown.seconds || 0) + ' с'
+                text: win.tr('Далее  ') + (app.countdown.label || '') + '   ·   ' + (app.countdown.seconds || 0) + win.tr(' с')
                 textFormat: Text.PlainText; elide: Text.ElideRight
             }
-            UiButton { text: 'Отмена'; onClicked: app.countdownAction(false) }
-            UiButton { text: 'Смотреть сейчас'; primary: true; onClicked: app.countdownAction(true) }
+            UiButton { text: win.tr('Отмена'); onClicked: app.countdownAction(false) }
+            UiButton { text: win.tr('Смотреть сейчас'); primary: true; onClicked: app.countdownAction(true) }
         }
     }
 
@@ -198,7 +325,7 @@ ApplicationWindow {
     }
 
     onClosing: function (close) {
-        // close.accepted по умолчанию true; отсоединяем IPC, оставляя mpv играть.
+        // Встроенный mpv завершается вместе с центром; отдельный сеанс F9 продолжает работать.
         app.shutdown()
     }
 

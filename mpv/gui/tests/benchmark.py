@@ -20,6 +20,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 
 sys.path.insert(0, str(Path.cwd()))
+import main  # Configure PySide6 DLL search on Windows.
 from bridge import ControlBridge
 
 
@@ -102,6 +103,7 @@ def ui_test(tmp):
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("app", app)
     engine.load(QUrl.fromLocalFile(str(Path.cwd() / "qml" / "Main.qml")))
+    assert engine.rootObjects(), errors[:4]
     window = engine.rootObjects()[0]
     assert isinstance(window, QQuickWindow)
     QTest.qWait(260)
@@ -136,14 +138,58 @@ def ui_test(tmp):
     QGuiApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
+def large_test(tmp):
+    """Measure data preparation independently of screen painting and disk I/O."""
+    import random
+    app = make_bridge(tmp)
+    try:
+        views = [dict(id=str(n), displayTitle=f"Show {n:05}", folder=f"Series {n:05}",
+                      originalTitle=f"Original {n:05}", kind="series", kindLabel="Series",
+                      added=n) for n in range(20000)]
+        random.Random(42).shuffle(views)
+        app._page = "library"
+
+        def publish():
+            app._all_views = views.copy()
+            app._recompute_library_views()
+
+        sample("New snapshot, 20000 cards", publish, 5)
+
+        def search():
+            for query, count in (("original 12345", 1), ("", len(views))):
+                app._search = query
+                app._recompute_library_views()
+                assert app.librarySize == count
+
+        def cold_search():
+            publish()
+            search()
+
+        sample("New snapshot + search + clear", cold_search, 5)
+        sample("Search + clear, 20000 cards", search, 7)
+        app.journal.save("collections", {"Benchmark": [v["id"] for v in views[:10000]]})
+        payload = app.journal.backup_data()
+        sample("Validate 10000 members", lambda: app.journal.validate_backup(payload), 5)
+        target = Path(tmp) / "benchmark.json"
+        sample("Export 10000 members", lambda: app.backups.export(target), 5)
+        sample("Preview 10000 members", lambda: app.backups.preview(target), 5)
+        assert app.backups.preview(target)[0] == 1
+    finally:
+        app.shutdown()
+
+
 if __name__ == "__main__":
     QQuickStyle.setStyle("Basic")
     qt = QGuiApplication(["benchmark"])
     qt.setFont(QFont("Segoe UI", 10))
     errors = []
     qInstallMessageHandler(lambda level, context, message: errors.append(message))
-    with tempfile.TemporaryDirectory() as tmp:
-        ui_test(tmp)
+    if "--large" in sys.argv:
+        with tempfile.TemporaryDirectory() as tmp:
+            large_test(tmp)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            ui_test(tmp)
     if "--disk" in sys.argv:
         with tempfile.TemporaryDirectory() as tmp:
             disk_test(tmp)

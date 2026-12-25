@@ -16,11 +16,11 @@ ListView {
     readonly property var roots: lib.roots || []
 
     readonly property var stats: [
-        { label: 'Сериалы', value: String(lib.seriesCount !== undefined ? lib.seriesCount : 0) },
-        { label: 'Фильмы', value: String(lib.movieCount || 0) },
-        { label: 'Аниме', value: String(lib.animeCount !== undefined ? lib.animeCount : 0) },
-        { label: 'Серии', value: String(lib.episodeCount !== undefined ? lib.episodeCount : 0) },
-        { label: 'В Intro Skip', value: String(intro.entriesCount !== undefined ? intro.entriesCount : 0) }
+        { label: (app.translations['Сериалы'] || 'Сериалы'), value: String(lib.seriesCount !== undefined ? lib.seriesCount : 0) },
+        { label: (app.translations['Фильмы'] || 'Фильмы'), value: String(lib.movieCount || 0) },
+        { label: (app.translations['Аниме'] || 'Аниме'), value: String(lib.animeCount !== undefined ? lib.animeCount : 0) },
+        { label: (app.translations['Серии'] || 'Серии'), value: String(lib.episodeCount !== undefined ? lib.episodeCount : 0) },
+        { label: (app.translations['В Intro Skip'] || 'В Intro Skip'), value: String(intro.entriesCount !== undefined ? intro.entriesCount : 0) }
     ]
 
     function toneColor(kind) {
@@ -37,8 +37,8 @@ ListView {
             if (page.providers[i].checked) anyChecked = true
             if (!page.providers[i].ok) allOk = false
         }
-        if (!anyChecked) return 'API не проверен'
-        let text = allOk ? 'Все API доступны' : 'Проверка завершена — есть замечания'
+        if (!anyChecked) return (app.translations['API не проверен'] || 'API не проверен')
+        let text = allOk ? (app.translations['Все API доступны'] || 'Все API доступны') : (app.translations['Проверка завершена — есть замечания'] || 'Проверка завершена — есть замечания')
         if (page.st.checksCheckedText) text += ' · ' + page.st.checksCheckedText
         return text
     }
@@ -56,7 +56,7 @@ ListView {
         let parts = []
         if (page.meta.metadataText) parts.push(String(page.meta.metadataText))
         if (page.meta.imagesText) parts.push(String(page.meta.imagesText))
-        if (Number(page.meta.pending || 0) > 0) parts.push('ожидают: ' + String(page.meta.pendingText || page.meta.pending))
+        if (Number(page.meta.pending || 0) > 0) parts.push((app.translations['ожидают: '] || 'ожидают: ') + String(page.meta.pendingText || page.meta.pending))
         return parts.join(' · ')
     }
 
@@ -142,7 +142,7 @@ ListView {
             UiButton {
                 spinning: app.checksBusy
                 glyph: app.checksBusy ? 'autorenew' : 'cloud'
-                text: app.checksBusy ? 'Проверяю…' : 'Проверить API'
+                text: app.checksBusy ? (app.translations['Проверяю…'] || 'Проверяю…') : (app.translations['Проверить API'] || 'Проверить API')
                 enabled: !app.checksBusy
                 onClicked: app.checkApis()
             }
@@ -162,7 +162,7 @@ ListView {
                 primary: true
                 spinning: app.rescanBusy
                 glyph: app.rescanBusy ? 'autorenew' : 'refresh'
-                text: app.rescanBusy ? 'Сканирую…' : 'Пересканировать'
+                text: app.rescanBusy ? (app.translations['Сканирую…'] || 'Сканирую…') : (app.translations['Пересканировать'] || 'Пересканировать')
                 enabled: !app.rescanBusy
                 onClicked: app.rescan()
             }
@@ -245,7 +245,7 @@ ListView {
             textFormat: Text.PlainText
             Layout.fillWidth: true
             Layout.topMargin: 4
-            text: 'Кэш Intro Skip'
+            text: (app.translations['Кэш Intro Skip'] || 'Кэш Intro Skip')
             color: app.theme.colors.ink
             font.family: T.family
             font.pixelSize: 22
@@ -267,11 +267,11 @@ ListView {
                 anchors.rightMargin: 16
                 spacing: 14
 
-                Text { Layout.preferredWidth: 100; Layout.alignment: Qt.AlignVCenter; text: 'ИСТОЧНИК'; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
-                Text { Layout.preferredWidth: 76; Layout.alignment: Qt.AlignVCenter; text: 'ЭПИЗОД'; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
-                Text { Layout.preferredWidth: 104; Layout.alignment: Qt.AlignVCenter; text: 'СТАТУС'; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
-                Text { Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; text: 'ИНТЕРВАЛЫ'; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
-                Text { Layout.preferredWidth: 96; Layout.alignment: Qt.AlignVCenter; horizontalAlignment: Text.AlignRight; text: 'ОБНОВЛЕНО'; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
+                Text { Layout.preferredWidth: 100; Layout.alignment: Qt.AlignVCenter; text: (app.translations['ИСТОЧНИК'] || 'ИСТОЧНИК'); color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
+                Text { Layout.preferredWidth: 76; Layout.alignment: Qt.AlignVCenter; text: (app.translations['ЭПИЗОД'] || 'ЭПИЗОД'); color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
+                Text { Layout.preferredWidth: 104; Layout.alignment: Qt.AlignVCenter; text: (app.translations['СТАТУС'] || 'СТАТУС'); color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
+                Text { Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; text: (app.translations['ИНТЕРВАЛЫ'] || 'ИНТЕРВАЛЫ'); color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
+                Text { Layout.preferredWidth: 96; Layout.alignment: Qt.AlignVCenter; horizontalAlignment: Text.AlignRight; text: (app.translations['ОБНОВЛЕНО'] || 'ОБНОВЛЕНО'); color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.1 }
             }
         }
         Item { Layout.preferredHeight: 0 }
@@ -367,7 +367,7 @@ ListView {
                 width: parent.width - 40
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                text: 'Кэш пуст. Intro Skip заполнит его при первом просмотре серии с известным ID.'
+                text: (app.translations['Кэш пуст. Intro Skip заполнит его при первом просмотре серии с известным ID.'] || 'Кэш пуст. Intro Skip заполнит его при первом просмотре серии с известным ID.')
                 color: app.theme.colors.muted
                 font.family: T.family
                 font.pixelSize: 14
@@ -381,13 +381,13 @@ ListView {
 
             UiButton {
                 glyph: 'delete_outline'
-                text: app.cacheBusy === 'intro_skip' ? 'Очищаю…' : 'Очистить Intro Skip'
+                text: app.cacheBusy === 'intro_skip' ? (app.translations['Очищаю…'] || 'Очищаю…') : (app.translations['Очистить Intro Skip'] || 'Очистить Intro Skip')
                 enabled: !app.cacheBusy && (!!page.intro.exists || Number(page.intro.entriesCount || 0) > 0)
                 onClicked: app.clearCache('intro_skip')
             }
             UiButton {
                 glyph: 'delete_outline'
-                text: app.cacheBusy === 'posters' ? 'Очищаю…' : 'Очистить постеры'
+                text: app.cacheBusy === 'posters' ? (app.translations['Очищаю…'] || 'Очищаю…') : (app.translations['Очистить постеры'] || 'Очистить постеры')
                 enabled: !app.cacheBusy && (Number(page.meta.metadataEntries || 0) > 0 || Number(page.meta.imageFiles || 0) > 0)
                 onClicked: app.clearCache('posters')
             }
@@ -395,7 +395,7 @@ ListView {
             Text {
                 textFormat: Text.PlainText
                 Layout.alignment: Qt.AlignVCenter
-                text: (page.intro.modeLabel || '').replace('auto', 'Автоматически').replace('prompt', 'По запросу')
+                text: (page.intro.modeLabel || '').replace('auto', (app.translations['Автоматически'] || 'Автоматически')).replace('prompt', (app.translations['По запросу'] || 'По запросу'))
                 color: app.theme.colors.muted
                 font.family: T.family
                 font.pixelSize: 13
@@ -409,7 +409,7 @@ ListView {
             Layout.topMargin: 4
             Text {
                 Layout.fillWidth: true
-                text: 'Хранилище и метаданные'
+                text: (app.translations['Хранилище и метаданные'] || 'Хранилище и метаданные')
                 color: app.theme.colors.ink
                 font.family: T.family
                 font.pixelSize: 22
@@ -417,7 +417,7 @@ ListView {
                 font.letterSpacing: -0.4
             }
             UiButton {
-                text: 'Изменить папки'
+                text: (app.translations['Изменить папки'] || 'Изменить папки')
                 glyph: 'folder_open'
                 onClicked: page.Window.window.openLibraryFolders()
             }
@@ -462,7 +462,7 @@ ListView {
                         }
                         Tag {
                             Layout.alignment: Qt.AlignVCenter
-                            text: modelData.exists ? 'найдено' : 'нет папки'
+                            text: modelData.exists ? (app.translations['найдено'] || 'найдено') : (app.translations['нет папки'] || 'нет папки')
                             ink: modelData.exists ? app.theme.colors.green : app.theme.colors.danger
                         }
                     }
@@ -475,7 +475,7 @@ ListView {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignVCenter
-                        text: (page.lib.progressText || '').replace('источник: none', 'история пуста').replace('watch_progress', 'история просмотра').replace('legacy', 'старая история')
+                        text: (page.lib.progressText || '').replace((app.translations['источник: none'] || 'источник: none'), (app.translations['история пуста'] || 'история пуста')).replace('watch_progress', (app.translations['история просмотра'] || 'история просмотра')).replace('legacy', (app.translations['старая история'] || 'старая история'))
                         color: app.theme.colors.muted
                         font.family: T.family
                         font.pixelSize: 13
@@ -511,7 +511,7 @@ ListView {
                     }
                     Tag {
                         Layout.alignment: Qt.AlignVCenter
-                        text: page.meta.tokenPresent ? 'токен найден' : 'нет токена'
+                        text: page.meta.tokenPresent ? (app.translations['токен найден'] || 'токен найден') : (app.translations['нет токена'] || 'нет токена')
                         ink: page.meta.tokenPresent ? app.theme.colors.green : app.theme.colors.accent
                     }
                 }
@@ -553,14 +553,14 @@ ListView {
                     }
                     Tag {
                         Layout.alignment: Qt.AlignVCenter
-                        text: page.st.player ? ((page.st.player.label || 'mpv не запущен').replace('idle', 'без файла')) : 'mpv не запущен'
+                        text: page.st.player ? ((page.st.player.label || (app.translations['mpv не запущен'] || 'mpv не запущен')).replace('idle', (app.translations['без файла'] || 'без файла'))) : (app.translations['mpv не запущен'] || 'mpv не запущен')
                         ink: page.st.player && page.st.player.ok ? app.theme.colors.green : app.theme.colors.muted
                     }
                 }
                 Text {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
-                    text: 'Конфигурация mpv: ' + (page.info.configDir || '') + '\nСостояние: ' + (page.info.stateDir || '')
+                    text: (app.translations['Конфигурация mpv: '] || 'Конфигурация mpv: ') + (page.info.configDir || '') + (app.translations['\nСостояние: '] || '\nСостояние: ') + (page.info.stateDir || '')
                     color: app.theme.colors.faint
                     font.family: T.family
                     font.pixelSize: 12

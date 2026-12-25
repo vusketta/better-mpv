@@ -49,6 +49,14 @@ git diff --no-index -- .\mpv\gui\player.py ..\previous-copy\mpv\gui\player.py
 4. Откройте pull request в `main`, опишите воспроизведение и способ проверки. Если нужен другой участник — попросите посмотреть пересекающиеся изменения и результаты Windows-проверки. Конфликты решайте вместе; для одной функции предпочтителен squash merge.
 5. Перед следующей задачей вернитесь в `main` и получите свежие изменения. Незаконченные правки сначала закоммитьте в ветке.
 
+## Проверка выпуска на Windows
+
+Из корня проекта выполните `.\.venv\Scripts\python.exe -B -X utf8 mpv\gui\tests\windows_release.py --full`. Нужны Windows PowerShell, Python и доступ к PyPI для чистого окружения. Для локальных колёс PySide6 и shiboken6 той же версии задайте `BETTER_MPV_TEST_WHEELS` со значением пути к каталогу. Без `--full` тест проверит установку скриптов и обновление без скачивания пакетов. Этот короткий вариант входит в `check.bat --ci`.
+
+Сценарий размещает проект в папке с пробелами и кириллицей, изолирует конфигурацию и состояние, запускает установленный QML с двумя синтетическими сериями. Проверяет сохранение файлов, открытие старой схемы SQLite, историю, позицию, язык, коллекции, экспорт и восстановление. Во время запуска центра сетевые подключения блокируются. Установка проходит с `-SkipShortcut`.
+
+Для проверки ярлыка и F9 выполните `.\.venv\Scripts\python.exe -B -X utf8 mpv\gui\tests\windows_launch.py`. Нужны интерактивный сеанс Windows и mpv.exe в PATH. Тест создаёт ярлык во временной папке через `-ShortcutDir`, открывает его через оболочку Windows и передаёт команду `keypress F9` реальному mpv через IPC. Повторный вызов должен восстановить свёрнутое окно центра. Закрытие центра должно оставить плеер запущенным.
+
 ## Что остаётся локальным
 
 Каждая отправленная ветка становится публичной. Перед push проверьте diff. Не коммитьте токены, `.env`, `mpv.local`, личные пути, медиафайлы, скачанные постеры, логи, базы просмотра, переносимые окружения (`python-runtime`, `.venv`), крупные локальные архивы и скриншоты настоящей библиотеки. Для скриншотов используйте временную тестовую библиотеку.
@@ -59,9 +67,10 @@ git diff --no-index -- .\mpv\gui\player.py ..\previous-copy\mpv\gui\player.py
 |---|---|
 | Экраны и оформление | `mpv/gui/qml/`, `mpv/gui/theme.py`, `mpv/gui/qml/theme.js` |
 | Точка входа и привязки Qt | `mpv/gui/main.py`, `bridge.py`, `personal.py` |
-| Библиотека, метаданные, представления | `mpv/gui/media.py`, `tmdb.py`, `viewmodel.py` |
+| Библиотека, метаданные, представления | `mpv/gui/media.py`, `tmdb.py`, `viewmodel.py`, `library_model.py` |
 | Воспроизведение и автопереход | `mpv/gui/player.py`, `mpv/gui/night_next.lua` |
 | Установка скриптов и настройки | `install.ps1`, `mpv/mpv.conf`, `mpv/script-opts/`, `mpv/gui/config.py`, `mpv/gui/journal.py` |
+| Резервные копии и проверка данных журнала | `mpv/gui/backup.py`, `journal.py`, `journal_values.py`, `tests/test_personal.py` |
 | Учёт времени просмотра | `mpv/scripts/watch_time.lua`, `mpv/gui/journal.py`, `tests/test_watch_time.py` |
 | Офлайн-проверки | `mpv/gui/tests/test_*.py`, `startup_check.py`, `pipe_lifecycle.py` |
 | Установочные и проверочные скрипты | `setup.bat`, `start.bat`, `check.bat`, `install.ps1` |

@@ -1,16 +1,29 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import 'theme.js' as T
 
 Item {
     id: card
     property var show: ({})
+    property bool hovered: false
+    objectName: 'poster-card'
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: (app.translations['Открыть: '] || 'Открыть: ') + title
+    Keys.onReturnPressed: activate()
+    Keys.onEnterPressed: activate()
+    Keys.onSpacePressed: activate()
+
+    function activate() {
+        if (card.show && card.show.id) app.openShow(card.show.id)
+    }
 
     readonly property var pr: show && show.progress ? show.progress : null
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
     readonly property string artPath: show ? String(show.posterUrl || '') : ''
     readonly property bool isAnime: show ? show.kind === 'anime' : false
     readonly property bool isFinished: !!show && show.episodeCount > 0 && show.watchedCount === show.episodeCount
-    readonly property string topRightText: isAnime ? 'Аниме' : (isFinished ? 'Просмотрено' : '')
+    readonly property string topRightText: isAnime ? (app.translations['Аниме'] || 'Аниме') : (isFinished ? (app.translations['Просмотрено'] || 'Просмотрено') : '')
     readonly property color topRightInk: isAnime ? app.theme.colors.ink : app.theme.colors.green
 
     implicitHeight: art.height + 64
@@ -23,6 +36,7 @@ Item {
                                            : (show.newestLabel || show.kindLabel)
             return show.addedText + '   ·   ' + latest
         }
+        if (show.manual) return String(show.manualStatus || '') + (show.manualUrl ? (app.translations['   ·   ссылка'] || '   ·   ссылка') : '')
         if (pr) return String(pr.cardStatus || '')
         var parts = []
         if (show.hasYear) parts.push(String(show.yearText || ''))
@@ -66,9 +80,19 @@ Item {
             fraction: card.pr ? Number(card.pr.percentBar || 0) / 100.0 : 0
             fillColor: card.pr && card.pr.barGreen ? app.theme.colors.green : app.theme.colors.accent
         }
+        Tag {
+            visible: !!(card.show && card.show.missing)
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: 8
+            anchors.bottomMargin: 9
+            text: app.translations['Нет на диске'] || 'Нет на диске'
+            ink: app.theme.colors.ink
+        }
     }
 
     Text {
+        id: titleText
         textFormat: Text.PlainText
         width: parent.width
         y: art.height + 10
@@ -82,6 +106,7 @@ Item {
     }
 
     Text {
+        id: subText
         textFormat: Text.PlainText
         width: parent.width
         y: art.height + 36
@@ -93,10 +118,26 @@ Item {
         maximumLineCount: 1
     }
 
+    Rectangle {
+        anchors.fill: parent
+        radius: T.radiusLg
+        color: T.transparent
+        border.width: 2
+        border.color: app.theme.colors.accent
+        visible: card.activeFocus
+        z: 10
+    }
+
     MouseArea {
+        id: mouseArea
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: app.openShow(card.show.id)
+        onEntered: card.hovered = true
+        onExited: card.hovered = false
+        onClicked: card.activate()
+        ToolTip.visible: card.hovered && card.title.length > 0
+        ToolTip.text: card.title + (subText.text ? '\n' + subText.text : '')
+        ToolTip.delay: 500
     }
 }

@@ -14,7 +14,7 @@ UiButton {
     glyph: done ? 'check_circle' : 'radio_button_unchecked'
     flatStyle: !!path
     ink: done ? app.theme.colors.green : app.theme.colors.ink2
-    Accessible.name: 'Изменить прогресс · ' + title
+    Accessible.name: (app.translations['Изменить прогресс · '] || 'Изменить прогресс · ') + title
     ToolTip.visible: hovered
     ToolTip.text: Accessible.name
     onClicked: dialog.open()
@@ -30,16 +30,16 @@ UiButton {
                     Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight
                     text: button.title; color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 22; font.bold: true
                 }
-                IconButton { glyph: 'close'; hint: 'Закрыть'; flatStyle: true; onClicked: dialog.close() }
+                IconButton { glyph: 'close'; hint: (app.translations['Закрыть'] || 'Закрыть'); flatStyle: true; onClicked: dialog.close() }
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: 'Сохранённая позиция будет сброшена. История и время просмотра сохранятся.'
+                text: (app.translations['Сохранённая позиция будет сброшена. История и время просмотра сохранятся.'] || 'Сохранённая позиция будет сброшена. История и время просмотра сохранятся.')
                 color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 15
             }
             RowLayout {
                 Repeater {
-                    model: ['Не просмотрено','Просмотрено']
+                    model: [(app.translations['Не просмотрено'] || 'Не просмотрено'),(app.translations['Просмотрено'] || 'Просмотрено')]
                     UiButton {
                         required property string modelData
                         required property int index

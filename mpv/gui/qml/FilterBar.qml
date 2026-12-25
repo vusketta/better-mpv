@@ -5,6 +5,7 @@ import 'theme.js' as T
 
 RowLayout {
     id: bar
+    function tr(source) { return app.translations[source] || source }
     spacing: 6
     component Facet: UiButton {
         id: facet
@@ -17,7 +18,7 @@ RowLayout {
         Layout.preferredWidth: field === 'collection' ? 164 : 122
         implicitHeight: 39
         checked: !!app.filters[field]
-        text: app.filters[field] || caption
+        text: app.filters[field] ? bar.tr(app.filters[field]) : bar.tr(caption)
         onClicked: {
             if (field === 'collection' && !choices.length) groups.open()
             else picker.open()
@@ -39,7 +40,7 @@ RowLayout {
                     required property string modelData
                     width: rows.width; height: 40
                     enabled: facet.choices.length > 0 || facet.checked
-                    text: !enabled ? 'Нет данных TMDB' : index === 0 ? 'Сбросить' : modelData
+                    text: !enabled ? bar.tr('Нет данных TMDB') : index === 0 ? bar.tr('Сбросить') : bar.tr(modelData)
                     flatStyle: true; alignStart: true
                     checked: index > 0 && app.filters[facet.field] === modelData
                     onClicked: {
@@ -51,19 +52,28 @@ RowLayout {
         }
         ToolTip.visible: hovered
         ToolTip.delay: 700
-        ToolTip.text: field === 'quality' ? (app.canProbe ? 'По названиям файлов и папок, иначе по первой серии' : 'По названиям файлов и папок')
-            : field === 'genre' || field === 'year' || field === 'rating' ? 'По данным TMDB' : text
+        ToolTip.text: field === 'genre' || field === 'year' || field === 'rating' ? bar.tr('По данным TMDB') : text
     }
+    readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
+        && Number(app.counts.missing || 0) > 0
     Facet { field: 'status'; caption: 'Просмотр'; choices: ['Не начато','В процессе','Просмотрено'] }
     Facet { field: 'genre'; caption: 'Жанр'; choices: app.facets.genre || [] }
     Facet { field: 'year'; caption: 'Год'; choices: app.facets.year || [] }
     Facet { field: 'rating'; caption: 'Рейтинг'; choices: ['5+','6+','7+','8+','9+'] }
-    Facet { field: 'quality'; spinning: app.probing; glyph: spinning ? 'autorenew' : ''; caption: 'Качество'; choices: ['2160p','1440p','1080p','720p','576p','480p'] }
     Facet { field: 'collection'; caption: 'Коллекция'; choices: Object.keys(app.collections).sort() }
-    IconButton { visible: app.features.collections; glyph: 'collections_bookmark'; hint: 'Управление коллекциями'; onClicked: groups.open() }
+    IconButton { visible: app.features.collections; glyph: 'collections_bookmark'; hint: bar.tr('Управление коллекциями'); onClicked: groups.open() }
+    UiButton {
+        objectName: 'clear-missing'
+        visible: bar.hasMissing
+        text: app.translations['Убрать все отсутствующие фильмы'] || 'Убрать все отсутствующие фильмы'
+        implicitHeight: 39
+        onClicked: removal.ask(app.missingMovies())
+    }
+    RemoveMovies { id: removal }
     Collections { id: groups }
     IconButton {
-        glyph: 'close'; hint: 'Сбросить фильтры'; flatStyle: true
+        glyph: 'close'; hint: bar.tr('Сбросить фильтры'); flatStyle: true
+        visible: Object.keys(app.filters).length > 0 || bar.hasMissing
         enabled: Object.keys(app.filters).length > 0
         onClicked: app.setFilter('', '')
     }

@@ -1,50 +1,37 @@
 """Local viewing sessions and library preferences, separate from mpv's files."""
+from i18n import ENGLISH, tr
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
+import csv
+import io
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
 import time
+import uuid
 
+import backup
+from journal_values import SESSION_ID, epoch_seconds, finite_number, parse_day
 from media import normalize_key
-
-_SESSION_ID = re.compile(r"^[A-Za-z0-9_.-]{1,96}$")
 
 
 def elapsed(seconds):
     hours, minutes = divmod(int(seconds) // 60, 60)
     if hours:
-        return f"{hours} ч {minutes:02} мин"
-    return f"{minutes} мин" if minutes else f"{int(seconds)} с"
+        return tr('{} ч {:02} мин').format(hours, minutes)
+    return tr('{} мин').format(minutes) if minutes else tr('{} с').format(int(seconds))
 
 
-def _finite(value, default=0.0):
-    try:
-        if value is None or isinstance(value, bool):
-            return default
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return default
-    return number if number == number and abs(number) != float("inf") else default
-
-
-def _parse_day(value):
-    if not isinstance(value, str) or len(value) != 10:
-        return None
-    try:
-        return date.fromisoformat(value)
-    except ValueError:
-        return None
-
-
-def _epoch(value, default):
-    number = _finite(value, 0.0)
-    if number < 946684800 or number > 4102444800:  # разумные даты 2000–2100
-        return default
-    return number
+def _history_duration(seconds):
+    whole = int(seconds)
+    if whole < 1:
+        return tr("меньше секунды")
+    rest = whole % 60
+    if whole < 60 or not rest:
+        return elapsed(whole)
+    return f"{elapsed(whole)} {elapsed(rest)}"
 
 
 def track_key(track):
@@ -86,6 +73,9 @@ class Journal:
         with self.db() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS discovered (path TEXT PRIMARY KEY, added REAL);
+                CREATE TABLE IF NOT EXISTS retained_movies (
+                    id TEXT PRIMARY KEY, path TEXT NOT NULL, root TEXT NOT NULL, added REAL);
+                CREATE TABLE IF NOT EXISTS cleared_movies (id TEXT PRIMARY KEY, cleared REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS options (name TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS progress (path TEXT PRIMARY KEY, updated REAL,
                     position REAL, duration REAL, finished INT);
@@ -95,6 +85,9 @@ class Journal:
                 CREATE INDEX IF NOT EXISTS calendar ON sessions(day);
                 CREATE TABLE IF NOT EXISTS ledger_state (path TEXT PRIMARY KEY, offset INTEGER,
                     size INTEGER, mtime REAL, ino INTEGER, tail BLOB);
+                CREATE TABLE IF NOT EXISTS manual (id TEXT PRIMARY KEY, kind TEXT NOT NULL,
+                    title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', added REAL NOT NULL,
+                    watched INT NOT NULL DEFAULT 0, watched_at REAL NOT NULL DEFAULT 0);
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
             if "source_id" not in columns:
@@ -116,6 +109,147 @@ class Journal:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO options VALUES (?,?)", (name, json.dumps(value)))
         self.options[name] = value
+
+    @contextmanager
+    def retain_movie(self, show):
+        """Commit the card before Storage removes the only video file."""
+        episode = show["episodes"][0]
+        with self.db() as db:
+            db.execute("INSERT OR REPLACE INTO retained_movies VALUES (?,?,?,?)",
+                       (show["id"], episode["path"], show["root"], show["added"]))
+            p = episode.get("progress")
+            if p:
+                db.execute("""
+                    INSERT INTO progress VALUES (?,?,?,?,?)
+                    ON CONFLICT(path) DO UPDATE SET updated=excluded.updated,
+                        position=excluded.position, duration=excluded.duration, finished=excluded.finished
+                    WHERE progress.updated < excluded.updated
+                """, (normalize_key(episode["path"]), p["updated"], p["position"], p["duration"], p["finished"]))
+        try:
+            yield
+        except (OSError, ValueError, RuntimeError):
+            with self.db() as db:
+                db.execute("DELETE FROM retained_movies WHERE id=?", (show["id"],))
+            raise
+
+    def retained_movies(self):
+        with self.db() as db:
+            return db.execute("SELECT path, root, added FROM retained_movies").fetchall()
+
+    def remove_movies(self, keys, erase):
+        groups = self.options.get("collections", {})
+        remaining = {name: [key for key in members if key not in keys] for name, members in groups.items()}
+        with self.db() as db:
+            now = time.time()
+            for key in keys:
+                row = db.execute("DELETE FROM retained_movies WHERE id=? RETURNING path", (key,)).fetchone()
+                if not row:
+                    raise ValueError(tr("Обновите библиотеку и повторите попытку"))
+                if erase:
+                    path = normalize_key(row[0])
+                    db.execute("DELETE FROM sessions WHERE series=? OR path=?", (key, path))
+                    db.execute("INSERT OR REPLACE INTO progress VALUES (?,?,0,0,0)", (path, now))
+                    db.execute("INSERT OR REPLACE INTO cleared_movies VALUES (?,?)", (key, now))
+            if remaining != groups:
+                db.execute("INSERT OR REPLACE INTO options VALUES ('collections',?)",
+                           (json.dumps(remaining, ensure_ascii=False),))
+        if remaining != groups:
+            self.options["collections"] = remaining
+
+    @staticmethod
+    def _manual_row(row):
+        if not row:
+            return None
+        entry_id, kind, title, url, added, watched, watched_at = row
+        return dict(id=str(entry_id), kind=str(kind), title=str(title), url=str(url or ""),
+                    added=finite_number(added), watched=bool(watched), watched_at=finite_number(watched_at))
+
+    def manual_entries(self):
+        with self.db() as db:
+            rows = db.execute("SELECT id, kind, title, url, added, watched, watched_at "
+                              "FROM manual").fetchall()
+        entries = [self._manual_row(row) for row in rows]
+        entries.sort(key=lambda item: (-item["added"], item["title"].casefold(), item["id"]))
+        return entries
+
+    def manual_entry(self, entry_id):
+        entry_id = str(entry_id or "")
+        if not entry_id:
+            return None
+        with self.db() as db:
+            row = db.execute("SELECT id, kind, title, url, added, watched, watched_at "
+                             "FROM manual WHERE id = ?", (entry_id,)).fetchone()
+        return self._manual_row(row)
+
+    def add_manual(self, kind, title, url="", watched=False):
+        entry_id = "manual:" + uuid.uuid4().hex[:12]
+        now = time.time()
+        with self.db() as db:
+            db.execute("INSERT INTO manual(id, kind, title, url, added, watched, watched_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       (entry_id, kind, title, url, now, int(bool(watched)), now if watched else 0.0))
+        return entry_id
+
+    def save_manual(self, entry_id, kind, title, url, watched):
+        now = time.time()
+        with self.db() as db:
+            row = db.execute("SELECT added, watched, watched_at FROM manual WHERE id = ?",
+                             (entry_id,)).fetchone()
+            if row is None:
+                db.execute("INSERT INTO manual(id, kind, title, url, added, watched, watched_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (entry_id, kind, title, url, now, int(bool(watched)), now if watched else 0.0))
+                return entry_id
+            _, was_watched, watched_at = row
+            if watched:
+                watched_at = watched_at if was_watched and watched_at else now
+            else:
+                watched_at = 0.0
+            db.execute("UPDATE manual SET kind = ?, title = ?, url = ?, watched = ?, watched_at = ? "
+                       "WHERE id = ?", (kind, title, url, int(bool(watched)), watched_at, entry_id))
+        return entry_id
+
+    def set_manual_watched(self, entry_id, watched):
+        now = time.time()
+        with self.db() as db:
+            row = db.execute("SELECT watched, watched_at FROM manual WHERE id = ?",
+                             (entry_id,)).fetchone()
+            if row is None:
+                return False
+            was_watched, watched_at = row
+            if watched:
+                watched_at = watched_at if was_watched and watched_at else now
+            else:
+                watched_at = 0.0
+            db.execute("UPDATE manual SET watched = ?, watched_at = ? WHERE id = ?",
+                       (int(bool(watched)), watched_at, entry_id))
+        return True
+
+    def delete_manual(self, entry_id):
+        entry_id = str(entry_id or "")
+        if not entry_id:
+            return False
+        with self.db() as db:
+            cursor = db.execute("DELETE FROM manual WHERE id = ?", (entry_id,))
+            if not cursor.rowcount:
+                return False
+            row = db.execute("SELECT value FROM options WHERE name = 'collections'").fetchone()
+            if row:
+                try:
+                    collections = json.loads(row[0])
+                except (TypeError, ValueError):
+                    collections = {}
+                changed = False
+                if isinstance(collections, dict):
+                    for name, members in list(collections.items()):
+                        if isinstance(members, list) and entry_id in members:
+                            collections[name] = [item for item in members if item != entry_id]
+                            changed = True
+                    if changed:
+                        db.execute("INSERT OR REPLACE INTO options VALUES ('collections', ?)",
+                                   (json.dumps(collections),))
+                        self.options["collections"] = collections
+        return True
 
     def discover(self, shows):
         if not shows:
@@ -271,19 +405,22 @@ class Journal:
     def _apply_ledger_events(self, db, events, resolve, record, progress):
         changed = False
         now = time.time()
+        # A rotated mpv ledger can replay old sessions after a movie is restored.
+        with self.db() as ledger_db:
+            cleared = dict(ledger_db.execute("SELECT id, cleared FROM cleared_movies"))
         for event in events:
             session_id = str(event.get("id") or "").strip()
             raw_path = str(event.get("path") or "").strip()
-            if not _SESSION_ID.match(session_id) or not raw_path:
+            if not SESSION_ID.match(session_id) or not raw_path:
                 continue
             days = event.get("days")
             if not isinstance(days, dict):
                 continue
             clean_days = {}
             for day_text, value in list(days.items())[:32]:
-                if _parse_day(day_text) is None:
+                if parse_day(day_text) is None:
                     continue
-                seconds = _finite(value)
+                seconds = finite_number(value)
                 if seconds <= 0:
                     continue
                 clean_days[day_text] = min(seconds, 86400.0)
@@ -299,10 +436,12 @@ class Journal:
             series = str(info.get("series") or "")
             title = str(info.get("title") or "")
             label = str(info.get("label") or "")
-            at = _epoch(event.get("at"), now)
-            started = _epoch(event.get("started"), at)
-            position = max(0.0, _finite(event.get("position"), 0.0))
-            duration = max(0.0, _finite(event.get("duration"), 0.0))
+            at = epoch_seconds(event.get("at"), now)
+            started = epoch_seconds(event.get("started"), at)
+            if started <= cleared.get(series, 0):
+                continue
+            position = max(0.0, finite_number(event.get("position"), 0.0))
+            duration = max(0.0, finite_number(event.get("duration"), 0.0))
             near_end = duration > 0 and position >= duration - min(5.0, duration * 0.05)
             finished = bool(event.get("finished")) or near_end
             if record:
@@ -328,7 +467,7 @@ class Journal:
                         )
                         changed = True
                     else:
-                        old_seconds = _finite(row[0], 0.0)
+                        old_seconds = finite_number(row[0], 0.0)
                         old_finished = bool(row[1])
                         if seconds > old_seconds + 1e-6 or (finished and not old_finished):
                             db.execute(
@@ -362,30 +501,108 @@ class Journal:
                     changed = True
         return changed
 
-    def history(self, views, limit):
-        rows = []
-        titles = {}
-        for view in (views or {}).values():
+    @staticmethod
+    def _history_bounds(date_from, date_to):
+        start = parse_day(date_from) if date_from else None
+        end = parse_day(date_to) if date_to else None
+        if start and end and start > end:
+            start, end = end, start
+        return start, end
+
+    def history(self, views, limit, date_from=None, date_to=None, kind="all"):
+        """One card per file and recorded local day, newest activity first."""
+        views = views or {}
+        library = {}
+        for view in views.values():
             for season in view.get("seasons") or []:
                 for ep in season.get("episodes") or []:
-                    title = str(ep.get("episodeTitle") or "").strip()
-                    if title:
-                        titles[normalize_key(ep.get("path"))] = title
+                    library[normalize_key(ep.get("path"))] = (view, ep)
+        start_day, end_day = self._history_bounds(date_from, date_to)
+        wanted_kind = kind if kind in ("series", "anime", "movie") else "all"
+        groups = {}
+        more = False
+        last_day = None
         with self.db() as db:
-            for series, title, label, path, start, seconds, done in db.execute(
-                    "SELECT series,title,label,path,started,seconds,finished FROM sessions "
-                    "ORDER BY started DESC, id DESC LIMIT ?", (limit + 1,)):
-                stamp = datetime.fromtimestamp(start)
-                view = views.get(series, {})
-                ep_title = titles.get(normalize_key(path)) if path else ""
-                display_label = str(label or "")
-                if ep_title and ep_title != display_label:
-                    display_label = f"{display_label} · {ep_title}" if display_label else ep_title
-                rows.append(dict(series=series, title=view.get("displayTitle", title), label=display_label,
-                                 day=stamp.strftime("%d.%m.%Y"), clock=stamp.strftime("%H:%M"),
-                                 duration=elapsed(seconds), finished=bool(done),
-                                 poster=view.get("posterUrl", ""), available=bool(view)))
-        return dict(rows=rows[:limit], more=len(rows) > limit)
+            sessions = db.execute("""
+                SELECT day, path, series, title, label, started, seconds, finished
+                FROM sessions ORDER BY day DESC, started DESC, id DESC
+            """)
+            for day, path, series, title, label, started, seconds, finished in sessions:
+                stamp = datetime.fromtimestamp(started)
+                parsed_day = parse_day(day) or stamp.date()
+                if start_day and parsed_day < start_day:
+                    continue
+                if end_day and parsed_day > end_day:
+                    continue
+                view, ep = library.get(normalize_key(path), ({}, {}))
+                if wanted_kind != "all" and view.get("kind") != wanted_kind:
+                    continue
+                if limit is not None and len(groups) >= limit and day != last_day:
+                    more = True
+                    break
+                file_key = normalize_key(path)
+                key = (day, file_key)
+                if key not in groups:
+                    if limit is not None and len(groups) >= limit:
+                        more = True
+                        continue
+                    last_day = day
+                    fallback = views.get(series, {})
+                    selected_view, selected_ep = (view, ep) if view else (fallback, {})
+                    if selected_view.get("kind") == "movie" or label in ("Фильм", ENGLISH["Фильм"]):
+                        label = tr("Фильм")
+                    else:
+                        label = selected_ep.get("label") or label or ""
+                    episode_title = str(selected_ep.get("episodeTitle") or "").strip()
+                    if episode_title and episode_title != label:
+                        label = f"{label} · {episode_title}" if label else episode_title
+                    groups[key] = dict(
+                        key=f"{day}|{file_key}", series=selected_view.get("id", series),
+                        title=selected_view.get("displayTitle") or title, label=label,
+                        day=parsed_day.strftime("%d.%m.%Y"), poster=selected_view.get("posterUrl", ""),
+                        available=bool(selected_view), seconds=0., finished=False, sessions=[],
+                    )
+                group = groups[key]
+                group["seconds"] += finite_number(seconds)
+                group["finished"] |= bool(finished)
+                group["sessions"].append(dict(
+                    clock=stamp.strftime("%H:%M:%S"),
+                    duration=_history_duration(seconds), finished=bool(finished),
+                ))
+        rows = []
+        for group in groups.values():
+            group["sessions"].reverse()
+            group["clock"] = group["sessions"][0]["clock"][:5]
+            group["duration"] = _history_duration(group.pop("seconds"))
+            rows.append(group)
+        return dict(rows=rows, more=more)
+
+    def stats_csv(self, views):
+        groups = {}
+        with self.db() as db:
+            for series, title, started, seconds in db.execute(
+                    "SELECT series,title,started,seconds FROM sessions ORDER BY started"):
+                seconds = finite_number(seconds)
+                if seconds <= 0:
+                    continue
+                day = datetime.fromtimestamp(started).strftime("%Y-%m-%d")
+                view = (views or {}).get(series, {})
+                key = (day, str(series or ""))
+                entry = groups.get(key)
+                if entry is None:
+                    kinds = {"movie": tr('Фильм'), "anime": tr('Аниме'), "series": tr('Сериал')}
+                    entry = groups[key] = {
+                        "title": str(view.get("displayTitle") or title or tr('Без названия')),
+                        "kind": kinds.get(view.get("kind"), tr('Другое')),
+                        "seconds": 0.0,
+                    }
+                entry["seconds"] += seconds
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
+        writer.writerow([tr('Дата'), tr('Название'), tr('Тип'), tr('Секунды'), tr('Время')])
+        for (day, _), entry in sorted(groups.items(), key=lambda item: (item[0][0], item[1]["title"].casefold())):
+            writer.writerow([day, entry["title"], entry["kind"], round(entry["seconds"], 1), elapsed(entry["seconds"])])
+        return "\ufeff" + output.getvalue()
 
     def stats(self, views, today=None):
         today = today or date.today()
@@ -415,3 +632,43 @@ class Journal:
                     month=elapsed(sum(v for k, v in days.items() if k.startswith(month))),
                     calendar=calendar, top=top, start=start.strftime("%d.%m"), end=today.strftime("%d.%m"))
 
+    def backup_data(self) -> dict:
+        with self.db() as db:
+            db.execute("BEGIN")
+            return backup.snapshot(db)
+
+    validate_backup = staticmethod(backup.validate_backup)
+
+    def restore(self, payload, *, before_replace):
+        options, progress, sessions, manual = self.validate_backup(payload)
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            before_replace(backup.snapshot(db))
+            db.execute("DELETE FROM options")
+            db.execute("DELETE FROM progress")
+            db.execute("DELETE FROM sessions")
+            db.execute("DELETE FROM manual")
+            db.executemany(
+                "INSERT INTO options(name, value) VALUES (?, ?)",
+                [(name, json.dumps(value, ensure_ascii=False)) for name, value in options.items()],
+            )
+            db.executemany(
+                "INSERT INTO progress(path, updated, position, duration, finished) VALUES (?, ?, ?, ?, ?)",
+                progress,
+            )
+            db.executemany(
+                "INSERT INTO sessions(path, series, title, label, started, seconds, day, finished, source_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                sessions,
+            )
+            db.executemany(
+                "INSERT INTO manual(id, kind, title, url, added, watched, watched_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                manual,
+            )
+            rows = db.execute("SELECT name, value FROM options").fetchall()
+        self.options = {str(name): json.loads(value) for name, value in rows}
+        self.current = None
+        self.last = None
+        return {"options": len(options), "progress": len(progress), "sessions": len(sessions),
+                "manual": len(manual)}

@@ -25,7 +25,7 @@ Button {
 
     background: Rectangle {
         radius: ctl.rounding
-        border.width: 1
+        border.width: ctl.visualFocus ? 2 : 1
         border.color: ctl.visualFocus ? app.theme.colors.ink : ctl.checked ? app.theme.colors.selectedBorder : T.transparent
         color: {
             if (ctl.down) return ctl.primary ? app.theme.colors.accentHover : app.theme.colors.hover

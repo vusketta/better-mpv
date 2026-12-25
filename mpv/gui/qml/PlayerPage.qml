@@ -27,76 +27,34 @@ ColumnLayout {
     property bool previewWaiting: false
     property bool seekHovered: false
     property bool seekPressed: false
+    property bool settingsOpen: false
     readonly property bool previewActive: page.playing && (page.seekHovered || page.seekPressed) && Number(page.p.duration) > 0
     readonly property bool previewFresh: page.previewActive && page.thumbUrl.length > 0 && Math.abs(page.thumbTime - page.previewTime) <= 2.5
-
-    RowLayout {
-        visible: app.features.shortcuts && (!page.cur || page.cur.kind !== "movie")
-        Layout.fillWidth: true
-        spacing: 12
-        UiButton {
-            glyph: app.autoplay ? 'check_circle' : 'radio_button_unchecked'
-            text: 'Автопереход'
-            checked: app.autoplay
-            onClicked: app.setAutoplay(!app.autoplay)
-        }
-        Text {
-            Layout.fillWidth: true; font.family: T.family; color: app.theme.colors.muted; font.pixelSize: 14
-            text: app.autoplay ? 'После серии — 8 секунд на отмену. Таймер сна отключает переход.' : 'Плеер остановится после серии.'
-            wrapMode: Text.Wrap
-        }
-        UiButton {
-            visible: app.features.tracks && !!(page.cur && page.cur.showId)
-            flatStyle: true
-            text: 'Сбросить выбор дорожек'
-            onClicked: app.forgetTracks(page.cur.showId)
-        }
-    }
-
-    RowLayout {
-        visible: app.features.shortcuts
-        Layout.fillWidth: true
-        spacing: 12
-        UiButton {
-            glyph: 'subtitles'; text: 'Стиль субтитров'
-            onClicked: subtitleEditor.open()
-        }
-        Subtitles { id: subtitleEditor }
-        Text {
-            visible: app.features.resume
-            text: 'При продолжении вернуться на'
-            font.family: T.family; color: app.theme.colors.muted; font.pixelSize: 14
-            Layout.fillWidth: true; horizontalAlignment: Text.AlignRight
-        }
-        Repeater {
-            model: app.features.resume ? [0,5,7,10,15] : []
-            UiButton {
-                required property int modelData
-                text: modelData ? modelData + ' с' : 'Выкл.'
-                implicitWidth: modelData ? 59 : 76; implicitHeight: 36
-                checked: app.rewindSeconds === modelData
-                onClicked: app.setRewind(modelData)
-            }
-        }
-    }
+    readonly property var host: Window.window
+    readonly property bool expanded: !!host && host.cinema
+    readonly property Item videoSlot: video
+    function focusVideo() { gestures.forceActiveFocus() }
+    readonly property bool videoBlocked: subtitleEditor.visible
+    readonly property var trMap: app.translations
+    function tr(source) { return trMap[source] || source }
 
     function fmtClock(sec) { return T.time(sec) }
 
     function ratingHint(cur) {
         if (!cur || !cur.hasRating) return ''
         let votes = Number(cur.ratingVotes) || 0
-        let suffix = votes > 0 ? ' · ' + votes + ' ' + T.plural(votes, 'голос', 'голоса', 'голосов') : ''
+        let suffix = votes > 0 ? ' · ' + votes + ' ' + page.tr(T.plural(votes, 'голос', 'голоса', 'голосов')) : ''
         let source = String(cur.ratingSource || 'TMDB')
-        let label = source === 'IMDb' ? 'Рейтинг IMDb (OMDb)' : 'Рейтинг ' + source
+        let label = source === 'IMDb' ? page.tr('Рейтинг IMDb (OMDb)') : page.tr('Рейтинг ') + source
         return label + ' · ' + String(cur.ratingText || '') + suffix
     }
 
     function standbyActions() {
         let actions = []
-        if (best) actions.push({ label: 'Продолжить: ' + bestShortTitle, glyph: 'play_arrow', primary: true, action: 'play' })
-        if (pState === 'idle') actions.push({ label: 'Закрыть mpv', glyph: 'close', action: 'quit' })
-        else if (pState === 'stopped') actions.push({ label: 'Запустить mpv', glyph: 'live_tv', primary: !best, action: 'launch' })
-        if (!best) actions.push({ label: 'Открыть библиотеку', glyph: 'video_library', action: 'library' })
+        if (best) actions.push({ label: page.tr('Продолжить: ') + bestShortTitle, glyph: 'play_arrow', primary: true, action: 'play' })
+        if (pState === 'idle') actions.push({ label: page.tr('Закрыть mpv'), glyph: 'close', action: 'quit' })
+        else if (pState === 'stopped') actions.push({ label: page.tr('Запустить mpv'), glyph: 'live_tv', primary: !best, action: 'launch' })
+        if (!best) actions.push({ label: page.tr('Открыть библиотеку'), glyph: 'video_library', action: 'library' })
         return actions
     }
 
@@ -107,7 +65,7 @@ ColumnLayout {
             let t = tracks[i]
             list.push({
                 value: String(t.id),
-                label: String(t.langLabel || '—') + ' · ' + String(t.name || ('Дорожка ' + (i + 1))),
+                label: String(t.langLabel || '—') + ' · ' + String(t.name || (page.tr('Дорожка ') + (i + 1))),
                 selected: !!t.selected
             })
         }
@@ -115,13 +73,13 @@ ColumnLayout {
     }
 
     function subOptions() {
-        let list = [{ value: 'no', label: 'Выкл', selected: !(page.p && page.p.subsAnySelected) }]
+        let list = [{ value: 'no', label: page.tr('Выкл'), selected: !(page.p && page.p.subsAnySelected) }]
         let tracks = (page.p && page.p.subTracks) ? page.p.subTracks : []
         for (let i = 0; i < tracks.length; i++) {
             let t = tracks[i]
             list.push({
                 value: String(t.id),
-                label: String(t.langLabel || '—') + ' · ' + String(t.name || ('Субтитры ' + (i + 1))),
+                label: String(t.langLabel || '—') + ' · ' + String(t.name || (page.tr('Субтитры ') + (i + 1))),
                 selected: !!t.selected
             })
         }
@@ -129,9 +87,9 @@ ColumnLayout {
     }
 
     function footInfo() {
-        let parts = ['mpv PID ' + (page.p.pid || '—'), page.p.connected ? 'IPC подключён' : 'нет связи']
+        let parts = [page.tr('mpv PID ') + (page.p.pid || '—'), page.p.connected ? page.tr('IPC подключён') : page.tr('нет связи')]
         if (Number(page.p.playlistCount) > 1)
-            parts.push('плейлист ' + (Number(page.p.playlistPos) + 1) + '/' + page.p.playlistCount)
+            parts.push(page.tr('плейлист ') + (Number(page.p.playlistPos) + 1) + '/' + page.p.playlistCount)
         return parts.join(' · ')
     }
 
@@ -213,12 +171,12 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: 30
         iconName: page.pState === 'idle' ? 'info' : 'live_tv'
-        title: page.pState === 'idle' ? 'mpv запущен, но файл не открыт' : 'mpv ещё не запущен'
+        title: page.pState === 'idle' ? page.tr('mpv запущен, но файл не открыт') : page.tr('mpv ещё не запущен')
         text: page.pState === 'idle'
-              ? 'Выберите видео в библиотеке или продолжите последнюю — управление появится сразу после загрузки файла.'
-              : 'Плеер откроется в отдельном окне, а здесь появятся перемотка, выбор дорожек, блюр, ночной режим и сон-таймер.'
+              ? page.tr('Выберите видео в библиотеке или продолжите последнюю — управление появится сразу после загрузки файла.')
+              : page.tr('Откройте видео из библиотеки. Здесь появятся видео, перемотка и выбор дорожек.')
         actions: page.standbyActions()
-        hint: page.pState === 'stopped' ? 'После запуска центра его mpv управляется только отсюда; вручную открытый mpv остаётся независимым.' : ''
+        hint: page.pState === 'stopped' ? page.tr('Если установлены скрипты BetterMPV, нажмите F9 в окне mpv, чтобы подключить плеер.') : ''
         onActionTriggered: function (action) {
             if (action === 'play' && page.best) app.playShow(page.best.id)
             else if (action === 'launch') app.launchPlayer()
@@ -252,7 +210,7 @@ ColumnLayout {
                 spacing: 18
 
                 Poster {
-                    visible: path.length > 0
+                    visible: !app.embeddedVideo && path.length > 0
                     Layout.preferredWidth: Window.height < 760 ? 196 : 250
                     Layout.preferredHeight: Window.height < 760 ? 102 : 128
                     Layout.alignment: Qt.AlignVCenter
@@ -273,7 +231,7 @@ ColumnLayout {
                         Text {
                             textFormat: Text.PlainText
                             Layout.alignment: Qt.AlignVCenter
-                            text: page.p.paused ? 'ПАУЗА' : 'ВОСПРОИЗВОДИТСЯ'
+                            text: page.p.paused ? page.tr('ПАУЗА') : page.tr('ВОСПРОИЗВОДИТСЯ')
                             color: app.theme.colors.accent
                             font.family: T.family
                             font.pixelSize: 13
@@ -288,7 +246,7 @@ ColumnLayout {
                             text: page.cur ? String(page.cur.ratingText || '') : ''
                             ink: app.theme.colors.gold
                             Accessible.name: visible
-                                ? ((page.cur && page.cur.ratingSource === 'IMDb' ? 'Рейтинг IMDb ' : 'Рейтинг TMDB ') + text)
+                                ? ((page.cur && page.cur.ratingSource === 'IMDb' ? page.tr('Рейтинг IMDb ') : page.tr('Рейтинг TMDB ')) + text)
                                 : ''
                             HoverHandler { id: playerRatingHover }
                             ToolTip.visible: playerRatingHover.hovered && visible
@@ -300,7 +258,7 @@ ColumnLayout {
                     Text {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
-                        text: page.cur ? String(page.cur.showTitle || page.cur.filename || 'Видео') : 'Видео'
+                        text: page.cur ? String(page.cur.showTitle || page.cur.filename || page.tr('Видео')) : page.tr('Видео')
                         color: app.theme.colors.ink
                         font.family: T.display
                         font.pixelSize: 27
@@ -322,26 +280,38 @@ ColumnLayout {
                     }
                 }
 
-                IconButton {
-                    visible: !!(page.cur && (page.cur.showId || page.cur.showTitle))
-                    Layout.alignment: Qt.AlignTop
-                    glyph: 'open_in_new'
-                    hint: 'Искать на RuTracker'
-                    flatStyle: true
-                    onClicked: app.openTrackerForCurrent()
-                }
-                UiButton {
-                    visible: !!(page.cur && page.cur.showId)
-                    Layout.alignment: Qt.AlignTop
-                    glyph: 'tv'
-                    text: page.cur && page.cur.kind === 'movie' ? 'К фильму' : 'К сериалу'
-                    onClicked: app.openCurrentShow()
-                }
+            }
+
+            Rectangle {
+                id: video
+                objectName: 'videoSlot'
+                visible: app.embeddedVideo
+                color: 'black'
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: Math.min(nowCol.width, Math.max(0, Window.height - 360) * 16 / 9)
+                Layout.preferredHeight: Math.round(Layout.preferredWidth * 9 / 16)
+                VideoGestures { id: gestures; anchors.fill: parent }
+            }
+
+            TransportBar {
+                parent: page.expanded ? page.host.transportDock : nowCol
+                Layout.fillWidth: true
+                panel: page.p
+                clock: page.clock
+                playing: page.playing
+                visible: app.embeddedVideo || page.expanded
+            }
+
+            TrackPicker {
+                objectName: 'embeddedTrackPicker'
+                visible: app.embeddedVideo && !!page.host && page.host.tracksOpen && !page.expanded
+                Layout.alignment: Qt.AlignHCenter
             }
 
             // Таймлайн
             RowLayout {
                 Layout.fillWidth: true
+                visible: !app.embeddedVideo
                 spacing: 12
 
                 Text {
@@ -516,27 +486,28 @@ ColumnLayout {
             // Транспорт и громкость
             RowLayout {
                 Layout.fillWidth: true
+                visible: !app.embeddedVideo
                 spacing: 10
 
                 IconButton {
                     glyph: 'replay_10'
-                    hint: 'Назад на 10 с'
+                    hint: page.tr('Назад на 10 с')
                     onClicked: app.seekBy(-10)
                 }
                 CircleButton {
                     glyph: page.p.paused ? 'play_arrow' : 'pause'
-                    hint: page.p.paused ? 'Продолжить' : 'Пауза'
+                    hint: page.p.paused ? page.tr('Продолжить') : page.tr('Пауза')
                     onClicked: app.togglePause()
                 }
                 IconButton {
                     glyph: 'forward_10'
-                    hint: 'Вперёд на 10 с'
+                    hint: page.tr('Вперёд на 10 с')
                     onClicked: app.seekBy(10)
                 }
                 IconButton {
                     visible: !page.cur || page.cur.kind !== 'movie'
                     glyph: 'skip_next'
-                    hint: page.p.nextLabel ? 'Следующая серия · ' + page.p.nextLabel : 'Следующая серия'
+                    hint: page.p.nextLabel ? page.tr('Следующая серия · ') + page.p.nextLabel : page.tr('Следующая серия')
                     enabled: !!page.p.nextAvailable
                     onClicked: app.nextEpisode()
                 }
@@ -545,7 +516,7 @@ ColumnLayout {
 
                 IconButton {
                     glyph: page.p.mute ? 'volume_off' : 'volume_up'
-                    hint: page.p.mute ? 'Включить звук' : 'Выключить звук'
+                    hint: page.p.mute ? page.tr('Включить звук') : page.tr('Выключить звук')
                     flatStyle: true
                     onClicked: app.toggleMute()
                 }
@@ -600,11 +571,112 @@ ColumnLayout {
         }
     }
 
+    ColumnLayout {
+        visible: page.playing
+        Layout.fillWidth: true
+        spacing: 8
+
+        UiButton {
+            glyph: page.settingsOpen ? 'expand_less' : 'tune'
+            text: page.settingsOpen ? page.tr('Скрыть настройки') : page.tr('Настройки и действия')
+            checked: page.settingsOpen
+            onClicked: page.settingsOpen = !page.settingsOpen
+        }
+
+        ColumnLayout {
+            visible: page.settingsOpen
+            Layout.fillWidth: true
+            spacing: 8
+
+            RowLayout {
+                visible: app.features.shortcuts && (!page.cur || page.cur.kind !== "movie")
+                Layout.fillWidth: true
+                UiButton {
+                    glyph: app.autoplay ? 'check_circle' : 'radio_button_unchecked'
+                    text: page.tr('Автопереход')
+                    checked: app.autoplay
+                    onClicked: app.setAutoplay(!app.autoplay)
+                }
+                Text {
+                    Layout.fillWidth: true
+                    font.family: T.family
+                    color: app.theme.colors.muted
+                    font.pixelSize: 14
+                    text: app.autoplay ? page.tr('После серии — 8 секунд на отмену. Таймер сна отключает переход.') : page.tr('Плеер остановится после серии.')
+                    wrapMode: Text.Wrap
+                }
+                UiButton {
+                    visible: app.features.tracks && !!(page.cur && page.cur.showId)
+                    flatStyle: true
+                    text: page.tr('Сбросить выбор дорожек')
+                    onClicked: app.forgetTracks(page.cur.showId)
+                }
+            }
+
+            RowLayout {
+                visible: app.features.shortcuts || app.features.resume
+                Layout.fillWidth: true
+                UiButton {
+                    visible: app.features.shortcuts
+                    glyph: 'subtitles'
+                    text: page.tr('Стиль субтитров')
+                    onClicked: subtitleEditor.open()
+                }
+                Subtitles { id: subtitleEditor }
+                Text {
+                    visible: app.features.resume
+                    text: page.tr('При продолжении вернуться на')
+                    font.family: T.family
+                    color: app.theme.colors.muted
+                    font.pixelSize: 14
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                }
+                Repeater {
+                    model: app.features.resume ? [0,5,7,10,15] : []
+                    UiButton {
+                        required property int modelData
+                        text: modelData ? modelData + page.tr(' с') : page.tr('Выкл.')
+                        implicitWidth: modelData ? 59 : 76
+                        implicitHeight: 36
+                        checked: app.rewindSeconds === modelData
+                        onClicked: app.setRewind(modelData)
+                    }
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: page.footInfo()
+                color: app.theme.colors.muted
+                font.family: T.family
+                font.pixelSize: 13
+                elide: Text.ElideLeft
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                UiButton {
+                    visible: !!(page.cur && page.cur.showId)
+                    glyph: 'tv'
+                    text: page.cur && page.cur.kind === 'movie' ? page.tr('К фильму') : page.tr('К сериалу')
+                    onClicked: app.openCurrentShow()
+                }
+                UiButton {
+                    glyph: 'close'
+                    text: page.tr('Закрыть mpv')
+                    onClicked: app.quitMpv()
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------
     // Дорожки
     // ------------------------------------------------------------------
     RowLayout {
-        visible: page.playing
+        visible: page.playing && !app.embeddedVideo
         Layout.fillWidth: true
         spacing: 18
 
@@ -613,9 +685,9 @@ ColumnLayout {
             Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
             Layout.fillHeight: true
-            title: 'Аудио'
+            title: page.tr('Аудио')
             options: page.audioOptions()
-            emptyText: 'Аудиодорожки не найдены'
+            emptyText: page.tr('Аудиодорожки не найдены')
             onPicked: function (value) { app.selectAudio(Number(value)) }
         }
 
@@ -623,13 +695,13 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
-            title: 'Субтитры'
+            title: page.tr('Субтитры')
             options: page.subOptions()
             actionGlyph: page.p.subVisibility ? 'subtitles' : 'subtitles_off'
-            actionHint: page.p.subVisibility ? 'Скрыть субтитры' : 'Показать субтитры'
+            actionHint: page.p.subVisibility ? page.tr('Скрыть субтитры') : page.tr('Показать субтитры')
             actionChecked: !!page.p.subVisibility
             actionEnabled: (page.p.subTracks || []).length > 0
-            emptyText: 'Дорожек субтитров нет'
+            emptyText: page.tr('Дорожек субтитров нет')
             onPicked: function (value) { app.selectSubtitle(String(value)) }
             onActionClicked: app.toggleSubtitles()
         }
@@ -642,39 +714,39 @@ ColumnLayout {
         visible: page.playing && (app.features.blur || app.features.night || app.features.shortcuts || app.features.sleep ||
                                   page.p.blurOn || page.p.nightOn || page.p.levelsOn || page.p.sleepActive)
         Layout.fillWidth: true
-        spacing: 16
+        spacing: 8
 
-        ActionTile {
+        UiButton {
             visible: app.features.blur || !!page.p.blurOn
             glyph: 'blur_on'
-            text: page.p.blurOn ? 'Блюр · вкл' : 'Блюр'
+            text: page.p.blurOn ? page.tr('Блюр · вкл') : page.tr('Блюр')
             checked: !!page.p.blurOn
             onClicked: app.playerAction('blur')
         }
-        ActionTile {
+        UiButton {
             visible: app.features.night || !!page.p.nightOn
             glyph: 'mode_night'
-            text: page.p.nightOn ? 'Ночной режим · вкл' : 'Ночной режим'
+            text: page.p.nightOn ? page.tr('Ночной режим · вкл') : page.tr('Ночной режим')
             checked: !!page.p.nightOn
             enabled: !page.p.levelsOn
             ToolTip.visible: hovered
-            ToolTip.text: 'Ночной режим и нормализация работают по отдельности'
+            ToolTip.text: page.tr('Ночной режим и нормализация работают по отдельности')
             onClicked: app.playerAction('night')
         }
-        ActionTile {
+        UiButton {
             visible: app.features.shortcuts || page.p.levelsOn
             glyph: 'graphic_eq'
-            text: 'Нормализация'
+            text: page.tr('Нормализация')
             checked: !!page.p.levelsOn
             enabled: !page.p.nightOn && (!!page.p.levelsOn || !!(page.p.audioTracks && page.p.audioTracks.length))
             ToolTip.visible: hovered
-            ToolTip.text: 'Выравнивает тихие и громкие фрагменты. Используйте отдельно от ночного режима.'
+            ToolTip.text: page.tr('Выравнивает тихие и громкие фрагменты. Используйте отдельно от ночного режима.')
             onClicked: app.normalizeAudio(!page.p.levelsOn)
         }
-        ActionTile {
+        UiButton {
             visible: app.features.sleep || !!page.p.sleepActive
             glyph: 'timer'
-            text: page.p.sleepActive ? 'Сон-таймер · ' + page.p.sleepText : 'Сон-таймер'
+            text: page.p.sleepActive ? page.tr('Сон-таймер · ') + page.p.sleepText : page.tr('Сон-таймер')
             checked: !!page.p.sleepActive
             onClicked: app.playerAction('sleep')
         }
@@ -684,7 +756,7 @@ ColumnLayout {
     // Intro Skip
     // ------------------------------------------------------------------
     Rectangle {
-        visible: page.playing && app.features.intro && (!page.cur || page.cur.kind !== "movie")
+        visible: page.playing && app.features.intro && (!page.cur || page.cur.kind !== "movie") && !!page.p.skipActive
         Layout.fillWidth: true
         implicitHeight: 56
         radius: 12
@@ -704,9 +776,7 @@ ColumnLayout {
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                text: page.p.skipActive
-                      ? 'Intro Skip · ' + (page.p.skipText || 'Найден фрагмент — пропустить?')
-                      : 'Intro Skip · сейчас нет активного фрагмента'
+                text: page.tr('Intro Skip · ') + (page.p.skipText || page.tr('Найден фрагмент — пропустить?'))
                 color: page.p.skipActive ? app.theme.colors.ink : app.theme.colors.muted
                 font.family: T.family
                 font.pixelSize: 15
@@ -718,42 +788,15 @@ ColumnLayout {
                 visible: !!page.p.skipActive
                 primary: true
                 glyph: 'skip_next'
-                text: 'Пропустить'
+                text: page.tr('Пропустить')
                 onClicked: app.skipAccept()
             }
             UiButton {
                 visible: !!page.p.skipActive
-                text: 'Оставить'
+                text: page.tr('Оставить')
                 onClicked: app.skipCancel()
             }
         }
     }
 
-    // ------------------------------------------------------------------
-    // Низ страницы плеера
-    // ------------------------------------------------------------------
-    RowLayout {
-        visible: page.playing
-        Layout.fillWidth: true
-        Layout.topMargin: 2
-        Layout.bottomMargin: 8
-        spacing: 12
-
-        UiButton {
-            glyph: 'close'
-            text: 'Закрыть mpv'
-            onClicked: app.quitMpv()
-        }
-        Text {
-            textFormat: Text.PlainText
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignRight
-            text: page.footInfo()
-            color: app.theme.colors.muted
-            font.family: T.family
-            font.pixelSize: 13
-            elide: Text.ElideLeft
-            maximumLineCount: 1
-        }
-    }
 }

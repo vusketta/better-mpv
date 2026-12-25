@@ -7,6 +7,10 @@
 -- сразу, Esc/n — оставить. Без сети/совпадений скрипт молча уступает SmartSkip.
 
 local mp = require "mp"
+local function tr(ru, en)
+    return mp.get_property("user-data/better_mpv/language") == "en" and en or ru
+end
+
 local utils = require "mp.utils"
 
 local options = {
@@ -62,10 +66,10 @@ if HELPERS.python == "" then
 end
 
 local KIND_LABELS = {
-    opening = "Опенинг",
-    recap = "Рекап",
-    ending = "Титры",
-    preview = "Превью",
+    opening = tr("Опенинг", "Opening"),
+    recap = tr("Рекап", "Recap"),
+    ending = tr("Титры", "Credits"),
+    preview = tr("Превью", "Preview"),
 }
 
 local function parse_categories()
@@ -235,11 +239,11 @@ local function skip_interval(interval, index)
     if duration > 0 and target >= duration then
         target = math.max(0, duration - 0.15)
     end
-    local label = KIND_LABELS[interval.kind] or interval.kind or "Фрагмент"
+    local label = KIND_LABELS[interval.kind] or interval.kind or tr("Фрагмент", "Segment")
     session.consumed[index] = true
     close_prompt(false)
     mp.commandv("seek", string.format("%.3f", target), "absolute+exact")
-    show_osd(label .. " пропущен", (tonumber(options.osd_duration_ms) or 1500) / 1000)
+    show_osd(label .. tr(" пропущен", " skipped"), (tonumber(options.osd_duration_ms) or 1500) / 1000)
 end
 
 local function cancel_prompt(index)
@@ -250,11 +254,11 @@ local function cancel_prompt(index)
 end
 
 local function countdown_text(kind, remaining)
-    local label = KIND_LABELS[kind] or "Фрагмент"
+    local label = KIND_LABELS[kind] or tr("Фрагмент", "Segment")
     if remaining ~= nil then
-        return string.format("%s · пропуск через %d с · Enter — сейчас, Esc — оставить", label, remaining)
+        return string.format(tr("%s · пропуск через %d с · Enter — сейчас, Esc — оставить", "%s · Skipping in %d s · Enter Skip now, Esc Keep watching"), label, remaining)
     end
-    return string.format("%s · Enter — пропустить, Esc — оставить", label)
+    return string.format(tr("%s · Enter — пропустить, Esc — оставить", "%s · Enter Skip, Esc Keep watching"), label)
 end
 
 local function start_prompt(index, interval, now)

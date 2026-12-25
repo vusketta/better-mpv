@@ -298,6 +298,32 @@ THEMES: dict[str, dict[str, Any]] = {
             chart=["#b5b4ff", "#68d6bb", "#ffb9a2", "#90c4ff", "#ddabd7", "#f2d594", "#a9b4d0"],
         ),
     ),
+    "light": _theme(
+        "Светлая",
+        "Дневная светлая тема с бумажным фоном и глубоким синим акцентом",
+        _palette(
+            bg="#f9f6ef", side="#f9f6ef", panel="#fffcf6", panel_alt="#f0ede5",
+            raised="#e4dfd5", raised_hover="#d1ccc1", ink="#1d1b19", ink2="#45433e",
+            muted="#655f58", accent="#3745a4", accent_hover="#253281", accent_ink="#ffffff",
+            green="#226749", danger="#a93622", gold="#825109", selected="#e4e6f5",
+            selected_border="#3745a4", tag_bg="#eeebe3", track="#d7d3ca", hover="#e5e6f4",
+            info="#3745a4", faint="#655f58", overlay="#801a1917", line="#c9c4bb",
+            chart=["#419481", "#cd684e", "#97a1de", "#a25b87", "#d2a443", "#6e879e", "#8a7a68"],
+        ),
+    ),
+    "dark": _theme(
+        "Тёмная",
+        "Ночная тёмная тема с графитовым фоном и лавандовым акцентом",
+        _palette(
+            bg="#14151b", side="#101116", panel="#1d1f28", panel_alt="#232631",
+            raised="#30333f", raised_hover="#595e70", ink="#f6f1e7", ink2="#d3d1cf",
+            muted="#abaebb", accent="#a9b5ff", accent_hover="#c7ceff", accent_ink="#10132a",
+            green="#89d8af", danger="#ff9988", gold="#e3b862", selected="#2a304b",
+            selected_border="#737fc8", tag_bg="#303340", track="#424553", hover="#2a304b",
+            info="#a9b5ff", faint="#9299b6", overlay="#ae070810", line="#454956",
+            chart=["#67bfaa", "#f59378", "#7786cf", "#ce90b6", "#e3b862", "#8ea6b8", "#b7a98a"],
+        ),
+    ),
 }
 
 

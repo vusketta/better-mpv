@@ -14,9 +14,9 @@ Rectangle {
     function ratingHint() {
         if (!root.ep || !root.ep.hasRating) return ''
         let votes = Number(root.ep.ratingVotes) || 0
-        let suffix = votes > 0 ? ' · ' + votes + ' ' + T.plural(votes, 'голос', 'голоса', 'голосов') : ''
+        let suffix = votes > 0 ? ' · ' + votes + ' ' + T.plural(votes, (app.translations['голос'] || 'голос'), (app.translations['голоса'] || 'голоса'), (app.translations['голосов'] || 'голосов')) : ''
         let source = String(root.ep.ratingSource || 'TMDB')
-        let label = source === 'IMDb' ? 'Рейтинг IMDb (OMDb)' : 'Рейтинг ' + source
+        let label = source === 'IMDb' ? (app.translations['Рейтинг IMDb (OMDb)'] || 'Рейтинг IMDb (OMDb)') : (app.translations['Рейтинг '] || 'Рейтинг ') + source
         return label + ' · ' + String(root.ep.ratingText || '') + suffix
     }
     readonly property bool isCurrent: currentPath.length > 0 && pathKey(ep.path) === pathKey(currentPath)
@@ -24,8 +24,8 @@ Rectangle {
     readonly property bool finished: !!ep.finished && !isCurrent
 
     readonly property string stateText: isCurrent
-        ? (paused ? 'На паузе' : 'Сейчас в плеере')
-        : (finished ? 'Просмотрено' : (partial ? String(ep.stateLabel || '') : 'Не начато'))
+        ? (paused ? (app.translations['На паузе'] || 'На паузе') : (app.translations['Сейчас в плеере'] || 'Сейчас в плеере'))
+        : (finished ? (app.translations['Просмотрено'] || 'Просмотрено') : (partial ? String(ep.stateLabel || '') : (app.translations['Не начато'] || 'Не начато')))
     readonly property color stateInk: isCurrent || finished ? app.theme.colors.green : (partial ? app.theme.colors.accent : app.theme.colors.muted)
 
     implicitHeight: 66
@@ -119,7 +119,7 @@ Rectangle {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
                 visible: root.partial || root.isCurrent
-                text: root.isCurrent ? (root.paused ? 'Воспроизведение приостановлено' : 'Воспроизводится сейчас') : String(root.ep.progressText || '')
+                text: root.isCurrent ? (root.paused ? (app.translations['Воспроизведение приостановлено'] || 'Воспроизведение приостановлено') : (app.translations['Воспроизводится сейчас'] || 'Воспроизводится сейчас')) : String(root.ep.progressText || '')
                 color: app.theme.colors.muted
                 font.family: T.family
                 font.pixelSize: 12
@@ -143,7 +143,7 @@ Rectangle {
             text: root.ep ? String(root.ep.ratingText || '') : ''
             ink: app.theme.colors.gold
             Accessible.name: visible
-                ? ((root.ep.ratingSource === 'IMDb' ? 'Рейтинг IMDb ' : 'Рейтинг TMDB ') + text)
+                ? ((root.ep.ratingSource === 'IMDb' ? (app.translations['Рейтинг IMDb '] || 'Рейтинг IMDb ') : (app.translations['Рейтинг TMDB '] || 'Рейтинг TMDB ')) + text)
                 : ''
             HoverHandler { id: ratingHover }
             ToolTip.visible: ratingHover.hovered && visible
@@ -161,7 +161,7 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
             visible: root.isCurrent || (root.partial && app.features.resume)
             glyph: 'restart_alt'
-            text: 'Сначала'
+            text: (app.translations['Сначала'] || 'Сначала')
             onClicked: app.playEpisode(root.ep.path, root.showId, true)
         }
         UiButton {
@@ -169,14 +169,14 @@ Rectangle {
             visible: root.partial
             primary: true
             glyph: 'play_arrow'
-            text: app.features.resume ? 'Продолжить' : 'Сначала'
+            text: app.features.resume ? (app.translations['Продолжить'] || 'Продолжить') : (app.translations['Сначала'] || 'Сначала')
             onClicked: app.playEpisode(root.ep.path, root.showId, false)
         }
         UiButton {
             Layout.alignment: Qt.AlignVCenter
             visible: !root.isCurrent && !root.partial
             glyph: 'play_arrow'
-            text: 'Смотреть'
+            text: (app.translations['Смотреть'] || 'Смотреть')
             onClicked: app.playEpisode(root.ep.path, root.showId, true)
         }
     }

@@ -5,6 +5,17 @@ import 'theme.js' as T
 Rectangle {
     id: root
     property var show: ({})
+    objectName: 'resume-card'
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: (app.translations['Продолжить: '] || 'Продолжить: ') + title
+    Keys.onReturnPressed: activate()
+    Keys.onEnterPressed: activate()
+    Keys.onSpacePressed: activate()
+
+    function activate() {
+        if (root.show && root.show.id) app.playShow(root.show.id)
+    }
 
     readonly property var pr: show && show.progress ? show.progress : ({})
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
@@ -16,7 +27,7 @@ Rectangle {
         if (!pr) return ''
         if (Number(pr.remainingSeconds || 0) > 0) {
             let mins = Math.max(1, Math.ceil(Number(pr.remainingSeconds) / 60))
-            return mins + ' мин'
+            return mins + (app.translations[' мин'] || ' мин')
         }
         return String(pr.remainingLabel || '')
     }
@@ -69,7 +80,7 @@ Rectangle {
         anchors.bottom: art.bottom
         anchors.rightMargin: 12
         anchors.bottomMargin: 14
-        visible: root.show && root.show.id
+        visible: !!(root.show && root.show.id)
         text: root.shortLeft()
         ink: app.theme.colors.ink
     }
@@ -122,9 +133,20 @@ Rectangle {
 
         IconButton {
             glyph: 'info'
-            hint: 'Подробнее'
+            hint: (app.translations['Подробнее'] || 'Подробнее')
             flatStyle: true
             onClicked: app.openShow(root.show.id)
         }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: T.radiusLg + 3
+        color: T.transparent
+        border.width: 2
+        border.color: app.theme.colors.accent
+        visible: root.activeFocus
+        z: 10
     }
 }

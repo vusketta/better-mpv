@@ -5,6 +5,8 @@ import 'theme.js' as T
 
 ListView {
     id: page
+    readonly property var trMap: app.translations
+    function tr(source) { return trMap[source] || source }
 
     readonly property var show: app.selectedOverview
     readonly property bool hasShow: !!show.id
@@ -62,7 +64,7 @@ ListView {
     bottomMargin: 42
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 7 }
     spacing: 8
-    model: movie ? 0 : (currentSeason.rowCount || 0)
+    model: (movie || (show && show.manual)) ? 0 : (currentSeason.rowCount || 0)
     // Небольшой запас строк без незавершённых делегатов при быстрой смене страниц.
     cacheBuffer: 0
     displayMarginBeginning: 80
@@ -88,9 +90,9 @@ ListView {
             Layout.fillWidth: true
             Layout.topMargin: 16
             iconName: 'error_outline'
-            title: 'Сериал не найден'
-            text: 'Возможно, библиотека изменилась. Вернитесь к списку.'
-            actions: [{ label: 'Назад', glyph: 'arrow_back', primary: true, action: 'back' }]
+            title: page.tr('Сериал не найден')
+            text: page.tr('Возможно, библиотека изменилась. Вернитесь к списку.')
+            actions: [{ label: page.tr('Назад'), glyph: 'arrow_back', primary: true, action: 'back' }]
             onActionTriggered: function (action) { if (action === 'back') app.goBack() }
         }
 
@@ -106,32 +108,63 @@ ListView {
             Layout.fillWidth: true
             UiButton {
                 visible: app.features.collections
-                text: 'Коллекции'; glyph: 'collections_bookmark'
+                text: page.tr('Коллекции'); glyph: 'collections_bookmark'
                 onClicked: groups.open()
             }
+            ExternalSearch { visible: page.hasShow; showId: page.show.id || '' }
             Collections { id: groups; showKey: page.show.id || '' }
             UiButton {
-                visible: page.hasShow
-                glyph: 'open_in_new'
-                text: 'Искать на RuTracker'
-                onClicked: app.openTrackerForShow(page.show.id)
+                visible: page.hasShow && !(page.show && page.show.manual)
+                glyph: 'edit'
+                text: page.tr('Метаданные')
+                onClicked: meta.openFor()
             }
+            MetadataDialog { id: meta; showKey: page.show.id || '' }
+            UiButton {
+                visible: page.hasShow && page.show.manual && !!page.show.manualUrl
+                glyph: 'open_in_new'
+                text: page.tr('Открыть ссылку')
+                onClicked: app.openManualUrl(page.show.id)
+            }
+            UiButton {
+                visible: page.hasShow && page.show.manual
+                glyph: 'edit'
+                text: page.tr('Изменить')
+                onClicked: manualDialog.openFor(page.show.id)
+            }
+            ManualEntryDialog { id: manualDialog }
             Item { Layout.fillWidth: true }
             MarkButton {
-                visible: app.features.marks
-                title: page.movie ? 'Прогресс' : 'Весь сериал'; showKey: page.show.id || ''
+                visible: app.features.marks && !(page.show && page.show.manual)
+                title: page.movie ? page.tr('Прогресс') : page.tr('Весь сериал'); showKey: page.show.id || ''
                 done: page.show.watchedCount === page.show.episodeCount
             }
             MarkButton {
-                visible: app.features.marks && !page.movie
-                title: page.currentSeason.label || 'Сезон'; showKey: page.show.id || ''
+                visible: app.features.marks && !page.movie && !(page.show && page.show.manual)
+                title: page.currentSeason.label || page.tr('Сезон'); showKey: page.show.id || ''
                 season: page.season
                 done: page.currentSeason.watchedCount === page.currentSeason.episodeCount
             }
+            UiButton {
+                visible: page.hasShow && page.show.manual && app.features.marks
+                glyph: page.show.manualWatched ? 'check_circle' : 'radio_button_unchecked'
+                text: page.show.manualWatched ? page.tr('Просмотрено') : page.tr('Отметить просмотренным')
+                ink: page.show.manualWatched ? app.theme.colors.green : app.theme.colors.ink2
+                onClicked: app.markProgress(page.show.id, '', -1, !page.show.manualWatched)
+            }
+            UiButton {
+                objectName: 'remove-movie'
+                visible: page.hasShow && !!page.show.missing
+                glyph: 'delete_outline'
+                text: app.translations['Убрать из библиотеки'] || 'Убрать из библиотеки'
+                ink: app.theme.colors.danger
+                onClicked: removal.ask([{ id: page.show.id, title: page.show.displayTitle || page.show.title || '' }])
+            }
+            RemoveMovies { id: removal }
         }
 
         Flow {
-            visible: page.hasShow && !page.movie && page.seasons.length > 0
+            visible: page.hasShow && !page.movie && !(page.show && page.show.manual) && page.seasons.length > 0
             Layout.fillWidth: true
             Layout.topMargin: 12
             Layout.bottomMargin: 2
@@ -164,12 +197,12 @@ ListView {
     }
 
     footer: Text {
-        visible: page.hasShow && !page.movie && page.count === 0
+        visible: page.hasShow && !page.movie && !(page.show && page.show.manual) && page.count === 0
         width: page.width
         height: visible ? 64 : 0
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
-        text: 'В этом сезоне нет серий.'
+        text: page.tr('В этом сезоне нет серий.')
         color: app.theme.colors.muted
         font.family: T.family
         font.pixelSize: 15

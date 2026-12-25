@@ -1,12 +1,22 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs as Dialogs
 import 'theme.js' as T
 
 ColumnLayout {
     id: page
     readonly property var dataSet: app.statistics
     spacing: 22
+    RowLayout {
+        Layout.fillWidth: true
+        Item { Layout.fillWidth: true }
+        UiButton {
+            glyph: 'storage'
+            text: (app.translations['Экспортировать CSV'] || 'Экспортировать CSV')
+            onClicked: csvPicker.open()
+        }
+    }
     component Copy: Text {
         font.family: T.family; color: app.theme.colors.ink; font.pixelSize: 15
         textFormat: Text.PlainText
@@ -26,13 +36,13 @@ ColumnLayout {
         Column {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 3
-            Copy { text: 'За всё время'; color: app.theme.colors.accent; font.pixelSize: 17 }
+            Copy { text: (app.translations['За всё время'] || 'За всё время'); color: app.theme.colors.accent; font.pixelSize: 17 }
             Copy { text: page.dataSet.total; font.pixelSize: 54; font.weight: Font.Bold; font.letterSpacing: -1 }
             Copy {
                 color: app.theme.colors.ink2; font.pixelSize: 16
-                text: 'В этом месяце  ' + page.dataSet.month + '     ·     Дней с просмотром  ' + page.dataSet.days
+                text: (app.translations['В этом месяце  '] || 'В этом месяце  ') + page.dataSet.month + (app.translations['     ·     Дней с просмотром  '] || '     ·     Дней с просмотром  ') + page.dataSet.days
             }
-            Copy { color: app.theme.colors.ink2; font.pixelSize: 16; text: 'В этом году  ' + page.dataSet.year }
+            Copy { color: app.theme.colors.ink2; font.pixelSize: 16; text: (app.translations['В этом году  '] || 'В этом году  ') + page.dataSet.year }
         }
     }
     Rectangle {
@@ -41,7 +51,7 @@ ColumnLayout {
             anchors.fill: parent; anchors.margins: 23; spacing: 10
             RowLayout {
                 Layout.fillWidth: true
-                Copy { text: 'Календарь просмотра'; font.pixelSize: 21; font.weight: Font.DemiBold }
+                Copy { text: (app.translations['Календарь просмотра'] || 'Календарь просмотра'); font.pixelSize: 21; font.weight: Font.DemiBold }
                 Item { Layout.fillWidth: true }
                 Copy { text: page.dataSet.start + '  —  ' + page.dataSet.end; color: app.theme.colors.muted }
             }
@@ -49,7 +59,7 @@ ColumnLayout {
                 Layout.fillWidth: true; spacing: 7
                 Column {
                     Repeater {
-                        model: ['Пн','','Ср','','Пт','','Вс']
+                        model: [(app.translations['Пн'] || 'Пн'),'',(app.translations['Ср'] || 'Ср'),'',(app.translations['Пт'] || 'Пт'),'',(app.translations['Вс'] || 'Вс')]
                         Copy {
                             required property string modelData
                             text: modelData; color: app.theme.colors.muted; font.pixelSize: 13; height: 22
@@ -85,10 +95,10 @@ ColumnLayout {
                 }
             }
             RowLayout {
-                Copy { text: 'Досмотрено фильмов и серий   ' + page.dataSet.completed; color: app.theme.colors.ink2 }
+                Copy { text: (app.translations['Досмотрено фильмов и серий   '] || 'Досмотрено фильмов и серий   ') + page.dataSet.completed; color: app.theme.colors.ink2 }
                 Item { Layout.fillWidth: true }
                 Repeater {
-                    model: ['Нет просмотров','До часа','Час и больше']
+                    model: [(app.translations['Нет просмотров'] || 'Нет просмотров'),(app.translations['До часа'] || 'До часа'),(app.translations['Час и больше'] || 'Час и больше')]
                     Row {
                         required property string modelData
                         required property int index
@@ -104,7 +114,7 @@ ColumnLayout {
         }
     }
     Copy {
-        text: page.dataSet.days ? 'Больше всего времени' : 'Запустите видео из библиотеки, чтобы увидеть статистику.'
+        text: page.dataSet.days ? (app.translations['Больше всего времени'] || 'Больше всего времени') : (app.translations['Запустите видео из библиотеки, чтобы увидеть статистику.'] || 'Запустите видео из библиотеки, чтобы увидеть статистику.')
         font.pixelSize: page.dataSet.days ? 21 : 16; font.weight: Font.DemiBold
     }
     Repeater {
@@ -129,5 +139,13 @@ ColumnLayout {
             }
             Copy { Layout.preferredWidth: 115; horizontalAlignment: Text.AlignRight; text: modelData.duration }
         }
+    }
+    Dialogs.FileDialog {
+        id: csvPicker
+        title: (app.translations['Сохранить статистику'] || 'Сохранить статистику')
+        fileMode: Dialogs.FileDialog.SaveFile
+        nameFilters: ['CSV (*.csv)']
+        defaultSuffix: 'csv'
+        onAccepted: app.exportStatisticsCsv(selectedFile.toString())
     }
 }

@@ -1,14 +1,34 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Layouts
 
 Column {
     signal foldersRequested()
+    readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
+        && Number(app.counts.missing || 0) > 0
     id: libraryPage
+    readonly property var trMap: app.translations
+    function tr(source) { return trMap[source] || source }
     spacing: 15
-    FilterBar { id: bar; visible: app.features.filters || app.features.collections; width: parent.width }
+    FilterBar { id: bar; visible: app.features.filters || app.features.collections || libraryPage.hasMissing; width: parent.width }
+    RowLayout {
+        id: addRow
+        width: parent.width
+        height: 42
+        spacing: 10
+        UiButton {
+            objectName: 'manual-add'
+            glyph: 'add'
+            text: libraryPage.tr('Добавить без файла')
+            onClicked: manualDialog.openFor('')
+        }
+    }
+    ManualEntryDialog { id: manualDialog }
     GridView {
         width: parent.width
-        height: Math.max(0, parent.height - (bar.visible ? bar.height + parent.spacing : 0))
+        height: Math.max(0, parent.height
+            - (addRow.visible ? addRow.height + parent.spacing : 0)
+            - (bar.visible ? bar.height + parent.spacing : 0))
         id: root
         readonly property bool hasShows: app.librarySize > 0
         readonly property int gap: 22
@@ -55,9 +75,9 @@ Column {
             visible: !app.loading && !root.hasShows && root.filtered
             width: root.width; y: 16
             iconName: 'filter_list'
-            title: app.probing ? 'Проверяю разрешение видео…' : 'Нет совпадений'
-            text: app.probing ? 'Результаты появятся по мере проверки файлов.' : app.filters.collection ? 'Добавляйте фильмы и сериалы через их карточки или измените фильтры.' : 'Измените фильтры или поисковый запрос.'
-            actions: [{label:'Сбросить фильтры', glyph:'close', primary:true, action:'clear'}]
+            title: libraryPage.tr('Нет совпадений')
+            text: app.filters.collection ? libraryPage.tr('Добавляйте фильмы и сериалы через их карточки или измените фильтры.') : libraryPage.tr('Измените фильтры или поисковый запрос.')
+            actions: [{label:libraryPage.tr('Сбросить фильтры'), glyph:'close', primary:true, action:'clear'}]
             onActionTriggered: app.setFilter('', '')
         }
 
@@ -66,15 +86,13 @@ Column {
             width: root.width
             y: 16
             iconName: 'search'
-            title: 'Ничего не найдено'
-            text: 'По запросу «' + app.search.trim() + '» ничего не найдено.'
+            title: libraryPage.tr('Ничего не найдено')
+            text: libraryPage.tr('По запросу «') + app.search.trim() + libraryPage.tr('» ничего не найдено.')
             actions: [
-                { label: 'Искать на RuTracker', glyph: 'open_in_new', primary: true, action: 'tracker' },
-                { label: 'Сбросить поиск', glyph: 'close', action: 'clear' }
+                { label: libraryPage.tr('Сбросить поиск'), glyph: 'close', action: 'clear' }
             ]
             onActionTriggered: function (action) {
-                if (action === 'tracker') app.openTrackerSearch(app.search)
-                else if (action === 'clear') app.clearSearch()
+                if (action === 'clear') app.clearSearch()
             }
         }
 
@@ -83,17 +101,15 @@ Column {
             width: root.width
             y: 16
             iconName: app.page === 'anime' ? 'auto_awesome' : 'video_library'
-            title: app.page === 'movie' ? 'Нет фильмов' : app.page === 'anime' ? 'Аниме пока не найдено' : (app.page === 'series' ? 'Сериалов пока не найдено' : 'Библиотека пуста')
-            text: 'Укажите папки с видео. Если вы уже добавили файлы в выбранные папки, пересканируйте библиотеку.'
+            title: app.page === 'movie' ? libraryPage.tr('Нет фильмов') : app.page === 'anime' ? libraryPage.tr('Аниме пока не найдено') : (app.page === 'series' ? libraryPage.tr('Сериалов пока не найдено') : libraryPage.tr('Библиотека пуста'))
+            text: libraryPage.tr('Укажите папки с видео. Если вы уже добавили файлы в выбранные папки, пересканируйте библиотеку.')
             actions: [
-                { label: 'Выбрать папки', glyph: 'folder_open', primary: true, action: 'folders' },
-                { label: 'Пересканировать', glyph: 'refresh', action: 'rescan' },
-                { label: 'Поиск на RuTracker', glyph: 'open_in_new', action: 'tracker' }
+                { label: libraryPage.tr('Выбрать папки'), glyph: 'folder_open', primary: true, action: 'folders' },
+                { label: libraryPage.tr('Пересканировать'), glyph: 'refresh', action: 'rescan' }
             ]
             onActionTriggered: function (action) {
                 if (action === 'rescan') app.rescan()
                 else if (action === 'folders') libraryPage.foldersRequested()
-                else if (action === 'tracker') app.openTrackerSearch('')
             }
         }
     }

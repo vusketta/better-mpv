@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,8 +18,10 @@ class LibraryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        app = self.app = bridge.ControlBridge(temp.name, temp.name, logger=logging.getLogger("test"))
+        # Windows может вернуть TEMP через короткий псевдоним 8.3: проверки
+        # библиотеки сравнивают канонические пути.
+        self.root = Path(temp.name).resolve(strict=True)
+        app = self.app = bridge.ControlBridge(str(self.root), str(self.root), logger=logging.getLogger("test"))
         self.addCleanup(app.shutdown)
         app.tmdb._token = lambda: ""
         app.tmdb.prefetch = lambda shows: False
@@ -335,6 +338,55 @@ class LibraryTests(unittest.TestCase):
         self.app._reload_library(True)
         self.assertEqual(self.app.libraryCard(1)["episodeCount"], 2)
 
+    def test_index_preserves_order_filters_and_reloads_titles(self):
+        from library_model import LibraryIndex, card_at
+        catalog = LibraryIndex()
+
+        def card(key, title, kind, added):
+            return dict(id=key, displayTitle=title, originalTitle="Original " + key,
+                        folder="Folder " + key, kind=kind, kindLabel=kind, added=added, seasons=[1])
+
+        cards = [card("a", "Zulu", "series", 5), card("b", "Alpha", "movie", 1),
+                 card("c", "alpha", "anime", 2)]
+        self.assertEqual(catalog.select(cards, "library", "  "), [cards[1], cards[2], cards[0]])
+        self.assertEqual(catalog.select(cards, "movie", "alPHa   ORIGINAL"), [cards[1]])
+        self.assertEqual(catalog.select(cards, "series", "folder zUL"), [cards[0]])
+        self.assertEqual(catalog.select(cards, "library", "anime"), [cards[2]])
+        updated = [dict(cards[0], displayTitle="Aardvark"), *cards[1:]]
+        self.assertEqual(catalog.select(updated, "library", "zulu"), [])
+        self.assertEqual(catalog.select(updated, "library", "AARD"), [updated[0]])
+        self.assertNotIn("seasons", card_at(updated, 0))
+        self.assertEqual(updated[0]["seasons"], [1])
+        self.assertEqual(card_at(updated, -1), {})
+
+    def test_card_model_notifies_only_overlapping_changed_positions(self):
+        from library_model import LibraryRows
+        model = LibraryRows(self.app)
+        events = []
+        model.dataChanged.connect(lambda first, last, roles: events.append((first.row(), last.row())))
+        a, b, c = [{"id": name, "seasons": [1]} for name in "abc"]
+        model.update_rows([a, b, c])
+        model.update_rows([a, b, c])
+        self.assertEqual(events, [])
+        model.update_rows([b, a])
+        self.assertEqual(events, [(0, 1)])
+        self.assertEqual(model.rowCount(), 2)
+        self.assertEqual(model.data(model.index(0), model.CardRole), {"id": "b"})
+        model.update_rows([c, a, b])
+        self.assertEqual(events[-1], (0, 0))
+
+    def test_recent_does_not_change_default_library_order(self):
+        app = self.app
+        app._all_views = [
+            dict(id="1", displayTitle="Beta", added=9, kind="series", kindLabel="Series"),
+            dict(id="2", displayTitle="Alpha", added=7, kind="series", kindLabel="Series"),
+            dict(id="3", displayTitle="Gamma", added=7, kind="series", kindLabel="Series"),
+        ]
+        for page, order in (("library", "213"), ("recent", "123"), ("library", "213")):
+            app._page = page
+            app._recompute_library_views()
+            self.assertEqual("".join(app.libraryCard(i)["id"] for i in range(3)), order)
+
     def test_navigation_selection_and_search(self):
         self.add()
         self.app._reload_library(True, True)
@@ -364,3 +416,91 @@ class LibraryTests(unittest.TestCase):
             self.app.rescan()
         self.assertEqual(self.messages, ["error"])
         self.assertFalse(self.app.rescanBusy)
+
+    def test_movie_deletion_needs_durable_record(self):
+        app = self.app
+        video = self.add("Film", "Example.mkv").resolve()
+        app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")])
+        app.navigate("storage")
+        key = media.show_id_for(video)
+        token = app.prepareDeletion(key)["token"]
+        with patch.object(app.journal, "retain_movie", side_effect=sqlite3.OperationalError("locked")):
+            app.confirmDeletion(token)
+        self.assertTrue(video.is_file())
+        self.assertEqual(self.messages[-1], "error")
+        self.assertFalse(app.journal.retained_movies())
+        token = app.prepareDeletion(key)["token"]
+        with patch("storage_delete.recycle", side_effect=PermissionError("busy")):
+            app.confirmDeletion(token)
+        self.assertTrue(video.is_file())
+        self.assertFalse(app.journal.retained_movies())
+
+    @patch("storage_delete.recycle", new=Path.unlink)
+    def test_retained_movie_survives_restart_and_restores_at_same_path(self):
+        app = self.app
+        video = self.add("Film", "Example.mkv").resolve()
+        self.progress(video, position=100)
+        app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")])
+        key = media.show_id_for(video)
+        with app.journal.db() as db:
+            db.execute("""INSERT INTO sessions(path, series, title, label, started, seconds, day, finished)
+                          VALUES (?, ?, 'Example', 'Movie', 1714923000, 100, '2024-05-05', 1)""",
+                       (str(video), key))
+        app.navigate("storage")
+        token = app.prepareDeletion(key)["token"]
+        with patch.object(app, "_start_play") as start:
+            app.confirmDeletion(token)
+            app._reload_library(True, True)
+            self.assertFalse(video.exists())
+            self.assertFalse(app.prepareDeletion(key))
+            self.assertEqual(app._by_id[key]["displayTitle"], "Example")
+            self.assertEqual(app.librarySize, 1)
+            self.assertTrue(app.libraryCard(0)["missing"])
+            self.assertEqual(app.libraryCard(0)["watchedCount"], 1)
+            app.playShow(key)
+            app.playEpisode(str(video), key, True)
+            start.assert_not_called()
+            video.touch()
+            app._reload_library(True)
+            self.assertFalse(app.libraryCard(0)["missing"])
+            self.assertEqual(app.storage["rows"][0]["key"], key)
+            app.playShow(key)
+            start.assert_called_once()
+
+    @patch("storage_delete.recycle", new=Path.unlink)
+    def test_removal_keeps_history_by_default_and_rejects_restored_movies(self):
+        app = self.app
+        video = self.add("Film", "Example.mkv").resolve()
+        self.progress(video, position=100)
+        app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")])
+        key = media.show_id_for(video)
+        app.editCollection("create", "", "Samples")
+        app.editCollection("toggle", "Samples", key)
+        event = dict(id="sample", path=str(video), at=1714923000, started=1714923000,
+                     days={"2024-05-05": 100}, finished=True)
+        with app.journal.db() as db:
+            app.journal._apply_ledger_events(db, [event], app._resolve_watch_time, True, True)
+        app.navigate("storage")
+        app.confirmDeletion(app.prepareDeletion(key)["token"])
+        video.touch()
+        app.removeMissingMovies([key], True)
+        self.assertEqual(self.messages[-1], "error")
+        self.assertTrue(video.is_file())
+        self.assertFalse(app._by_id[key]["missing"])
+        self.assertTrue(app.history["rows"])
+        app.confirmDeletion(app.prepareDeletion(key)["token"])
+        app.removeMissingMovies([key], False)
+        self.assertEqual(app.counts["all"], 0)
+        self.assertFalse(app.history["rows"][0]["available"])
+        self.assertEqual(app.collections["Samples"], [])
+        video.touch()
+        app._reload_library(True)
+        self.assertEqual(app._by_id[key]["watchedCount"], 1)
+        app.confirmDeletion(app.prepareDeletion(key)["token"])
+        app.removeMissingMovies([key], True)
+        video.touch()
+        app._reload_library(True)
+        with app.journal.db() as db:
+            app.journal._apply_ledger_events(db, [event], app._resolve_watch_time, True, True)
+        self.assertEqual(app.history["rows"], [])
+        self.assertFalse(app._by_id[key]["hasProgress"])

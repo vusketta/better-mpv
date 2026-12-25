@@ -25,10 +25,10 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: 20
         iconName: 'error_outline'
-        title: 'Не удалось загрузить библиотеку'
+        title: (app.translations['Не удалось загрузить библиотеку'] || 'Не удалось загрузить библиотеку')
         text: app.libraryError
-        hint: 'Проверьте пути в разделе «Папки библиотеки».'
-        actions: [{ label: 'Повторить', glyph: 'refresh', primary: true, action: 'retry' }]
+        hint: (app.translations['Проверьте пути в разделе «Папки библиотеки».'] || 'Проверьте пути в разделе «Папки библиотеки».')
+        actions: [{ label: (app.translations['Повторить'] || 'Повторить'), glyph: 'refresh', primary: true, action: 'retry' }]
         onActionTriggered: function (action) { if (action === 'retry') app.manualRefresh() }
     }
 
@@ -38,13 +38,13 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.topMargin: 20
         iconName: 'history'
-        title: app.counts.all > 0 ? 'Пока нечего продолжить' : 'Библиотека пуста'
+        title: app.counts.all > 0 ? (app.translations['Пока нечего продолжить'] || 'Пока нечего продолжить') : (app.translations['Библиотека пуста'] || 'Библиотека пуста')
         text: app.counts.all > 0
-              ? 'Запустите видео из библиотеки или откройте файл в mpv — прогресс появится здесь автоматически.'
-              : 'Проверьте папки с видео. Когда начнёте просмотр, здесь появится кнопка «Продолжить».'
+              ? (app.translations['Запустите видео из библиотеки или откройте файл в mpv — прогресс появится здесь автоматически.'] || 'Запустите видео из библиотеки или откройте файл в mpv — прогресс появится здесь автоматически.')
+              : (app.translations['Проверьте папки с видео. Когда начнёте просмотр, здесь появится кнопка «Продолжить».'] || 'Проверьте папки с видео. Когда начнёте просмотр, здесь появится кнопка «Продолжить».')
         actions: [
-            { label: 'Открыть библиотеку', glyph: 'video_library', primary: app.counts.all > 0, action: 'library' },
-            { label: 'Выбрать папки', glyph: 'folder_open', primary: !app.counts.all, action: 'folders' }
+            { label: (app.translations['Открыть библиотеку'] || 'Открыть библиотеку'), glyph: 'video_library', primary: app.counts.all > 0, action: 'library' },
+            { label: (app.translations['Выбрать папки'] || 'Выбрать папки'), glyph: 'folder_open', primary: !app.counts.all, action: 'folders' }
         ]
         onActionTriggered: function (action) {
             if (action === 'library') app.navigate('library')
@@ -52,14 +52,14 @@ ColumnLayout {
         }
     }
 
-    // Hero последнего сериала
+    // Hero последнего начатого видео
     HeroBanner {
         visible: page.hasShows
         Layout.fillWidth: true
         show: app.latestCard
     }
 
-    // Остальные начатые сериалы (карусель по три карточки)
+    // Остальные начатые видео (карусель по три карточки)
     ColumnLayout {
         visible: page.otherCount > 0
         Layout.fillWidth: true
@@ -72,7 +72,7 @@ ColumnLayout {
 
             Text {
                 Layout.fillWidth: true
-                text: 'Ещё смотрите'
+                text: (app.translations['Ещё смотрите'] || 'Ещё смотрите')
                 color: app.theme.colors.ink
                 font.family: T.family
                 font.pixelSize: 24
@@ -82,7 +82,7 @@ ColumnLayout {
             IconButton {
                 visible: page.otherCount > 3
                 glyph: 'chevron_left'
-                hint: 'Назад'
+                hint: (app.translations['Назад'] || 'Назад')
                 flatStyle: true
                 enabled: page.offset > 0
                 onClicked: page.offset = Math.max(0, page.offset - 1)
@@ -90,7 +90,7 @@ ColumnLayout {
             IconButton {
                 visible: page.otherCount > 3
                 glyph: 'chevron_right'
-                hint: 'Далее'
+                hint: (app.translations['Далее'] || 'Далее')
                 flatStyle: true
                 enabled: page.offset + 3 < page.otherCount
                 onClicked: page.offset = page.offset + 1

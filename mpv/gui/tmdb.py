@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from i18n import tr
 from config import parse_float, parse_int
 
 TMDB_BASE = "https://api.themoviedb.org/3"
@@ -161,11 +162,13 @@ class MetadataService:
     def __init__(self, settings: dict[str, Any], timeout: float = 8.0):
         self.settings = settings
         self.timeout = timeout
+        self.language = "en" if settings.get("language") == "en" else "ru"
         self.control_dir = Path(settings["control_dir"])
         self.cache_dir = self.control_dir / "cache"
         self.image_dir = self.cache_dir / "images"
         self._downloads = settings.get("features", {}).get("online", True)
         self.meta_path = self.cache_dir / "metadata.json"
+        self.overrides_path = self.control_dir / "metadata_overrides.json"
         self.mappings_file = settings.get("intro_mappings_file") or ""
         self.token_file = settings.get("intro_token_file") or ""
         self._lock = threading.RLock()
@@ -174,6 +177,7 @@ class MetadataService:
         self._queued: dict[str, dict[str, Any]] = {}
         self._revisions: dict[str, int] = {}
         self._meta: dict[str, Any] = self._load_meta()
+        self._overrides: dict[str, dict[str, Any]] = self._load_overrides()
         self._worker: threading.Thread | None = None
         self._fetching: set[tuple[int, str]] = set()
         self._failed: dict[str, float] = {}
@@ -212,13 +216,67 @@ class MetadataService:
         except OSError:
             pass
 
+    def _load_overrides(self) -> dict[str, dict[str, Any]]:
+        try:
+            with open(self.overrides_path, "r", encoding="utf-8-sig") as handle:
+                raw = json.load(handle)
+            shows = raw.get("shows") if isinstance(raw, dict) else None
+            if not isinstance(shows, dict):
+                return {}
+            result: dict[str, dict[str, Any]] = {}
+            for key, value in shows.items():
+                if not isinstance(key, str) or not key or not isinstance(value, dict):
+                    continue
+                tmdb_id = max(0, parse_int(value.get("tmdb_id"), 0))
+                title = value.get("title")
+                title = title.strip() if isinstance(title, str) else ""
+                if tmdb_id > 0 or title:
+                    result[key] = {"tmdb_id": tmdb_id, "title": title}
+            return result
+        except (OSError, ValueError, RecursionError):
+            return {}
+
+    def _save_overrides(self) -> None:
+        try:
+            self.control_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.overrides_path.with_suffix(".json.tmp")
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump({"version": 1, "shows": self._overrides}, handle,
+                          ensure_ascii=False, separators=(",", ":"))
+            os.replace(tmp, self.overrides_path)
+        except OSError:
+            pass
+
     def _token(self) -> str:
         return read_token_file(self.token_file)
 
+    def set_language(self, code: str) -> None:
+        with self._lock:
+            if self.language != code:
+                self.language = code
+                self._invalidate_requests()
+
+    @property
+    def locale(self) -> str:
+        return "en-US" if self.language == "en" else "ru-RU"
+
     @staticmethod
-    def cache_key(show: dict[str, Any]) -> str:
+    def _base_key(show: dict[str, Any]) -> str:
         key = normalize_title(show.get("folder") or show.get("title") or "")
         return "movie:" + key if key and show.get("kind") == "movie" else key
+
+    def cache_key(self, show: dict[str, Any]) -> str:
+        key = self._base_key(show)
+        # Unprefixed keys preserve the original Russian cache.
+        return "en:" + key if key and self.language == "en" else key
+
+    @staticmethod
+    def _other_language_key(key: str) -> str:
+        return key[3:] if key.startswith("en:") else "en:" + key
+
+    def _other_language_entry(self, key: str) -> dict[str, Any]:
+        entry = self._meta["shows"].get(self._other_language_key(key))
+        return entry if isinstance(entry, dict) else {}
 
     # ---------- привязки ----------
 
@@ -337,10 +395,13 @@ class MetadataService:
 
     def cached(self, show: dict[str, Any]) -> dict[str, Any] | None:
         key = self.cache_key(show)
+        base_key = self._base_key(show)
         with self._lock:
-            entry = self._meta["shows"].get(key)
-            if not isinstance(entry, dict):
-                return None
+            entry = self._meta["shows"].get(key) or self._other_language_entry(key) or None
+            override = self._overrides.get(base_key) or {}
+            custom_title = str(override.get("title") or "").strip()
+            if not isinstance(entry, dict) or not entry:
+                return {"title": custom_title} if custom_title else None
             data = dict(entry)
         year = str(data.get("year") or "")
         if not year.isascii() or not year.isdecimal() or len(year) > 4:
@@ -348,6 +409,8 @@ class MetadataService:
         for field in ("title", "original_title", "overview"):
             if not isinstance(data.get(field), str):
                 data[field] = ""
+        if custom_title:
+            data["title"] = custom_title
         genres = data.get("genres")
         data["genres"] = [s for s in genres if isinstance(s, str) and s] if isinstance(genres, list) else []
         rating = parse_float(data.get("rating"), -1.0)
@@ -356,6 +419,148 @@ class MetadataService:
             if not isinstance(data.get(field), str) or "\x00" in data[field]:
                 data[field] = None
         return data
+
+    def override_info(self, show: dict[str, Any]) -> dict[str, Any]:
+        key = self._base_key(show)
+        with self._lock:
+            override = self._overrides.get(key) or {}
+            entry = self._meta["shows"].get(self.cache_key(show)) or self._other_language_entry(self.cache_key(show))
+            tmdb_id = max(0, parse_int(override.get("tmdb_id"), 0))
+            title = str(override.get("title") or "").strip()
+            base_title = str(entry.get("title") or "") if isinstance(entry, dict) else ""
+        return {"tmdbId": tmdb_id, "title": title, "baseTitle": base_title,
+                "hasOverride": bool(tmdb_id > 0 or title)}
+
+    def search_titles(self, query: str, kind: str = "series") -> list[dict[str, Any]]:
+        query = str(query or "").strip()
+        if not query:
+            return []
+        token = self._token()
+        if not token:
+            raise ProviderError(tr('Токен TMDB не найден'))
+        category = "movie" if kind == "movie" else "tv"
+        headers = {"Authorization": "Bearer " + token}
+        results: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        errors: list[str] = []
+        languages = [self.locale, "ru-RU" if self.language == "en" else "en-US"]
+        for language in languages:
+            params = urllib.parse.urlencode({"query": query, "language": language, "include_adult": "false"})
+            try:
+                data = http_json(f"{TMDB_BASE}/search/{category}?{params}", headers, timeout=self.timeout)
+            except ProviderError as exc:
+                errors.append(str(exc))
+                continue
+            for item in data.get("results") or []:
+                if not isinstance(item, dict):
+                    continue
+                tmdb_id = parse_int(item.get("id"), 0)
+                if tmdb_id <= 0 or tmdb_id in seen:
+                    continue
+                title = str(item.get("name") or item.get("title") or "").strip()
+                if not title:
+                    continue
+                original = str(item.get("original_name") or item.get("original_title") or "").strip()
+                date = str(item.get("first_air_date") or item.get("release_date") or "")
+                seen.add(tmdb_id)
+                results.append({
+                    "id": tmdb_id,
+                    "title": title,
+                    "originalTitle": original if original and original != title else "",
+                    "year": date[:4] if len(date) >= 4 and date[:4].isdigit() else "",
+                    "overview": str(item.get("overview") or "").strip(),
+                })
+                if len(results) >= 10:
+                    return results
+            if results:
+                break
+        if not results and errors:
+            raise ProviderError(errors[-1] or tr('Не удалось выполнить поиск в TMDB'))
+        return results
+
+    def bind_override(self, show: dict[str, Any], tmdb_id: int, title: str = "") -> dict[str, Any]:
+        tmdb_id = parse_int(tmdb_id, 0)
+        if tmdb_id <= 0:
+            raise ProviderError(tr('Выберите результат поиска TMDB'))
+        key = self.cache_key(show)
+        override_key = self._base_key(show)
+        title = str(title or "").strip()
+        token = self._token()
+        if not token:
+            raise ProviderError(tr('Токен TMDB не найден'))
+        category = "movie" if show.get("kind") == "movie" else "tv"
+        with self._lock:
+            previous = dict(self._overrides[override_key]) if override_key in self._overrides else None
+            self._overrides[override_key] = {"tmdb_id": tmdb_id, "title": title}
+        try:
+            if self._fetch_details(tmdb_id, token, category) is None:
+                raise ProviderError(tr('Не удалось получить данные выбранного тайтла в TMDB'))
+            result = self._fetch_metadata(show, self._epoch)
+            if not result:
+                raise ProviderError(tr('Не удалось загрузить метаданные из TMDB'))
+            with self._lock:
+                self._meta["shows"][key] = result
+                self._meta["episode_ratings"].pop(key, None)
+                self.generation += 1
+                self._revisions[key] = self.generation
+                self._save_overrides()
+                snapshot = {"version": 1, "shows": dict(self._meta["shows"]),
+                            "episode_ratings": dict(self._meta["episode_ratings"])}
+            with self._disk_lock:
+                self._save_meta(snapshot)
+            self._activate_pending_ratings(key, result.get("tmdb_id"))
+            return dict(result)
+        except Exception as exc:
+            with self._lock:
+                if previous is None:
+                    self._overrides.pop(override_key, None)
+                else:
+                    self._overrides[override_key] = previous
+                self._save_overrides()
+            if isinstance(exc, ProviderError):
+                raise
+            raise ProviderError(tr('Не удалось применить привязку TMDB')) from exc
+
+    def set_override_title(self, show: dict[str, Any], title: str) -> dict[str, Any]:
+        key = self.cache_key(show)
+        override_key = self._base_key(show)
+        title = str(title or "").strip()
+        with self._lock:
+            current = self._overrides.get(override_key) or {}
+            tmdb_id = max(0, parse_int(current.get("tmdb_id"), 0))
+            if tmdb_id > 0 or title:
+                self._overrides[override_key] = {"tmdb_id": tmdb_id, "title": title}
+            else:
+                self._overrides.pop(override_key, None)
+            self._save_overrides()
+            self.generation += 1
+            self._revisions[key] = self.generation
+        return self.override_info(show)
+
+    def clear_override(self, show: dict[str, Any]) -> bool:
+        key = self.cache_key(show)
+        changed = False
+        removed = False
+        with self._lock:
+            removed = self._overrides.pop(self._base_key(show), None) is not None
+            changed = removed
+            for cache_key in (key, self._other_language_key(key)):
+                if cache_key in self._meta["shows"]:
+                    self._meta["shows"].pop(cache_key, None)
+                    changed = True
+                if cache_key in self._meta["episode_ratings"]:
+                    self._meta["episode_ratings"].pop(cache_key, None)
+                    changed = True
+            self._save_overrides()
+            if not changed:
+                return False
+            self.generation += 1
+            self._revisions[key] = self.generation
+            snapshot = {"version": 1, "shows": dict(self._meta["shows"]),
+                        "episode_ratings": dict(self._meta["episode_ratings"])}
+        with self._disk_lock:
+            self._save_meta(snapshot)
+        return removed
 
     def poster_file(self, show: dict[str, Any]) -> Path | None:
         entry = self.cached(show)
@@ -478,7 +683,8 @@ class MetadataService:
         if season_number < 0 or episode_number <= 0:
             return None
         with self._lock:
-            item = self._rating_season_locked(key, season_number)
+            item = (self._rating_season_locked(key, season_number)
+                    or self._rating_season_locked(self._other_language_key(key), season_number))
             episodes = item.get("episodes") if isinstance(item, dict) else None
             raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
             if not isinstance(raw, dict):
@@ -504,7 +710,8 @@ class MetadataService:
         if season_number < 0 or episode_number <= 0:
             return ""
         with self._lock:
-            item = self._rating_season_locked(key, season_number)
+            item = (self._rating_season_locked(key, season_number)
+                    or self._rating_season_locked(self._other_language_key(key), season_number))
             episodes = item.get("episodes") if isinstance(item, dict) else None
             raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
             title = raw.get("title") if isinstance(raw, dict) else ""
@@ -524,7 +731,8 @@ class MetadataService:
         if season_number < 0 or episode_number <= 0:
             return None
         with self._lock:
-            item = self._rating_season_locked(key, season_number)
+            item = (self._rating_season_locked(key, season_number)
+                    or self._rating_season_locked(self._other_language_key(key), season_number))
             episodes = item.get("episodes") if isinstance(item, dict) else None
             raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
             filename = os.path.basename(str(raw.get("still") or "")) if isinstance(raw, dict) else ""
@@ -760,7 +968,7 @@ class MetadataService:
         if not token:
             self.last_error = "no_token"
             return None
-        params = urllib.parse.urlencode({"language": "ru-RU"})
+        params = urllib.parse.urlencode({"language": self.locale})
         url = f"{TMDB_BASE}/tv/{int(tmdb_id)}/season/{int(season)}?{params}"
         try:
             data = http_json(url, {"Authorization": "Bearer " + token}, timeout=self.timeout)
@@ -795,7 +1003,7 @@ class MetadataService:
             if number > 0 and "name" in item and not _clean_title(item.get("name"))
             and not titles.get(number)
         }
-        if missing:
+        if missing and self.language == "ru":
             # В русской локализации имя может быть пустым — берём английское.
             en_params = urllib.parse.urlencode({"language": "en-US"})
             try:
@@ -1033,11 +1241,7 @@ class MetadataService:
                 year = match.group()
                 title = title[:match.start()].strip(" ([")
             folder = re.split(r"\b(?:2160p|1080p|720p|4k|bluray|web-dl)\b", title, flags=re.I)[0].strip(" -[(") or folder
-        attempts = ["ru-RU"]
-        if not has_cyrillic(folder):
-            attempts.append("en-US")
-        else:
-            attempts.append("en-US")
+        attempts = [self.locale, "ru-RU" if self.language == "en" else "en-US"]
         for language in attempts:
             params = urllib.parse.urlencode({"query": folder, "language": language, "include_adult": "false"})
             if year:
@@ -1065,7 +1269,7 @@ class MetadataService:
 
     def _fetch_details(self, tmdb_id: int, token: str, category="tv") -> dict[str, Any] | None:
         headers = {"Authorization": "Bearer " + token}
-        for language in ("ru-RU", "en-US"):
+        for language in (["en-US"] if self.language == "en" else ["ru-RU", "en-US"]):
             try:
                 data = http_json(f"{TMDB_BASE}/{category}/{tmdb_id}?language={language}", headers, timeout=self.timeout)
             except ProviderError:
@@ -1096,9 +1300,19 @@ class MetadataService:
 
         movie = show.get("kind") == "movie"
         category = "movie" if movie else "tv"
-        mapping = {} if movie else self._mapping_for(show) or {}
-        tmdb_id = parse_int(mapping.get("tmdb_id"), 0)
-        source = "mapping" if tmdb_id > 0 else "search"
+        with self._lock:
+            manual = dict(self._overrides.get(self._base_key(show)) or {})
+        tmdb_id = max(0, parse_int(manual.get("tmdb_id"), 0))
+        if tmdb_id > 0:
+            source = "manual"
+        else:
+            mapping = {} if movie else self._mapping_for(show) or {}
+            tmdb_id = parse_int(mapping.get("tmdb_id"), 0)
+            source = "mapping" if tmdb_id > 0 else "search"
+        if tmdb_id <= 0:
+            with self._lock:
+                existing = self._other_language_entry(self.cache_key(show))
+                tmdb_id = parse_int(existing.get("tmdb_id"), 0)
 
         if tmdb_id <= 0:
             tmdb_id = self._search_show(show.get("folder") or "", token, category) or 0
@@ -1113,6 +1327,8 @@ class MetadataService:
 
         self.image_dir.mkdir(parents=True, exist_ok=True)
         media_id = f"movie_{tmdb_id}" if movie else str(tmdb_id)
+        if self.language == "en":
+            media_id = "en_" + media_id
         poster_file = f"poster_{media_id}.jpg"
         backdrop_file = f"backdrop_{media_id}.jpg"
         poster_path = str(details.get("poster_path") or "")
@@ -1203,20 +1419,22 @@ class MetadataService:
 
     # ---------- очистка и статистика ----------
 
+    def _invalidate_requests(self) -> None:
+        self._epoch += 1
+        self.generation += 1
+        self._queued.clear()
+        self._revisions.clear()
+        self._failed.clear()
+        self._rating_queue.clear()
+        self._rating_fetching.clear()
+        self._rating_failed.clear()
+        self._rating_pending.clear()
+
     def clear_cache(self) -> None:
         with self._disk_lock:
-            # Публикуем пустой снимок и его поколение одновременно.
             self.meta_path.unlink(missing_ok=True)
             with self._lock:
-                self._epoch += 1
-                self.generation += 1
-                self._queued.clear()
-                self._revisions.clear()
-                self._failed.clear()
-                self._rating_queue.clear()
-                self._rating_fetching.clear()
-                self._rating_failed.clear()
-                self._rating_pending.clear()
+                self._invalidate_requests()
                 self._meta = {"version": 1, "shows": {}, "episode_ratings": {}}
             try:
                 shutil.rmtree(self.image_dir)
@@ -1302,7 +1520,7 @@ def probe_providers(service: MetadataService | None) -> dict[str, Any]:
                 "http_status": None, "latency_ms": 0,
                 "detail": "Файл intro_skip/.env не содержит TMDB_BEARER_TOKEN",
             }
-        params = urllib.parse.urlencode({"language": "ru-RU"})
+        params = urllib.parse.urlencode({"language": service.locale if service is not None else "ru-RU"})
         result = _probe_http(f"{TMDB_BASE}/configuration?{params}", {"Authorization": "Bearer " + token})
         if result["status"] == "http_404":
             # Другой безопасный эндпоинт, если /configuration недоступен.

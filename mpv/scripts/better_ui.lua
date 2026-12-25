@@ -5,6 +5,10 @@
 -- молча работает как обычно (кнопки просто некому показать).
 
 local mp = require "mp"
+local function tr(ru, en)
+    return mp.get_property("user-data/better_mpv/language") == "en" and en or ru
+end
+
 local utils = require "mp.utils"
 
 local BLUR_LABEL = "censor_blur"
@@ -75,12 +79,12 @@ local function update(force)
     local sleep_active = mp.get_property_native("user-data/better_mpv/sleep_active") == true
     local sleep_remaining = mp.get_property_native("user-data/better_mpv/sleep_remaining")
 
-    local sleep_tip = "Сон-таймер (F7)"
+    local sleep_tip = tr(tr("Сон-таймер (F7)", "Sleep timer (F7)"), "Sleep timer (F7)")
     if sleep_active then
         if type(sleep_remaining) == "number" and sleep_remaining > 0 then
-            sleep_tip = "Сон-таймер: " .. format_remaining(sleep_remaining) .. " (F7)"
+            sleep_tip = tr(tr("Сон-таймер: ", "Sleep timer: "), "Sleep timer: ") .. format_remaining(sleep_remaining) .. " (F7)"
         else
-            sleep_tip = "Сон-таймер включён (F7)"
+            sleep_tip = tr(tr("Сон-таймер включён (F7)", "Sleep timer on (F7)"), "Sleep timer on (F7)")
         end
     end
 
@@ -88,14 +92,14 @@ local function update(force)
         icon = "blur_on",
         active = has_label(vf, BLUR_LABEL),
         command = "script-binding censor-blur-toggle",
-        tooltip = "Блюр: вкл/выкл (b)",
+        tooltip = tr(tr("Блюр: вкл/выкл (b)", "Blur: on/off (b)"), "Blur: on/off (b)"),
     }, force)
 
     send_button("night", {
         icon = "mode_night",
         active = has_label(af, NIGHT_LABEL),
         command = "script-binding comfort-night-mode",
-        tooltip = "Ночной режим звука (F6)",
+        tooltip = tr(tr("Ночной режим звука (F6)", "Night audio mode (F6)"), "Night audio mode (F6)"),
     }, force)
 
     send_button("sleep", {
@@ -108,7 +112,7 @@ local function update(force)
     send_button("continue", {
         icon = "playlist_play",
         command = "script-binding resume-last-menu",
-        tooltip = "Продолжить просмотр (F8)",
+        tooltip = tr(tr("Продолжить просмотр (F8)", "Continue watching (F8)"), "Continue watching (F8)"),
     }, force)
 end
 

@@ -28,12 +28,12 @@ Popup {
         RowLayout {
             Text {
                 Layout.fillWidth: true
-                text: 'Коллекции'; font.family: T.family; font.pixelSize: 25; font.bold: true; color: app.theme.colors.ink
+                text: (app.translations['Коллекции'] || 'Коллекции'); font.family: T.family; font.pixelSize: 25; font.bold: true; color: app.theme.colors.ink
             }
-            IconButton { glyph: 'close'; hint: 'Закрыть'; flatStyle: true; onClicked: box.close() }
+            IconButton { glyph: 'close'; hint: (app.translations['Закрыть'] || 'Закрыть'); flatStyle: true; onClicked: box.close() }
         }
         Text {
-            text: box.showKey ? 'Выберите коллекции' : 'Выберите коллекцию, чтобы открыть её в библиотеке'
+            text: box.showKey ? (app.translations['Выберите коллекции'] || 'Выберите коллекции') : (app.translations['Выберите коллекцию, чтобы открыть её в библиотеке'] || 'Выберите коллекцию, чтобы открыть её в библиотеке')
             color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 15
         }
         ListView {
@@ -43,7 +43,7 @@ Popup {
             ScrollBar.vertical: ScrollBar {}
             Text {
                 visible: !list.count; anchors.centerIn: parent
-                text: 'Создайте первую коллекцию'; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 17
+                text: (app.translations['Создайте первую коллекцию'] || 'Создайте первую коллекцию'); color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 17
             }
             delegate: RowLayout {
                 required property string modelData
@@ -60,11 +60,11 @@ Popup {
                     }
                 }
                 IconButton {
-                    flatStyle: true; glyph: 'edit'; hint: 'Переименовать'
+                    flatStyle: true; glyph: 'edit'; hint: (app.translations['Переименовать'] || 'Переименовать')
                     onClicked: { box.reset(); box.editing = modelData; name.text = modelData; name.forceActiveFocus() }
                 }
                 IconButton {
-                    flatStyle: true; glyph: 'delete'; hint: 'Удалить коллекцию'
+                    flatStyle: true; glyph: 'delete'; hint: (app.translations['Удалить коллекцию'] || 'Удалить коллекцию')
                     onClicked: { box.reset(); box.deleting = modelData }
                 }
             }
@@ -73,7 +73,7 @@ Popup {
             visible: !!box.deleting || !!box.editing
             Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText
             color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 14
-            text: box.deleting ? 'Удалить коллекцию «' + box.deleting + '»? Файлы останутся.' : 'Новое название'
+            text: box.deleting ? (app.translations['Удалить коллекцию «'] || 'Удалить коллекцию «') + box.deleting + (app.translations['»? Файлы останутся.'] || '»? Файлы останутся.') : (app.translations['Новое название'] || 'Новое название')
         }
         RowLayout {
             TextField {
@@ -81,17 +81,17 @@ Popup {
                 visible: !box.deleting
                 Layout.fillWidth: true; Layout.preferredHeight: 44; leftPadding: 14
                 font.family: T.family; font.pixelSize: 15; color: app.theme.colors.ink
-                placeholderText: 'Название коллекции'; placeholderTextColor: app.theme.colors.muted
+                placeholderText: (app.translations['Название коллекции'] || 'Название коллекции'); placeholderTextColor: app.theme.colors.muted
                 maximumLength: 60; selectByMouse: true
                 background: Rectangle { radius: 12; color: app.theme.colors.bg; border.color: name.activeFocus ? app.theme.colors.accent : app.theme.colors.raised }
                 onAccepted: box.submit()
             }
             UiButton {
                 visible: !!box.editing || !!box.deleting
-                text: 'Отмена'; onClicked: box.reset()
+                text: (app.translations['Отмена'] || 'Отмена'); onClicked: box.reset()
             }
             UiButton {
-                text: box.deleting ? 'Удалить' : box.editing ? 'Сохранить' : 'Создать'
+                text: box.deleting ? (app.translations['Удалить'] || 'Удалить') : box.editing ? (app.translations['Сохранить'] || 'Сохранить') : (app.translations['Создать'] || 'Создать')
                 enabled: !!box.deleting || !!name.text.trim()
                 primary: true
                 onClicked: {

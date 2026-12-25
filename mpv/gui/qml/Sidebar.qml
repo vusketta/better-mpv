@@ -31,6 +31,8 @@ Rectangle {
             : Math.min(50, Math.floor((rail.height - 255) / 12))
         padding: 0
         hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        activeFocusOnTab: true
         Accessible.name: text + (count >= 0 ? ' (' + count + ')' : '')
         ToolTip.visible: hovered && rail.compact
         ToolTip.text: Accessible.name
@@ -46,7 +48,7 @@ Rectangle {
                     : entry.chosen ? app.theme.colors.tint
                     : entry.hovered ? app.theme.colors.raisedHover : T.transparent)
             border.width: entry.visualFocus ? 2 : 0
-            border.color: app.theme.colors.accent
+            border.color: rail.cinema && entry.chosen ? app.theme.colors.accentInk : app.theme.colors.accent
         }
         contentItem: RowLayout {
             spacing: rail.cinema ? 7 : 9
@@ -152,21 +154,21 @@ Rectangle {
                 color: app.theme.colors.ink
             }
         }
-        GroupTitle { visible: rail.cinema; label: 'МЕДИАТЕКА' }
-        Entry { section: 'continue'; glyph: 'history'; text: 'Продолжить просмотр'; count: app.counts.continue }
-        Entry { section: 'recent'; glyph: 'new_releases'; text: 'Недавно добавлено' }
-        Entry { section: 'movie'; glyph: 'movie'; text: 'Фильмы'; count: app.counts.movie }
-        Entry { section: 'series'; glyph: 'tv'; text: 'Сериалы'; count: app.counts.series }
-        Entry { section: 'anime'; glyph: 'auto_awesome'; text: 'Аниме'; count: app.counts.anime }
-        Entry { section: 'library'; glyph: 'video_library'; text: 'Вся библиотека'; count: app.counts.all }
-        GroupTitle { visible: rail.cinema && (app.features.history !== false || app.features.stats !== false); label: 'ПРОСМОТР' }
-        Entry { section: 'history'; glyph: 'schedule'; text: 'История'; Layout.topMargin: rail.cinema ? 0 : 14 }
-        Entry { section: 'stats'; glyph: 'bar_chart'; text: 'Статистика' }
-        GroupTitle { visible: rail.cinema; label: 'УПРАВЛЕНИЕ' }
-        Entry { section: 'player'; glyph: 'live_tv'; text: 'Сейчас в плеере'; Layout.topMargin: rail.cinema ? 0 : 14 }
-        Entry { section: 'storage'; glyph: 'pie_chart'; text: 'Хранилище' }
-        Entry { section: 'status'; glyph: 'storage'; text: 'Статус и кэш' }
-        Entry { section: 'settings'; glyph: 'settings'; text: 'Настройки' }
+        GroupTitle { visible: rail.cinema; label: (app.translations['МЕДИАТЕКА'] || 'МЕДИАТЕКА') }
+        Entry { section: 'continue'; glyph: 'history'; text: (app.translations['Продолжить просмотр'] || 'Продолжить просмотр'); count: app.counts.continue }
+        Entry { section: 'recent'; glyph: 'new_releases'; text: (app.translations['Недавно добавлено'] || 'Недавно добавлено') }
+        Entry { section: 'movie'; glyph: 'movie'; text: (app.translations['Фильмы'] || 'Фильмы'); count: app.counts.movie }
+        Entry { section: 'series'; glyph: 'tv'; text: (app.translations['Сериалы'] || 'Сериалы'); count: app.counts.series }
+        Entry { section: 'anime'; glyph: 'auto_awesome'; text: (app.translations['Аниме'] || 'Аниме'); count: app.counts.anime }
+        Entry { section: 'library'; glyph: 'video_library'; text: (app.translations['Вся библиотека'] || 'Вся библиотека'); count: app.counts.all }
+        GroupTitle { visible: rail.cinema && (app.features.history !== false || app.features.stats !== false); label: (app.translations['ПРОСМОТР'] || 'ПРОСМОТР') }
+        Entry { section: 'history'; glyph: 'schedule'; text: (app.translations['История'] || 'История'); Layout.topMargin: rail.cinema ? 0 : 14 }
+        Entry { section: 'stats'; glyph: 'bar_chart'; text: (app.translations['Статистика'] || 'Статистика') }
+        GroupTitle { visible: rail.cinema; label: (app.translations['УПРАВЛЕНИЕ'] || 'УПРАВЛЕНИЕ') }
+        Entry { section: 'player'; glyph: 'live_tv'; text: (app.translations['Сейчас в плеере'] || 'Сейчас в плеере'); Layout.topMargin: rail.cinema ? 0 : 14 }
+        Entry { section: 'storage'; glyph: 'pie_chart'; text: (app.translations['Хранилище'] || 'Хранилище') }
+        Entry { section: 'status'; glyph: 'storage'; text: (app.translations['Статус и кэш'] || 'Статус и кэш') }
+        Entry { section: 'settings'; glyph: 'settings'; text: (app.translations['Настройки'] || 'Настройки') }
 
         Item { Layout.fillHeight: true }
         Rectangle { Layout.fillWidth: true; height: 1; color: rail.cinema ? app.theme.colors.line : app.theme.colors.raised }
@@ -178,10 +180,10 @@ Rectangle {
             glyph: 'fiber_manual_record'
             ink: rail.playback.connected ? app.theme.colors.green : app.theme.colors.muted
             hint: {
-                if (!rail.playback.running) return 'mpv не запущен'
-                if (!rail.playback.connected) return 'mpv без связи'
-                if (rail.playback.idle) return 'mpv без файла'
-                return rail.playback.paused ? 'mpv на паузе' : 'mpv подключён'
+                if (!rail.playback.running) return (app.translations['mpv не запущен'] || 'mpv не запущен')
+                if (!rail.playback.connected) return (app.translations['mpv без связи'] || 'mpv без связи')
+                if (rail.playback.idle) return (app.translations['mpv без файла'] || 'mpv без файла')
+                return rail.playback.paused ? (app.translations['mpv на паузе'] || 'mpv на паузе') : (app.translations['mpv подключён'] || 'mpv подключён')
             }
             text: rail.compact ? '' : hint
             onClicked: app.navigate('player')

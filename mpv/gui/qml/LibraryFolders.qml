@@ -38,7 +38,7 @@ Popup {
     function applySelection(index, url) {
         const row = app.selectedFolder(url)
         if (!row.path) {
-            error = 'Выберите папку на диске.'
+            error = (app.translations['Выберите папку на диске.'] || 'Выберите папку на диске.')
             return
         }
         if (index >= 0) {
@@ -70,7 +70,7 @@ Popup {
     Dialogs.FolderDialog {
         id: picker
         property int row: -1
-        title: 'Выберите папку с видео'
+        title: (app.translations['Выберите папку с видео'] || 'Выберите папку с видео')
         onAccepted: editor.applySelection(row, selectedFolder)
     }
 
@@ -80,21 +80,21 @@ Popup {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                text: 'Папки библиотеки'
+                text: (app.translations['Папки библиотеки'] || 'Папки библиотеки')
                 color: app.theme.colors.ink
                 font.family: T.family
                 font.pixelSize: 24
                 font.weight: Font.Bold
             }
             UiButton {
-                text: 'Добавить папку'
+                text: (app.translations['Добавить папку'] || 'Добавить папку')
                 glyph: 'add'
                 onClicked: editor.choose(-1)
             }
         }
         Text {
             Layout.fillWidth: true
-            text: 'Для сериалов и аниме нужна подпапка на каждый сериал. Фильмы можно хранить и прямо в выбранной папке.'
+            text: (app.translations['Для сериалов и аниме нужна подпапка на каждый сериал. Фильмы можно хранить и прямо в выбранной папке.'] || 'Для сериалов и аниме нужна подпапка на каждый сериал. Фильмы можно хранить и прямо в выбранной папке.')
             wrapMode: Text.Wrap
             color: app.theme.colors.ink2
             font.family: T.family
@@ -113,7 +113,7 @@ Popup {
             Text {
                 anchors.centerIn: parent
                 visible: !folders.count
-                text: 'Нет папок для сканирования'
+                text: (app.translations['Нет папок для сканирования'] || 'Нет папок для сканирования')
                 color: app.theme.colors.muted
                 font.family: T.family
                 font.pixelSize: 15
@@ -159,7 +159,7 @@ Popup {
                         }
                         Text {
                             visible: entry.missing
-                            text: 'Папка недоступна'
+                            text: (app.translations['Папка недоступна'] || 'Папка недоступна')
                             font.family: T.family
                             font.pixelSize: 13
                             color: app.theme.colors.danger
@@ -168,21 +168,21 @@ Popup {
                     Row {
                         UiButton {
                             visible: app.features.movie || entry.kind === 'movie'
-                            text: 'Фильмы'
+                            text: (app.translations['Фильмы'] || 'Фильмы')
                             flatStyle: true
                             checked: entry.kind === 'movie'
                             implicitHeight: 36
                             onClicked: entry.selectKind('movie')
                         }
                         UiButton {
-                            text: 'Сериалы'
+                            text: (app.translations['Сериалы'] || 'Сериалы')
                             flatStyle: true
                             checked: entry.kind === 'series'
                             implicitHeight: 36
                             onClicked: entry.selectKind('series')
                         }
                         UiButton {
-                            text: 'Аниме'
+                            text: (app.translations['Аниме'] || 'Аниме')
                             flatStyle: true
                             checked: entry.kind === 'anime'
                             implicitHeight: 36
@@ -190,13 +190,13 @@ Popup {
                         }
                     }
                     UiButton {
-                        text: 'Изменить'
+                        text: (app.translations['Изменить'] || 'Изменить')
                         implicitHeight: 36
                         onClicked: editor.choose(entry.index)
                     }
                     IconButton {
                         glyph: 'close'
-                        hint: 'Убрать из библиотеки'
+                        hint: (app.translations['Убрать из библиотеки'] || 'Убрать из библиотеки')
                         flatStyle: true
                         onClicked: {
                             folders.remove(entry.index)
@@ -208,7 +208,7 @@ Popup {
         }
         Text {
             Layout.fillWidth: true
-            text: editor.error || 'Если убрать папку из библиотеки, видео и история просмотра останутся на диске.'
+            text: editor.error || (app.translations['Если убрать папку из библиотеки, видео и история просмотра останутся на диске.'] || 'Если убрать папку из библиотеки, видео и история просмотра останутся на диске.')
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: editor.error ? app.theme.colors.danger : app.theme.colors.muted
@@ -219,12 +219,12 @@ Popup {
             Layout.alignment: Qt.AlignRight
             spacing: 12
             UiButton {
-                text: 'Отмена'
+                text: (app.translations['Отмена'] || 'Отмена')
                 flatStyle: true
                 onClicked: editor.close()
             }
             UiButton {
-                text: app.scanActive ? 'Сканирую…' : 'Сохранить'
+                text: app.scanActive ? (app.translations['Сканирую…'] || 'Сканирую…') : (app.translations['Сохранить'] || 'Сохранить')
                 primary: true
                 enabled: editor.dirty && !app.scanActive
                 onClicked: editor.save()

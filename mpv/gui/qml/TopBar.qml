@@ -8,35 +8,10 @@ Item {
     signal foldersRequested()
 
     implicitHeight: 92
-    readonly property string trackerQueryText: {
-        let query = app.search.trim()
-        if (query.length > 0) return query
-        if (app.page === 'show' && app.selectedShow && app.selectedShow.id)
-            return String(app.selectedShow.displayTitle || app.selectedShow.folder || '')
-        if (app.page === 'player' && app.playerPanel && app.playerPanel.current)
-            return String(app.playerPanel.current.showTitle || app.playerPanel.current.episodeTitle || '')
-        return ''
-    }
-    readonly property string trackerHintText: trackerQueryText.length > 0
-        ? 'Искать «' + trackerQueryText + '» на RuTracker'
-        : 'Открыть поиск на RuTracker'
-
-    function openTracker() {
-        if (app.search.trim().length > 0) {
-            app.openTrackerSearch(app.search)
-            return
-        }
-        if (app.page === 'show' && app.selectedShow && app.selectedShow.id) {
-            app.openTrackerForShow(app.selectedShow.id)
-            return
-        }
-        if (app.page === 'player' && app.playerPanel && app.playerPanel.current) {
-            app.openTrackerForCurrent()
-            return
-        }
-        app.openTrackerSearch('')
-    }
-
+    readonly property bool libraryPage: ['continue', 'recent', 'movie', 'series', 'anime', 'library'].includes(app.page)
+    readonly property bool searchFocused: searchField.activeFocus
+    readonly property var trMap: app.translations
+    function tr(source) { return trMap[source] || source }
     RowLayout {
         anchors.left: parent.left
         anchors.right: parent.right
@@ -46,7 +21,7 @@ Item {
         IconButton {
             visible: app.page === 'show'
             glyph: 'arrow_back'
-            hint: 'Назад'
+            hint: root.tr('Назад')
             flatStyle: true
             onClicked: app.goBack()
         }
@@ -59,10 +34,11 @@ Item {
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                text: app.page === 'library' && app.search.trim().length > 0 ? 'Поиск' : app.headerTitle
+                objectName: "pageHeaderTitle"
+                text: app.page === 'library' && app.search.trim().length > 0 ? root.tr('Поиск') : app.headerTitle
                 color: app.theme.colors.ink
                 font.family: T.family
-                font.pixelSize: 26
+                font.pixelSize: root.width < 960 ? 22 : 26
                 font.weight: Font.Bold
                 font.letterSpacing: -0.5
                 elide: Text.ElideRight
@@ -83,28 +59,22 @@ Item {
         UiButton {
             visible: ['library', 'recent', 'movie', 'series', 'anime', 'status', 'continue'].includes(app.page)
             glyph: 'folder_open'
-            text: 'Папки библиотеки'
+            text: root.tr('Папки библиотеки')
             implicitHeight: 42
             onClicked: root.foldersRequested()
         }
 
-        UiButton {
-            id: trackerButton
+        ExternalSearch {
+            visible: root.libraryPage
             Layout.preferredHeight: 42
-            implicitHeight: 42
-            glyph: 'open_in_new'
-            text: 'RuTracker'
-            Accessible.name: root.trackerHintText
-            ToolTip.visible: hovered
-            ToolTip.delay: 450
-            ToolTip.text: root.trackerHintText
-            onClicked: root.openTracker()
+            compact: root.width < 1020 || (root.width < 1120 && app.page === 'continue')
         }
 
         // Поиск по всей библиотеке
         Rectangle {
             id: searchBox
-            Layout.preferredWidth: Math.min(278, Math.max(170, root.width * 0.28))
+            visible: root.libraryPage
+            Layout.preferredWidth: Math.min(278, Math.max(210, root.width - 620))
             Layout.preferredHeight: 42
             Layout.alignment: Qt.AlignVCenter
             radius: T.radius
@@ -136,7 +106,7 @@ Item {
                     bottomPadding: 0
                     background: Item {}
                     color: app.theme.colors.ink
-                    placeholderText: 'Поиск по библиотеке'
+                    placeholderText: root.tr('Поиск по библиотеке')
                     placeholderTextColor: app.theme.colors.muted
                     font.family: T.family
                     font.pixelSize: 15
@@ -159,7 +129,7 @@ Item {
                     implicitWidth: 34
                     implicitHeight: 34
                     glyph: 'close'
-                    hint: 'Очистить поиск'
+                    hint: root.tr('Очистить поиск')
                     flatStyle: true
                     onClicked: app.clearSearch()
                 }
@@ -169,7 +139,8 @@ Item {
         IconButton {
             spinning: app.refreshBusy
             glyph: app.refreshBusy ? 'autorenew' : 'refresh'
-            hint: app.refreshBusy ? 'Обновляю…' : 'Обновить данные'
+            hint: app.refreshBusy ? root.tr('Обновляю…') : root.tr('Обновить данные')
+            visible: root.libraryPage
             enabled: !app.refreshBusy
             onClicked: app.manualRefresh()
         }
