@@ -948,6 +948,16 @@ class WindowTests(unittest.TestCase):
                                  item.property("text") in ("RuTracker", "The Pirate Bay")
                                  for item in walk(self.window.contentItem())))
 
+    def test_continue_heading_fits_toolbar(self):
+        self.app.setLanguage("ru")
+        self.app.navigate("continue")
+        for width in (1020, 1140, 1280, 1400):
+            with self.subTest(width=width):
+                self.window.resize(width, 650)
+                QTest.qWait(80)
+                title = self.find("objectName", "pageHeaderTitle")
+                self.assertFalse(title.property("truncated"), title.property("text"))
+
     def test_external_search_layout_and_language(self):
         app = self.app
         app.navigate("library")

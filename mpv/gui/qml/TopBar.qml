@@ -34,10 +34,11 @@ Item {
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
+                objectName: "pageHeaderTitle"
                 text: app.page === 'library' && app.search.trim().length > 0 ? root.tr('Поиск') : app.headerTitle
                 color: app.theme.colors.ink
                 font.family: T.family
-                font.pixelSize: 26
+                font.pixelSize: root.width < 960 ? 22 : 26
                 font.weight: Font.Bold
                 font.letterSpacing: -0.5
                 elide: Text.ElideRight
@@ -66,14 +67,14 @@ Item {
         ExternalSearch {
             visible: root.libraryPage
             Layout.preferredHeight: 42
-            compact: root.width < 1020
+            compact: root.width < 1020 || (root.width < 1120 && app.page === 'continue')
         }
 
         // Поиск по всей библиотеке
         Rectangle {
             id: searchBox
             visible: root.libraryPage
-            Layout.preferredWidth: Math.min(278, Math.max(170, root.width * 0.28))
+            Layout.preferredWidth: Math.min(278, Math.max(210, root.width - 620))
             Layout.preferredHeight: 42
             Layout.alignment: Qt.AlignVCenter
             radius: T.radius
