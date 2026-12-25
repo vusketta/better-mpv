@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import nullcontext
-import json
 import logging
 import math
 import os
@@ -19,13 +18,14 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt, QUrl
-from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
+from backup import BackupStore
 import links
 import storage_delete
 import viewmodel as vm
 from i18n import tr
+from library_model import LibraryIndex, LibraryRows, card_at
 from personal import PersonalBridge
 from config import APP_VERSION, load_settings, save_library_folders
 from media import (
@@ -34,7 +34,7 @@ from media import (
 from player import FILE_ACTIONS
 from player import PlayerError, PlayerManager, default_state
 from thumbs import ThumbnailService
-from theme import DEFAULT_THEME
+from theme import DEFAULT_THEME, THEMES
 from tmdb import MetadataService, ProviderError, probe_providers
 
 LIST_PAGES = ("continue", "series", "anime", "movie", "recent", "library")
@@ -70,42 +70,6 @@ def setup_logger(control_dir: str) -> logging.Logger:
     except OSError:
         logger.addHandler(logging.NullHandler())
     return logger
-
-
-class _LibraryRows(QAbstractListModel):
-    """Стабильная модель позиций сетки. Qt запрашивает карточки по мере показа."""
-
-    CardRole = int(Qt.ItemDataRole.UserRole) + 1
-
-    def __init__(self, parent: QObject):
-        super().__init__(parent)
-        self._rows: list[dict[str, Any]] = []
-
-    def roleNames(self):
-        return {self.CardRole: b"showCard"}
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self._rows)
-
-    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if role == self.CardRole and index.isValid():
-            return ControlBridge._card_at(self._rows, index.row())
-        return None
-
-    def update_rows(self, rows: list[dict[str, Any]]) -> None:
-        before, after = len(self._rows), len(rows)
-        changed = [i for i, (a, b) in enumerate(zip(self._rows, rows)) if a is not b]
-        if after < before:
-            self.beginRemoveRows(QModelIndex(), after, before - 1)
-        elif after > before:
-            self.beginInsertRows(QModelIndex(), before, after - 1)
-        self._rows = rows
-        if after < before:
-            self.endRemoveRows()
-        elif after > before:
-            self.endInsertRows()
-        if changed:
-            self.dataChanged.emit(self.index(changed[0]), self.index(changed[-1]), [self.CardRole])
 
 
 class ControlBridge(PersonalBridge):
@@ -162,6 +126,7 @@ class ControlBridge(PersonalBridge):
         self.logger = logger or setup_logger(self.settings["control_dir"])
         self.library = MediaLibrary(self.settings)
         self._init_personal()
+        self.backups = BackupStore(self.journal)
         self.tmdb = MetadataService(self.settings)
         self.player_manager = PlayerManager(
             self.settings, mpv_exe=mpv_exe, extra_args=[
@@ -188,7 +153,8 @@ class ControlBridge(PersonalBridge):
         self._by_id: dict[str, dict[str, Any]] = {}
         self._continue_views: list[dict[str, Any]] = []
         self._library_views: list[dict[str, Any]] = []
-        self._library_rows = _LibraryRows(self)
+        self._library_rows = LibraryRows(self)
+        self._library_index = LibraryIndex()
         self._selected_view: dict[str, Any] = {}
         self._counts: dict[str, int] = {"continue": 0, "series": 0, "anime": 0, "movie": 0, "all": 0, "missing": 0}
         self._episode_index: dict[str, dict[str, Any]] = {}
@@ -366,14 +332,6 @@ class ControlBridge(PersonalBridge):
     libraryShows = Property("QVariantList", _get_library_shows, notify=libraryShowsChanged)
 
     # Проекции для видимых строк. Полные модели доступны через прежние свойства.
-    @staticmethod
-    def _card_at(views: list[dict[str, Any]], index: int) -> dict[str, Any]:
-        if not 0 <= index < len(views):
-            return {}
-        card = views[index].copy()
-        card.pop("seasons", None)
-        return card
-
     @Property(QObject, constant=True)
     def libraryRows(self) -> QObject:
         return self._library_rows
@@ -384,15 +342,15 @@ class ControlBridge(PersonalBridge):
 
     @Slot(int, result="QVariantMap")
     def libraryCard(self, index: int) -> dict[str, Any]:
-        return self._card_at(self._library_views, index)
+        return card_at(self._library_views, index)
 
     @Property("QVariantMap", notify=continueShowsChanged)
     def latestCard(self) -> dict[str, Any]:
-        return self._card_at(self._continue_views, 0)
+        return card_at(self._continue_views, 0)
 
     @Slot(int, result="QVariantMap")
     def continueCard(self, index: int) -> dict[str, Any]:
-        return self._card_at(self._continue_views, index)
+        return card_at(self._continue_views, index)
 
     @Property("QVariantMap", notify=selectedShowChanged)
     def selectedOverview(self) -> dict[str, Any]:
@@ -496,13 +454,13 @@ class ControlBridge(PersonalBridge):
                 for file in files:
                     if storage_delete.inspect_video(file.path, roots) != file:
                         raise ValueError(tr("Файл изменился. Проверьте список снова."))
-                    file.path.unlink()
+                    storage_delete.recycle(file.path)
                     deleted += 1
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
             kind = "error"
-            message = tr("Удалено файлов: {} из {}. {}").format(deleted, len(files), exc)
+            message = tr("В корзине: {} из {}. {}").format(deleted, len(files), exc)
         else:
-            message = tr("Удалено видеофайлов: {}").format(deleted)
+            message = tr("Перемещено в корзину: {}").format(deleted)
         if self._async_scans:
             self._request_scan("deletion")
         else:
@@ -543,15 +501,15 @@ class ControlBridge(PersonalBridge):
     @Slot("QVariantList", result=str)
     def saveLibraryFolders(self, folders: list[dict[str, str]]) -> str:
         if self._scan_active:
-            return "Дождитесь завершения сканирования."
+            return tr('Дождитесь завершения сканирования.')
         try:
             save_library_folders(self.settings, folders)
         except UnicodeError:
-            return "Не удалось прочитать или записать resume_last.conf в кодировке UTF-8."
+            return tr('Не удалось прочитать или записать resume_last.conf в кодировке UTF-8.')
         except ValueError as exc:
             return str(exc)
         except OSError as exc:
-            return f"Не удалось сохранить resume_last.conf. {exc.strerror or exc}"
+            return tr('Не удалось сохранить resume_last.conf. {}').format(exc.strerror or exc)
         self.rescan()
         return ""
 
@@ -566,7 +524,11 @@ class ControlBridge(PersonalBridge):
 
     @Slot(str)
     def videoKey(self, key: str) -> None:
-        if self.embeddedVideo and key in {"F6", "F7", "F8", "ENTER", "ESC", "UP", "DOWN",
+        if not self.embeddedVideo:
+            return
+        if key in {"h-down", "h-up"}:
+            self._command("keydown" if key == "h-down" else "keyup", {"key": "h"})
+        elif key in {"b", "F6", "F7", "F8", "ENTER", "ESC", "UP", "DOWN",
                                            "LEFT", "RIGHT", "m", "j", "v", "a", "s", "[", "]"}:
             self._command("keypress", {"key": key})
 
@@ -801,7 +763,7 @@ class ControlBridge(PersonalBridge):
             result = built, views, mtime, generation, self._index_shows(built)
         except Exception as exc:
             self.logger.exception("library scan failed")
-            error = str(exc) or "Ошибка загрузки библиотеки"
+            error = str(exc) or tr('Ошибка загрузки библиотеки')
         if not self._closing:
             self._scanFinished.emit(reasons, result, error)
 
@@ -815,8 +777,6 @@ class ControlBridge(PersonalBridge):
             self.toast.emit(error, "error")
         else:
             built, views, mtime, generation, indices = result
-            if reasons & {"rescan", "deletion"}:
-                self._qualities.clear()
             self._install_library(built)
             self._set_episode_index(*indices)
             self._request_current_episode_ratings(self._player_raw)
@@ -845,7 +805,7 @@ class ControlBridge(PersonalBridge):
                 self._rescan_busy = False
             self._emit_busy()
             if not error:
-                message = "Библиотека пересканирована" if "rescan" in reasons else "Данные обновлены"
+                message = tr('Библиотека пересканирована') if "rescan" in reasons else tr('Данные обновлены')
                 self.toast.emit(message, "success")
         self._scan_active = False
         if self._scan_pending:
@@ -861,7 +821,7 @@ class ControlBridge(PersonalBridge):
             built = self.library.build(force_scan=force_scan)
         except Exception as exc:  # noqa: BLE001
             self.logger.exception("library build failed")
-            self._library_error = str(exc) or "Ошибка загрузки библиотеки"
+            self._library_error = str(exc) or tr('Ошибка загрузки библиотеки')
             self._loading = False
             self.loadingChanged.emit()
             self.libraryErrorChanged.emit()
@@ -1001,26 +961,11 @@ class ControlBridge(PersonalBridge):
         self._update_header()
 
     def _recompute_library_views(self) -> None:
-        kind = self._page if self._page in ("series", "anime", "movie") else "all"
-        views = self._all_views
-        if kind != "all":
-            views = [v for v in views if v.get("kind") == kind]
-        query = self._search.strip().lower()
-        if query:
-            tokens = query.split()
-            filtered = []
-            for view in views:
-                hay = " ".join([
-                    str(view.get("displayTitle") or ""), str(view.get("folder") or ""),
-                    str(view.get("originalTitle") or ""), view["kindLabel"],
-                ]).lower()
-                if all(token in hay for token in tokens):
-                    filtered.append(view)
-            views = filtered
+        views = self._library_index.select(self._all_views, self._page, self._search)
         views = self._filter_library(views)
-        views = sorted(views, key=lambda v: str(v.get("displayTitle") or v.get("folder") or "").casefold())
         if self._page == "recent":
-            views.sort(key=lambda v: -v["added"])
+            # Never sort the index in place: it is shared by subsequent searches.
+            views = sorted(views, key=lambda v: -v["added"])
         self._library_views = views
         self._library_rows.update_rows(views)
         self.libraryShowsChanged.emit()
@@ -1573,29 +1518,12 @@ class ControlBridge(PersonalBridge):
     @Slot(str, result=bool)
     def openTrackerForShow(self, show_id: str) -> bool:
         """Открыть поиск RuTracker по реальному названию фильма/сериала/аниме."""
-        view = self._by_id.get(str(show_id or ""))
-        query = ""
-        if isinstance(view, dict):
-            query = str(view.get("displayTitle") or view.get("originalTitle") or view.get("folder") or "")
-        if not links.clean_query(query):
-            return self.openTrackerSearch("")
-        return self.openTrackerSearch(query)
+        return self.openTrackerSearch(self._tracker_show_query(show_id))
 
     @Slot(result=bool)
     def openTrackerForCurrent(self) -> bool:
         """Открыть поиск RuTracker по текущему Playing-элементу (или его названию)."""
-        current = self._player_view.get("current") or {}
-        show_id = current.get("showId") if isinstance(current, dict) else ""
-        if show_id and show_id in self._by_id:
-            return self.openTrackerForShow(show_id)
-        query = ""
-        if isinstance(current, dict) and current.get("inLibrary"):
-            query = str(current.get("showTitle") or current.get("episodeTitle") or "")
-        elif isinstance(current, dict) and "://" not in str(current.get("path") or ""):
-            query = str(current.get("episodeTitle") or current.get("showTitle") or "")
-        if "://" in query:
-            query = ""
-        return self.openTrackerSearch(query)
+        return self.openTrackerSearch(self._tracker_current_query())
 
     def _tracker_show_query(self, show_id: str) -> str:
         view = self._by_id.get(str(show_id or ""))
@@ -1607,14 +1535,17 @@ class ControlBridge(PersonalBridge):
         current = self._player_view.get("current") or {}
         if not isinstance(current, dict):
             return ""
-        show_id = current.get("showId") if isinstance(current, dict) else ""
+        show_id = current.get("showId")
         if show_id and show_id in self._by_id:
             return self._tracker_show_query(show_id)
         if current.get("inLibrary"):
-            return str(current.get("showTitle") or current.get("episodeTitle") or "")
-        if "://" not in str(current.get("path") or ""):
-            return str(current.get("episodeTitle") or current.get("showTitle") or "")
-        return ""
+            title = current.get("showTitle") or current.get("episodeTitle")
+        elif "://" not in str(current.get("path") or ""):
+            title = current.get("episodeTitle") or current.get("showTitle")
+        else:
+            return ""
+        query = str(title or "")
+        return "" if "://" in query else query
 
     @Slot(str, result=bool)
     def openPirateBaySearch(self, query: str) -> bool:
@@ -1651,10 +1582,10 @@ class ControlBridge(PersonalBridge):
         try:
             return self.tmdb.search_titles(query, str(raw.get("kind") or "series"))
         except ProviderError as exc:
-            self.toast.emit(str(exc) or "Не удалось выполнить поиск в TMDB", "error")
+            self.toast.emit(str(exc) or tr('Не удалось выполнить поиск в TMDB'), "error")
         except Exception:  # noqa: BLE001
             self.logger.exception("metadata search failed")
-            self.toast.emit("Не удалось выполнить поиск в TMDB", "error")
+            self.toast.emit(tr('Не удалось выполнить поиск в TMDB'), "error")
         return []
 
     @Slot(str, int, str, result=bool)
@@ -1665,17 +1596,17 @@ class ControlBridge(PersonalBridge):
         try:
             self.tmdb.bind_override(raw, tmdb_id, title)
         except ProviderError as exc:
-            self.toast.emit(str(exc) or "Не удалось обновить метаданные", "error")
+            self.toast.emit(str(exc) or tr('Не удалось обновить метаданные'), "error")
             return False
         except Exception:  # noqa: BLE001
             self.logger.exception("metadata bind failed")
-            self.toast.emit("Не удалось обновить метаданные", "error")
+            self.toast.emit(tr('Не удалось обновить метаданные'), "error")
             return False
         self._sync_metadata_state(self.tmdb.generation)
         self._rebuild_views_only()
         self._refresh_player_view()
         self._request_show_ratings(show_id)
-        self.toast.emit("Метаданные обновлены", "success")
+        self.toast.emit(tr('Метаданные обновлены'), "success")
         return True
 
     @Slot(str, str, result=bool)
@@ -1686,16 +1617,16 @@ class ControlBridge(PersonalBridge):
         try:
             self.tmdb.set_override_title(raw, title)
         except ProviderError as exc:
-            self.toast.emit(str(exc) or "Не удалось сохранить название", "error")
+            self.toast.emit(str(exc) or tr('Не удалось сохранить название'), "error")
             return False
         except Exception:  # noqa: BLE001
             self.logger.exception("metadata title save failed")
-            self.toast.emit("Не удалось сохранить название", "error")
+            self.toast.emit(tr('Не удалось сохранить название'), "error")
             return False
         self._sync_metadata_state(self.tmdb.generation)
         self._rebuild_views_only()
         self._refresh_player_view()
-        self.toast.emit("Название сохранено" if str(title or "").strip() else "Название сброшено", "success")
+        self.toast.emit(tr('Название сохранено') if str(title or "").strip() else tr('Название сброшено'), "success")
         return True
 
     @Slot(str, result=bool)
@@ -1706,18 +1637,18 @@ class ControlBridge(PersonalBridge):
         try:
             self.tmdb.clear_override(raw)
         except ProviderError as exc:
-            self.toast.emit(str(exc) or "Не удалось сбросить привязку", "error")
+            self.toast.emit(str(exc) or tr('Не удалось сбросить привязку'), "error")
             return False
         except Exception:  # noqa: BLE001
             self.logger.exception("metadata reset failed")
-            self.toast.emit("Не удалось сбросить привязку", "error")
+            self.toast.emit(tr('Не удалось сбросить привязку'), "error")
             return False
         self._sync_metadata_state(self.tmdb.generation)
         self._rebuild_views_only()
         self._refresh_player_view()
         self.tmdb.prefetch([raw])
         self._sync_metadata_state(self.tmdb.generation)
-        self.toast.emit("Привязка метаданных сброшена", "success")
+        self.toast.emit(tr('Привязка метаданных сброшена'), "success")
         return True
 
     def _local_title_suggestions(self, query: str, kind: str) -> list[dict[str, Any]]:
@@ -1804,16 +1735,16 @@ class ControlBridge(PersonalBridge):
     def saveManualEntry(self, entry_id: str, kind: str, title: str, url: str, watched: bool) -> str:
         kind = str(kind or "").strip().lower()
         if kind not in ("series", "anime", "movie"):
-            self.toast.emit("Выберите тип записи", "error")
+            self.toast.emit(tr('Выберите тип записи'), "error")
             return ""
         title = str(title or "").strip()
         if not title:
-            self.toast.emit("Введите название", "error")
+            self.toast.emit(tr('Введите название'), "error")
             return ""
         title = title[:200]
         target_url = self._manual_url(url)
         if target_url is None:
-            self.toast.emit("Укажите корректную ссылку http(s)://…", "error")
+            self.toast.emit(tr('Укажите корректную ссылку http(s)://…'), "error")
             return ""
         entry_id = str(entry_id or "").strip()
         is_update = bool(entry_id and self.journal.manual_entry(entry_id))
@@ -1824,10 +1755,10 @@ class ControlBridge(PersonalBridge):
                 entry_id = self.journal.add_manual(kind, title, target_url, bool(watched))
         except sqlite3.Error:
             self.logger.exception("manual entry save failed")
-            self.toast.emit("Не удалось сохранить запись", "error")
+            self.toast.emit(tr('Не удалось сохранить запись'), "error")
             return ""
         self._reload_library()
-        self.toast.emit("Запись обновлена" if is_update else "Добавлено в библиотеку", "success")
+        self.toast.emit(tr('Запись обновлена') if is_update else tr('Добавлено в библиотеку'), "success")
         return entry_id
 
     @Slot(str, result=bool)
@@ -1836,12 +1767,12 @@ class ControlBridge(PersonalBridge):
             removed = self.journal.delete_manual(str(entry_id or ""))
         except sqlite3.Error:
             self.logger.exception("manual entry delete failed")
-            self.toast.emit("Не удалось удалить запись", "error")
+            self.toast.emit(tr('Не удалось удалить запись'), "error")
             return False
         if not removed:
             return False
         self._reload_library()
-        self.toast.emit("Удалено из библиотеки", "success")
+        self.toast.emit(tr('Удалено из библиотеки'), "success")
         return True
 
     @Slot(str, result=bool)
@@ -1849,15 +1780,15 @@ class ControlBridge(PersonalBridge):
         entry = self.journal.manual_entry(str(entry_id or "")) or {}
         url = str(entry.get("url") or "").strip()
         if not url:
-            self.toast.emit("Ссылка не указана", "error")
+            self.toast.emit(tr('Ссылка не указана'), "error")
             return False
         if not links.open_url(url):
-            self.toast.emit("Не удалось открыть ссылку", "error")
+            self.toast.emit(tr('Не удалось открыть ссылку'), "error")
             return False
         return True
 
     @staticmethod
-    def _backup_local_path(path: str) -> str:
+    def _local_export_path(path: str) -> str:
         text = str(path or "").strip()
         if not text:
             return ""
@@ -1870,63 +1801,45 @@ class ControlBridge(PersonalBridge):
 
     @Slot(str, result=bool)
     def exportBackup(self, path: str) -> bool:
-        target = self._backup_local_path(path)
-        error = "Не удалось сохранить резервную копию. Проверьте путь и права доступа."
-        if not target:
-            self.toast.emit(error, "error")
-            return False
-        temp = target + ".tmp"
         try:
-            payload = self.journal.backup_data()
-            parent = os.path.dirname(target)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            with open(temp, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
-            os.replace(temp, target)
-        except (OSError, sqlite3.Error, ValueError, TypeError):
-            self.logger.exception("backup export failed: %s", target)
-            try:
-                if os.path.exists(temp):
-                    os.remove(temp)
-            except OSError:
-                pass
-            self.toast.emit(error, "error")
+            self.backups.export(self._local_export_path(path))
+        except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
+            self.logger.exception("backup export failed")
+            self.toast.emit(tr("Не удалось сохранить копию. Проверьте путь и ограничения размера."), "error")
             return False
-        self.toast.emit("Резервная копия сохранена", "success")
+        self.toast.emit(tr("Резервная копия сохранена"), "success")
         return True
+
+    @Slot(str, result=str)
+    def previewBackup(self, path):
+        try:
+            counts = self.backups.preview(self._local_export_path(path))
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            self.toast.emit(tr("Не удалось прочитать резервную копию"), "error")
+            return ""
+        return tr("Коллекции: {} · Прогресс: {} · Сеансы: {} · Ручные записи: {}").format(*counts)
 
     @Slot(str, result=bool)
     def importBackup(self, path: str) -> bool:
-        source = self._backup_local_path(path)
-        error = "Не удалось восстановить данные из резервной копии"
         try:
-            if not source or not os.path.isfile(source):
-                raise ValueError("Файл резервной копии не найден")
-            if os.path.getsize(source) > 25 * 1024 * 1024:
-                raise ValueError("Файл резервной копии слишком большой")
-            with open(source, "r", encoding="utf-8-sig") as handle:
-                payload = json.load(handle)
-            if not isinstance(payload, dict):
-                raise ValueError("Неверный формат резервной копии")
-            self.journal.restore(payload)
-        except (OSError, sqlite3.Error, ValueError, TypeError):
-            self.logger.exception("backup import failed: %s", source)
-            self.toast.emit(error, "error")
+            self.backups.restore(self._local_export_path(path))
+        except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
+            self.logger.exception("backup import failed")
+            self.toast.emit(tr("Не удалось восстановить данные из резервной копии"), "error")
             return False
         try:
             self._restore_backup_state()
         except Exception:  # noqa: BLE001
             self.logger.exception("backup state apply failed")
-            self.toast.emit("Не удалось применить восстановленные настройки", "error")
+            self.toast.emit(tr("Не удалось применить восстановленные настройки"), "error")
             return False
-        self.toast.emit("Данные восстановлены", "success")
+        self.toast.emit(tr("Данные восстановлены"), "success")
         return True
 
     @Slot(str, result=bool)
     def exportStatisticsCsv(self, path: str) -> bool:
-        target = self._backup_local_path(path)
-        error = "Не удалось сохранить статистику в CSV. Проверьте путь и права доступа."
+        target = self._local_export_path(path)
+        error = tr('Не удалось сохранить статистику в CSV. Проверьте путь и права доступа.')
         tmp = target + ".tmp" if target else ""
         try:
             if not target:
@@ -1947,7 +1860,7 @@ class ControlBridge(PersonalBridge):
                     pass
             self.toast.emit(error, "error")
             return False
-        self.toast.emit("Статистика экспортирована в CSV", "success")
+        self.toast.emit(tr('Статистика экспортирована в CSV'), "success")
         return True
 
     def _restore_backup_state(self) -> None:
@@ -1957,11 +1870,9 @@ class ControlBridge(PersonalBridge):
                     for name, default in self._defaults.items()}
         self.settings["features"] = features
         theme_id = saved.get("theme") if isinstance(saved.get("theme"), str) else DEFAULT_THEME
-        if not self._theme.set_theme(theme_id):
-            self._theme.set_theme(DEFAULT_THEME)
+        self._theme.set_theme(theme_id if theme_id in THEMES else DEFAULT_THEME)
         self._filters = {}
         self._facets = {}
-        self._qualities.clear()
         self._track_path = ""
         self._style_path = ""
         self._level_path = ""
@@ -1999,7 +1910,7 @@ class ControlBridge(PersonalBridge):
         self._emit_busy()
         if self._library_error:
             return
-        self.toast.emit("Данные обновлены", "success")
+        self.toast.emit(tr('Данные обновлены'), "success")
 
     @Slot()
     def rescan(self) -> None:
@@ -2016,7 +1927,7 @@ class ControlBridge(PersonalBridge):
         self._emit_busy()
         if self._library_error:
             return
-        self.toast.emit("Библиотека пересканирована", "success")
+        self.toast.emit(tr('Библиотека пересканирована'), "success")
 
     @Slot(str)
     def clearCache(self, target: str) -> None:
@@ -2039,7 +1950,7 @@ class ControlBridge(PersonalBridge):
             removed = self._remove_cache_files(target)
         except Exception:
             self.logger.exception("cache cleanup failed")
-            error = "Не удалось очистить кэш. Проверьте права доступа и занятость файлов."
+            error = tr('Не удалось очистить кэш. Проверьте права доступа и занятость файлов.')
         if not self._closing:
             self._cacheFinished.emit(target, error, removed)
 
@@ -2079,11 +1990,11 @@ class ControlBridge(PersonalBridge):
 
     def _cache_success(self, target: str) -> None:
         if target == "intro_skip":
-            self.toast.emit("Кэш Intro Skip очищен", "success")
+            self.toast.emit(tr('Кэш Intro Skip очищен'), "success")
         elif target == "posters":
-            self.toast.emit("Кэш постеров и метаданных очищен", "success")
+            self.toast.emit(tr('Кэш постеров и метаданных очищен'), "success")
         else:
-            self.toast.emit("Кэши очищены", "success")
+            self.toast.emit(tr('Кэши очищены'), "success")
 
     @Slot()
     def checkApis(self) -> None:
@@ -2111,9 +2022,9 @@ class ControlBridge(PersonalBridge):
         providers = (result or {}).get("providers") or {}
         all_ok = bool(providers) and all(bool(item.get("ok")) for item in providers.values() if isinstance(item, dict))
         if all_ok:
-            self.toast.emit("Все API доступны", "success")
+            self.toast.emit(tr('Все API доступны'), "success")
         else:
-            self.toast.emit("Проверка завершена — есть замечания", "info")
+            self.toast.emit(tr('Проверка завершена — есть замечания'), "info")
 
     # ------------------------------------------------------------------
     # Статус
@@ -2162,7 +2073,7 @@ class ControlBridge(PersonalBridge):
             self._status_pending = False
             self._refresh_status()
         if status is None:
-            self.toast.emit("Не удалось прочитать статус и кэш", "error")
+            self.toast.emit(tr('Не удалось прочитать статус и кэш'), "error")
             return
         self._status = status
         self.statusChanged.emit()
@@ -2189,14 +2100,14 @@ class ControlBridge(PersonalBridge):
     def _validate_play(self, path: str, show_id: str | None) -> tuple[str, float, str] | None:
         path = str(path or "")
         if not path:
-            self.toast.emit("Не указан видеофайл", "error")
+            self.toast.emit(tr('Не указан видеофайл'), "error")
             return None
         hit = self._episode_index.get(normalize_key(path))
         if not hit:
-            self.toast.emit("Видео не найдено в библиотеке", "error")
+            self.toast.emit(tr('Видео не найдено в библиотеке'), "error")
             return None
         if show_id and hit["show"]["id"] != show_id:
-            self.toast.emit("Файл не относится к выбранному видео", "error")
+            self.toast.emit(tr('Файл не относится к выбранному видео'), "error")
             return None
         actual = hit["episode"]["path"]
         position, _ = self._resume_target(actual)
@@ -2207,7 +2118,7 @@ class ControlBridge(PersonalBridge):
             return
         self._player_busy = True
         self._style_path = self._level_path = ""
-        self._player_busy_text = "Открываю видео…"
+        self._player_busy_text = tr('Открываю видео…')
         self._emit_busy()
         self._selected_id = ""
         self._selected_view = {}
@@ -2230,7 +2141,7 @@ class ControlBridge(PersonalBridge):
             self.logger.exception("play failed")
             if self._closing:
                 return
-            self.playFinished.emit(False, str(exc) or "Не удалось открыть видео")
+            self.playFinished.emit(False, str(exc) or tr('Не удалось открыть видео'))
 
     @Slot(bool, str)
     def _on_play_finished(self, ok: bool, message: str) -> None:
@@ -2240,7 +2151,7 @@ class ControlBridge(PersonalBridge):
         self._sync_player()
         self._sync_media_title(force=True)
         if not ok:
-            self.toast.emit(message or "Не удалось открыть видео", "error")
+            self.toast.emit(message or tr('Не удалось открыть видео'), "error")
         self._schedule_library_reload(650)
         if self._page == "status":
             self._refresh_status()
@@ -2294,7 +2205,7 @@ class ControlBridge(PersonalBridge):
         if self._player_busy:
             return
         self._player_busy = True
-        self._player_busy_text = "Запускаю mpv…"
+        self._player_busy_text = tr('Запускаю mpv…')
         self._emit_busy()
         threading.Thread(target=self._launch_worker, name="native-player-launch", daemon=True).start()
 
@@ -2308,14 +2219,14 @@ class ControlBridge(PersonalBridge):
             self.logger.exception("launch failed")
             if self._closing:
                 return
-            self.playFinished.emit(False, str(exc) or "Не удалось запустить mpv")
+            self.playFinished.emit(False, str(exc) or tr('Не удалось запустить mpv'))
 
     @Slot()
     def quitMpv(self) -> None:
         if self._player_busy:
             return
         self._player_busy = True
-        self._player_busy_text = "Закрываю mpv…"
+        self._player_busy_text = tr('Закрываю mpv…')
         self._emit_busy()
         threading.Thread(target=self._quit_worker, name="native-player-quit", daemon=True).start()
 
@@ -2336,9 +2247,9 @@ class ControlBridge(PersonalBridge):
         self._emit_busy()
         self._sync_player()
         if self._quit_failed or self._player_raw.get("running"):
-            self.toast.emit("Не удалось закрыть mpv", "error")
+            self.toast.emit(tr('Не удалось закрыть mpv'), "error")
             return
-        self.toast.emit("mpv закрыт", "success")
+        self.toast.emit(tr('mpv закрыт'), "success")
         if self._page == "player":
             # QML перерисует страницу по playerState; заголовок обновляем сразу.
             self._update_header()
@@ -2383,7 +2294,7 @@ class ControlBridge(PersonalBridge):
             self.player_manager.command(action, params, expected_path=expected_path)
         except Exception as exc:
             self.logger.exception("player command failed: %s", action)
-            error = str(exc) or "Команда не выполнена"
+            error = str(exc) or tr('Команда не выполнена')
         if not self._closing:
             self._commandFinished.emit(action, error)
 
@@ -2411,11 +2322,11 @@ class ControlBridge(PersonalBridge):
         try:
             self.player_manager.command(action, params or {}, expected_path=self._command_path(action))
         except PlayerError as exc:
-            self.toast.emit(str(exc) or "Команда не выполнена", "error")
+            self.toast.emit(str(exc) or tr('Команда не выполнена'), "error")
             return
         except Exception as exc:  # noqa: BLE001
             self.logger.exception("player command failed: %s", action)
-            self.toast.emit(str(exc) or "Команда не выполнена", "error")
+            self.toast.emit(str(exc) or tr('Команда не выполнена'), "error")
             return
         self._sync_player()
         if action in ("seek", "seek_by", "next_episode", "audio", "subtitle"):

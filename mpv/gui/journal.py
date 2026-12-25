@@ -8,14 +8,13 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import sqlite3
 import time
 import uuid
 
+import backup
+from journal_values import SESSION_ID, epoch_seconds, finite_number, parse_day
 from media import normalize_key
-
-_SESSION_ID = re.compile(r"^[A-Za-z0-9_.-]{1,96}$")
 
 
 def elapsed(seconds):
@@ -33,32 +32,6 @@ def _history_duration(seconds):
     if whole < 60 or not rest:
         return elapsed(whole)
     return f"{elapsed(whole)} {elapsed(rest)}"
-
-
-def _finite(value, default=0.0):
-    try:
-        if value is None or isinstance(value, bool):
-            return default
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return default
-    return number if number == number and abs(number) != float("inf") else default
-
-
-def _parse_day(value):
-    if not isinstance(value, str) or len(value) != 10:
-        return None
-    try:
-        return date.fromisoformat(value)
-    except ValueError:
-        return None
-
-
-def _epoch(value, default):
-    number = _finite(value, 0.0)
-    if number < 946684800 or number > 4102444800:  # разумные даты 2000–2100
-        return default
-    return number
 
 
 def track_key(track):
@@ -189,7 +162,7 @@ class Journal:
             return None
         entry_id, kind, title, url, added, watched, watched_at = row
         return dict(id=str(entry_id), kind=str(kind), title=str(title), url=str(url or ""),
-                    added=_finite(added), watched=bool(watched), watched_at=_finite(watched_at))
+                    added=finite_number(added), watched=bool(watched), watched_at=finite_number(watched_at))
 
     def manual_entries(self):
         with self.db() as db:
@@ -438,16 +411,16 @@ class Journal:
         for event in events:
             session_id = str(event.get("id") or "").strip()
             raw_path = str(event.get("path") or "").strip()
-            if not _SESSION_ID.match(session_id) or not raw_path:
+            if not SESSION_ID.match(session_id) or not raw_path:
                 continue
             days = event.get("days")
             if not isinstance(days, dict):
                 continue
             clean_days = {}
             for day_text, value in list(days.items())[:32]:
-                if _parse_day(day_text) is None:
+                if parse_day(day_text) is None:
                     continue
-                seconds = _finite(value)
+                seconds = finite_number(value)
                 if seconds <= 0:
                     continue
                 clean_days[day_text] = min(seconds, 86400.0)
@@ -463,12 +436,12 @@ class Journal:
             series = str(info.get("series") or "")
             title = str(info.get("title") or "")
             label = str(info.get("label") or "")
-            at = _epoch(event.get("at"), now)
-            started = _epoch(event.get("started"), at)
+            at = epoch_seconds(event.get("at"), now)
+            started = epoch_seconds(event.get("started"), at)
             if started <= cleared.get(series, 0):
                 continue
-            position = max(0.0, _finite(event.get("position"), 0.0))
-            duration = max(0.0, _finite(event.get("duration"), 0.0))
+            position = max(0.0, finite_number(event.get("position"), 0.0))
+            duration = max(0.0, finite_number(event.get("duration"), 0.0))
             near_end = duration > 0 and position >= duration - min(5.0, duration * 0.05)
             finished = bool(event.get("finished")) or near_end
             if record:
@@ -494,7 +467,7 @@ class Journal:
                         )
                         changed = True
                     else:
-                        old_seconds = _finite(row[0], 0.0)
+                        old_seconds = finite_number(row[0], 0.0)
                         old_finished = bool(row[1])
                         if seconds > old_seconds + 1e-6 or (finished and not old_finished):
                             db.execute(
@@ -530,8 +503,8 @@ class Journal:
 
     @staticmethod
     def _history_bounds(date_from, date_to):
-        start = _parse_day(date_from) if date_from else None
-        end = _parse_day(date_to) if date_to else None
+        start = parse_day(date_from) if date_from else None
+        end = parse_day(date_to) if date_to else None
         if start and end and start > end:
             start, end = end, start
         return start, end
@@ -556,7 +529,7 @@ class Journal:
             """)
             for day, path, series, title, label, started, seconds, finished in sessions:
                 stamp = datetime.fromtimestamp(started)
-                parsed_day = _parse_day(day) or stamp.date()
+                parsed_day = parse_day(day) or stamp.date()
                 if start_day and parsed_day < start_day:
                     continue
                 if end_day and parsed_day > end_day:
@@ -590,7 +563,7 @@ class Journal:
                         available=bool(selected_view), seconds=0., finished=False, sessions=[],
                     )
                 group = groups[key]
-                group["seconds"] += _finite(seconds)
+                group["seconds"] += finite_number(seconds)
                 group["finished"] |= bool(finished)
                 group["sessions"].append(dict(
                     clock=stamp.strftime("%H:%M:%S"),
@@ -609,7 +582,7 @@ class Journal:
         with self.db() as db:
             for series, title, started, seconds in db.execute(
                     "SELECT series,title,started,seconds FROM sessions ORDER BY started"):
-                seconds = _finite(seconds)
+                seconds = finite_number(seconds)
                 if seconds <= 0:
                     continue
                 day = datetime.fromtimestamp(started).strftime("%Y-%m-%d")
@@ -617,16 +590,16 @@ class Journal:
                 key = (day, str(series or ""))
                 entry = groups.get(key)
                 if entry is None:
-                    kinds = {"movie": "Фильм", "anime": "Аниме", "series": "Сериал"}
+                    kinds = {"movie": tr('Фильм'), "anime": tr('Аниме'), "series": tr('Сериал')}
                     entry = groups[key] = {
-                        "title": str(view.get("displayTitle") or title or "Без названия"),
-                        "kind": kinds.get(view.get("kind"), "Другое"),
+                        "title": str(view.get("displayTitle") or title or tr('Без названия')),
+                        "kind": kinds.get(view.get("kind"), tr('Другое')),
                         "seconds": 0.0,
                     }
                 entry["seconds"] += seconds
         output = io.StringIO(newline="")
         writer = csv.writer(output, delimiter=";", lineterminator="\r\n")
-        writer.writerow(["Дата", "Название", "Тип", "Секунды", "Время"])
+        writer.writerow([tr('Дата'), tr('Название'), tr('Тип'), tr('Секунды'), tr('Время')])
         for (day, _), entry in sorted(groups.items(), key=lambda item: (item[0][0], item[1]["title"].casefold())):
             writer.writerow([day, entry["title"], entry["kind"], round(entry["seconds"], 1), elapsed(entry["seconds"])])
         return "\ufeff" + output.getvalue()
@@ -661,132 +634,16 @@ class Journal:
 
     def backup_data(self) -> dict:
         with self.db() as db:
-            options = {str(name): json.loads(value)
-                       for name, value in db.execute("SELECT name, value FROM options ORDER BY name")}
-            progress = [
-                {"path": str(path), "updated": _finite(updated), "position": max(0.0, _finite(position)),
-                 "duration": max(0.0, _finite(duration)), "finished": bool(finished)}
-                for path, updated, position, duration, finished in db.execute(
-                    "SELECT path, updated, position, duration, finished FROM progress ORDER BY path")
-            ]
-            sessions = []
-            for path, series, title, label, started, seconds, day, finished, source_id in db.execute(
-                    "SELECT path, series, title, label, started, seconds, day, finished, source_id "
-                    "FROM sessions ORDER BY started, id"):
-                parsed = _parse_day(day)
-                sessions.append({
-                    "path": str(path or ""), "series": str(series or ""), "title": str(title or ""),
-                    "label": str(label or ""), "started": _finite(started), "seconds": max(0.0, _finite(seconds)),
-                    "day": parsed.isoformat() if parsed else str(day or ""),
-                    "finished": bool(finished), "source_id": str(source_id) if source_id else None,
-                })
-            manual = []
-            for entry_id, kind, title, url, added, watched, watched_at in db.execute(
-                    "SELECT id, kind, title, url, added, watched, watched_at FROM manual ORDER BY added, id"):
-                manual.append({
-                    "id": str(entry_id), "kind": str(kind), "title": str(title), "url": str(url or ""),
-                    "added": _finite(added), "watched": bool(watched), "watched_at": _finite(watched_at),
-                })
-        options = {name: value for name, value in options.items()
-                   if name in _BACKUP_OPTIONS or name.startswith("tracks/")}
-        return {"format": "better-mpv-backup", "version": 1, "created_at": int(time.time()),
-                "options": options, "progress": progress, "sessions": sessions, "manual": manual}
+            db.execute("BEGIN")
+            return backup.snapshot(db)
 
-    def restore(self, payload) -> dict:
-        if not isinstance(payload, dict) or payload.get("format") != "better-mpv-backup":
-            raise ValueError("Это не резервная копия BetterMPV")
-        if payload.get("version") != 1:
-            raise ValueError("Неподдерживаемая версия резервной копии")
-        options_raw = payload.get("options", {})
-        progress_raw = payload.get("progress", [])
-        sessions_raw = payload.get("sessions", [])
-        manual_raw = payload.get("manual", [])
-        if (not isinstance(options_raw, dict) or not isinstance(progress_raw, list)
-                or not isinstance(sessions_raw, list) or not isinstance(manual_raw, list)):
-            raise ValueError("Повреждённая резервная копия")
-        if len(progress_raw) > 50000 or len(sessions_raw) > 50000 or len(manual_raw) > 50000:
-            raise ValueError("Слишком большой объём данных")
-        options = _backup_options(options_raw)
-        progress = []
-        seen_paths = set()
-        for item in progress_raw:
-            if not isinstance(item, dict):
-                raise ValueError("Повреждённая запись прогресса")
-            path = normalize_key(str(item.get("path") or ""))
-            if not path or len(path) > 4096 or path in seen_paths:
-                raise ValueError("Повреждённый путь прогресса")
-            updated = _epoch(item.get("updated"), None)
-            if updated is None:
-                raise ValueError("Повреждённое время прогресса")
-            position = _finite(item.get("position"), -1.0)
-            duration = _finite(item.get("duration"), -1.0)
-            if position < 0 or duration < 0:
-                raise ValueError("Повреждённая позиция прогресса")
-            if duration > 0:
-                position = min(position, duration)
-            finished = item.get("finished")
-            if not isinstance(finished, bool):
-                raise ValueError("Повреждённая отметка прогресса")
-            seen_paths.add(path)
-            progress.append((path, updated, position, duration, int(finished)))
-        sessions = []
-        seen_sources = set()
-        for item in sessions_raw:
-            if not isinstance(item, dict):
-                raise ValueError("Повреждённая запись истории")
-            path = item.get("path")
-            series = item.get("series")
-            title = item.get("title")
-            label = item.get("label")
-            started = _epoch(item.get("started"), None)
-            if started is None or not isinstance(path, str) or not path.strip():
-                raise ValueError("Повреждённая запись истории")
-            seconds = _finite(item.get("seconds"), -1.0)
-            if seconds <= 0:
-                raise ValueError("Повреждённая длительность истории")
-            parsed = _parse_day(item.get("day"))
-            day = (parsed or datetime.fromtimestamp(started)).strftime("%Y-%m-%d")
-            finished = item.get("finished")
-            if not isinstance(finished, bool):
-                raise ValueError("Повреждённая отметка истории")
-            source_id = item.get("source_id")
-            source_id = str(source_id) if isinstance(source_id, str) and _SESSION_ID.match(source_id) else None
-            if source_id in seen_sources:
-                source_id = None
-            if source_id:
-                seen_sources.add(source_id)
-            sessions.append((
-                path[:4096], str(series or "")[:200], str(title or "")[:300], str(label or "")[:200],
-                started, seconds, day, int(finished), source_id,
-            ))
-        manual = []
-        seen_manual = set()
-        for item in manual_raw:
-            if not isinstance(item, dict):
-                raise ValueError("Повреждённая запись библиотеки")
-            entry_id = item.get("id")
-            if (not isinstance(entry_id, str) or len(entry_id) > 64 or entry_id in seen_manual
-                    or not re.match(r"^manual:[A-Za-z0-9_-]{1,48}$", entry_id)):
-                raise ValueError("Повреждённая запись библиотеки")
-            kind = item.get("kind")
-            if kind not in ("series", "anime", "movie"):
-                raise ValueError("Повреждённый тип записи")
-            title = item.get("title")
-            if not isinstance(title, str) or not title.strip() or len(title) > 300:
-                raise ValueError("Повреждённое название записи")
-            url = item.get("url", "")
-            if not isinstance(url, str) or len(url) > 2048:
-                raise ValueError("Повреждённая ссылка записи")
-            added = _epoch(item.get("added"), None)
-            if added is None:
-                raise ValueError("Повреждённое время записи")
-            watched_at = _epoch(item.get("watched_at"), 0.0)
-            watched = item.get("watched")
-            if not isinstance(watched, bool):
-                raise ValueError("Повреждённая отметка записи")
-            seen_manual.add(entry_id)
-            manual.append((entry_id, kind, title.strip(), url.strip(), added, int(watched), watched_at))
+    validate_backup = staticmethod(backup.validate_backup)
+
+    def restore(self, payload, *, before_replace):
+        options, progress, sessions, manual = self.validate_backup(payload)
         with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            before_replace(backup.snapshot(db))
             db.execute("DELETE FROM options")
             db.execute("DELETE FROM progress")
             db.execute("DELETE FROM sessions")
@@ -815,60 +672,3 @@ class Journal:
         self.last = None
         return {"options": len(options), "progress": len(progress), "sessions": len(sessions),
                 "manual": len(manual)}
-
-
-_BACKUP_OPTIONS = {"theme", "features", "sub_style", "rewind", "autoplay", "collections"}
-
-
-def _backup_json(value, limit: int = 32768):
-    try:
-        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
-    except (TypeError, ValueError):
-        return None
-    if len(encoded) > limit:
-        return None
-    return json.loads(encoded)
-
-
-def _backup_options(raw: dict) -> dict:
-    result = {}
-    for name, value in raw.items():
-        if not isinstance(name, str) or len(name) > 200:
-            continue
-        if name == "theme":
-            if isinstance(value, str) and value.strip():
-                result[name] = value.strip()[:64]
-        elif name == "features":
-            if isinstance(value, dict):
-                result[name] = {str(k): v for k, v in value.items()
-                                if isinstance(k, str) and len(k) <= 80 and isinstance(v, bool)}
-        elif name == "sub_style":
-            clean = _backup_json(value, 4096)
-            if isinstance(clean, dict):
-                result[name] = clean
-        elif name == "rewind":
-            if isinstance(value, int) and not isinstance(value, bool) and value in (0, 5, 7, 10, 15):
-                result[name] = value
-        elif name == "autoplay":
-            if isinstance(value, bool):
-                result[name] = value
-        elif name == "collections":
-            if isinstance(value, dict):
-                clean = {}
-                for title, members in value.items():
-                    if not isinstance(title, str) or not title.strip() or len(title) > 60:
-                        continue
-                    if not isinstance(members, list):
-                        continue
-                    items = []
-                    for member in members:
-                        if isinstance(member, str) and member and member not in items:
-                            items.append(member)
-                    clean[title.strip()] = items
-                result[name] = clean
-        elif name.startswith("tracks/") and len(name) <= 160:
-            clean = _backup_json(value, 32768)
-            if isinstance(clean, dict):
-                result[name] = clean
-    return result
-

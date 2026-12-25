@@ -23,7 +23,7 @@ local options = {
     state_file = "",
     legacy_state_file = "",
     history_file = "",
-    library_roots = "D:/Series,D:/Anime",
+    library_roots = "",
     max_entries = 300,
     menu_limit = 12,
 }

@@ -223,7 +223,6 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
             def update_app_name() -> None:
                 QLocale.setDefault(QLocale(bridge.languageId))
                 app.setApplicationDisplayName(tr(APP_DISPLAY_NAME))
-                window.setTitle(tr(APP_DISPLAY_NAME))
 
             bridge.languageChanged.connect(update_app_name)
             update_app_name()

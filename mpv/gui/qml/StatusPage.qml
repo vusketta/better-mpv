@@ -560,7 +560,7 @@ ListView {
                 Text {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
-                    text: (app.translations['Конфигурация mpv: '] || 'Конфигурация mpv: ') + (page.info.configDir || '') + (app.translations['\\nСостояние: '] || '\\nСостояние: ') + (page.info.stateDir || '')
+                    text: (app.translations['Конфигурация mpv: '] || 'Конфигурация mpv: ') + (page.info.configDir || '') + (app.translations['\nСостояние: '] || '\nСостояние: ') + (page.info.stateDir || '')
                     color: app.theme.colors.faint
                     font.family: T.family
                     font.pixelSize: 12

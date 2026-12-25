@@ -118,10 +118,29 @@ class TrackerAndLanguageTests(unittest.TestCase):
         self.app.videoKey("LEFT")
         self.app._command.assert_called_once_with("keypress", {"key": "LEFT"})
 
+    def test_qml_translation_keys_and_format_fields(self):
+        import ast
+        import re
+        import string
+        qml = Path(__file__).resolve().parents[1] / "qml"
+        for path in qml.glob("*.qml"):
+            source = path.read_text(encoding="utf-8")
+            for literal in re.findall(r"""(?:tr\(|translations\[)\s*('[^']*'|"[^"]*")""", source):
+                key = ast.literal_eval(literal)
+                if re.search("[А-Яа-яЁё]", key):
+                    self.assertTrue(i18n.ENGLISH.get(key), f'{path.name}: {key!r}')
+        formatter = string.Formatter()
+        def fields(text):
+            return sorted((name, spec) for _, name, spec, _ in formatter.parse(text) if name is not None)
+        for key, translation in i18n.ENGLISH.items():
+            if "{" in key or "{" in translation:
+                self.assertEqual(fields(key), fields(translation), key)
+
     def test_english_catalog_covers_embedded_and_tracker_strings(self):
         keys = [
-            "The Pirate Bay", "Искать на The Pirate Bay", "Назад на 10 с",
-            "Аудио и субтитры", "Аудиодорожки не найдены", "Открыть поиск на RuTracker",
+            "The Pirate Bay", "Назад на 10 с",
+            "Аудио и субтитры", "Аудиодорожки не найдены", "Искать в интернете",
+            "Настройки и действия", "Скрыть настройки",
             "Подготовка видео", "Сбросить фильтр",
         ]
         for key in keys:

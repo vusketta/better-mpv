@@ -338,6 +338,55 @@ class LibraryTests(unittest.TestCase):
         self.app._reload_library(True)
         self.assertEqual(self.app.libraryCard(1)["episodeCount"], 2)
 
+    def test_index_preserves_order_filters_and_reloads_titles(self):
+        from library_model import LibraryIndex, card_at
+        catalog = LibraryIndex()
+
+        def card(key, title, kind, added):
+            return dict(id=key, displayTitle=title, originalTitle="Original " + key,
+                        folder="Folder " + key, kind=kind, kindLabel=kind, added=added, seasons=[1])
+
+        cards = [card("a", "Zulu", "series", 5), card("b", "Alpha", "movie", 1),
+                 card("c", "alpha", "anime", 2)]
+        self.assertEqual(catalog.select(cards, "library", "  "), [cards[1], cards[2], cards[0]])
+        self.assertEqual(catalog.select(cards, "movie", "alPHa   ORIGINAL"), [cards[1]])
+        self.assertEqual(catalog.select(cards, "series", "folder zUL"), [cards[0]])
+        self.assertEqual(catalog.select(cards, "library", "anime"), [cards[2]])
+        updated = [dict(cards[0], displayTitle="Aardvark"), *cards[1:]]
+        self.assertEqual(catalog.select(updated, "library", "zulu"), [])
+        self.assertEqual(catalog.select(updated, "library", "AARD"), [updated[0]])
+        self.assertNotIn("seasons", card_at(updated, 0))
+        self.assertEqual(updated[0]["seasons"], [1])
+        self.assertEqual(card_at(updated, -1), {})
+
+    def test_card_model_notifies_only_overlapping_changed_positions(self):
+        from library_model import LibraryRows
+        model = LibraryRows(self.app)
+        events = []
+        model.dataChanged.connect(lambda first, last, roles: events.append((first.row(), last.row())))
+        a, b, c = [{"id": name, "seasons": [1]} for name in "abc"]
+        model.update_rows([a, b, c])
+        model.update_rows([a, b, c])
+        self.assertEqual(events, [])
+        model.update_rows([b, a])
+        self.assertEqual(events, [(0, 1)])
+        self.assertEqual(model.rowCount(), 2)
+        self.assertEqual(model.data(model.index(0), model.CardRole), {"id": "b"})
+        model.update_rows([c, a, b])
+        self.assertEqual(events[-1], (0, 0))
+
+    def test_recent_does_not_change_default_library_order(self):
+        app = self.app
+        app._all_views = [
+            dict(id="1", displayTitle="Beta", added=9, kind="series", kindLabel="Series"),
+            dict(id="2", displayTitle="Alpha", added=7, kind="series", kindLabel="Series"),
+            dict(id="3", displayTitle="Gamma", added=7, kind="series", kindLabel="Series"),
+        ]
+        for page, order in (("library", "213"), ("recent", "123"), ("library", "213")):
+            app._page = page
+            app._recompute_library_views()
+            self.assertEqual("".join(app.libraryCard(i)["id"] for i in range(3)), order)
+
     def test_navigation_selection_and_search(self):
         self.add()
         self.app._reload_library(True, True)
@@ -381,11 +430,12 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.messages[-1], "error")
         self.assertFalse(app.journal.retained_movies())
         token = app.prepareDeletion(key)["token"]
-        with patch.object(Path, "unlink", side_effect=PermissionError("busy")):
+        with patch("storage_delete.recycle", side_effect=PermissionError("busy")):
             app.confirmDeletion(token)
         self.assertTrue(video.is_file())
         self.assertFalse(app.journal.retained_movies())
 
+    @patch("storage_delete.recycle", new=Path.unlink)
     def test_retained_movie_survives_restart_and_restores_at_same_path(self):
         app = self.app
         video = self.add("Film", "Example.mkv").resolve()
@@ -417,6 +467,7 @@ class LibraryTests(unittest.TestCase):
             app.playShow(key)
             start.assert_called_once()
 
+    @patch("storage_delete.recycle", new=Path.unlink)
     def test_removal_keeps_history_by_default_and_rejects_restored_movies(self):
         app = self.app
         video = self.add("Film", "Example.mkv").resolve()

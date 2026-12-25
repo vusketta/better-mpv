@@ -12,54 +12,6 @@ Item {
     readonly property bool searchFocused: searchField.activeFocus
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
-    readonly property string trackerQueryText: {
-        let query = app.search.trim()
-        if (query.length > 0) return query
-        if (app.page === 'show' && app.selectedShow && app.selectedShow.id)
-            return String(app.selectedShow.displayTitle || app.selectedShow.folder || '')
-        if (app.page === 'player' && app.playerPanel && app.playerPanel.current)
-            return String(app.playerPanel.current.showTitle || app.playerPanel.current.episodeTitle || '')
-        return ''
-    }
-    readonly property string trackerHintText: trackerQueryText.length > 0
-        ? root.tr('Искать «') + trackerQueryText + root.tr('» на RuTracker')
-        : root.tr('Открыть поиск на RuTracker')
-    readonly property string pirateBayHintText: trackerQueryText.length > 0
-        ? root.tr('Искать «') + trackerQueryText + root.tr('» на The Pirate Bay')
-        : root.tr('Открыть поиск на The Pirate Bay')
-
-    function openPirateBay() {
-        if (app.search.trim().length > 0) {
-            app.openPirateBaySearch(app.search)
-            return
-        }
-        if (app.page === 'show' && app.selectedShow && app.selectedShow.id) {
-            app.openPirateBayForShow(app.selectedShow.id)
-            return
-        }
-        if (app.page === 'player' && app.playerPanel && app.playerPanel.current) {
-            app.openPirateBayForCurrent()
-            return
-        }
-        app.openPirateBaySearch('')
-    }
-
-    function openTracker() {
-        if (app.search.trim().length > 0) {
-            app.openTrackerSearch(app.search)
-            return
-        }
-        if (app.page === 'show' && app.selectedShow && app.selectedShow.id) {
-            app.openTrackerForShow(app.selectedShow.id)
-            return
-        }
-        if (app.page === 'player' && app.playerPanel && app.playerPanel.current) {
-            app.openTrackerForCurrent()
-            return
-        }
-        app.openTrackerSearch('')
-    }
-
     RowLayout {
         anchors.left: parent.left
         anchors.right: parent.right
@@ -111,33 +63,10 @@ Item {
             onClicked: root.foldersRequested()
         }
 
-        UiButton {
-            id: trackerButton
+        ExternalSearch {
             visible: root.libraryPage
             Layout.preferredHeight: 42
-            implicitHeight: 42
-            glyph: 'open_in_new'
-            text: 'RuTracker'
-            Accessible.name: root.trackerHintText
-            ToolTip.visible: hovered
-            ToolTip.delay: 450
-            ToolTip.text: root.trackerHintText
-            onClicked: root.openTracker()
-        }
-
-        UiButton {
-            id: pirateBayButton
-            objectName: 'pirateBayButton'
-            visible: root.libraryPage
-            Layout.preferredHeight: 42
-            implicitHeight: 42
-            glyph: 'open_in_new'
-            text: root.width >= 1180 ? 'The Pirate Bay' : ''
-            Accessible.name: root.pirateBayHintText
-            ToolTip.visible: hovered
-            ToolTip.delay: 450
-            ToolTip.text: root.pirateBayHintText
-            onClicked: root.openPirateBay()
+            compact: root.width < 1020
         }
 
         // Поиск по всей библиотеке

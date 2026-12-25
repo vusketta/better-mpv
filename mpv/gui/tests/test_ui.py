@@ -85,7 +85,7 @@ class WindowTests(unittest.TestCase):
         self.engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1] / "qml" / "Main.qml")))
         self.assertTrue(self.engine.rootObjects(), self.messages)
         self.window = self.engine.rootObjects()[0]
-        self.window.resize(1020, 700)
+        self.window.resize(1020, min(700, self.window.minimumHeight()))
         QTest.qWait(40)
 
     def tearDown(self):
@@ -154,6 +154,107 @@ class WindowTests(unittest.TestCase):
                  if str(item.property("objectName") or "").startswith("theme-")]
         self.assertEqual(len(names), len(app.theme.themes))
         self.assertIn("theme-midnight", names)
+
+    def test_settings_keyboard_focus_and_scaling(self):
+        import i18n
+        self.addCleanup(i18n.set_language, "ru")
+        app = self.app
+        app.navigate("settings")
+        QTest.qWait(80)
+        def key(code):
+            QTest.keyClick(self.window, code)
+            QTest.qWait(45)
+
+        def focused(name):
+            item = self.window.activeFocusItem()
+            self.assertIsNotNone(item)
+            self.assertEqual(item.objectName(), name)
+            point = item.mapToScene(item.boundingRect().topLeft())
+            self.assertGreaterEqual(point.x(), -1)
+            self.assertGreaterEqual(point.y(), -1)
+            self.assertLessEqual(point.y() + item.height(), self.window.height() + 1)
+            self.assertLessEqual(point.x() + item.width(), self.window.width() + 1)
+            return item
+
+        native = self.qt.platformName() == "windows"
+        for w, h, lang in ((1020, 700, "ru"), (1400, 900, "en")):
+            if native:
+                available = self.window.screen().availableGeometry()
+                w, h = min(w, available.width() - 24), min(h, available.height() - 48)
+            self.window.resize(w, h)
+            QTest.qWait(50)
+            self.assertEqual((self.window.width(), self.window.height()), (w, h))
+            if "QT_SCALE_FACTOR" in os.environ and not native:
+                self.assertAlmostEqual(self.window.devicePixelRatio(), float(os.environ["QT_SCALE_FACTOR"]), places=2)
+            app.setLanguage(lang)
+            QTest.qWait(100)
+            self.window.requestActivate()
+            tab = self.find("objectName", "settings-tab-0")
+            tab.forceActiveFocus(Qt.TabFocusReason)
+            key(Qt.Key_Right)
+            focused("settings-tab-1")
+            key(Qt.Key_Right)
+            focused("settings-tab-2")
+            key(Qt.Key_Down)
+            focused("setting-continuePage")
+            for _ in range(13):
+                key(Qt.Key_Down)
+            focused("setting-sleep")
+            old = app.features["sleep"]
+            key(Qt.Key_Space)
+            self.assertEqual(app.features["sleep"], not old)
+            key(Qt.Key_Return)
+            self.assertEqual(app.features["sleep"], old)
+            self.find("objectName", "settings-tab-2").forceActiveFocus(Qt.TabFocusReason)
+            key(Qt.Key_Right)
+            focused("settings-tab-3")
+            key(Qt.Key_Down)
+            focused("theme-cinema")
+            key(Qt.Key_Right)
+            focused("theme-graphite")
+            key(Qt.Key_Left)
+            key(Qt.Key_Up)
+            focused("settings-tab-3")
+            if lang == "en":
+                self.find("text", "Cinema poster")
+            key(Qt.Key_Right)
+            focused("settings-tab-0")
+            key(Qt.Key_Down)
+            focused("setting-autoplay")
+            key(Qt.Key_Tab)
+            focused("setting-resume")
+            key(Qt.Key_Space)
+            key(Qt.Key_Down)
+            focused("setting-tracks")
+            key(Qt.Key_Up)
+            focused("setting-resume")
+            key(Qt.Key_Space)
+            key(Qt.Key_Up)
+            focused("setting-autoplay")
+            key(Qt.Key_Up)
+            focused("settings-tab-0")
+
+    def test_english_notifications_and_progress(self):
+        import i18n
+        import viewmodel
+        self.addCleanup(i18n.set_language, "ru")
+        self.app.setLanguage("en")
+        messages = []
+        self.app.toast.connect(lambda message, kind: messages.append(message))
+        self.app.saveManualEntry("", "movie", "", "", False)
+        self.assertEqual(messages, ["Enter a title"])
+        providers, _ = viewmodel.build_providers(None)
+        self.assertNotRegex(str(providers), "[А-Яа-я]")
+        for theme in self.app.theme.themes:
+            self.assertNotRegex(i18n.tr(theme["description"]), "[А-Яа-я]")
+        data = dict(active_label="S01E01", active_path=self.first, resume_kind="continue",
+                    resume_path=self.first, position=120, duration=750, remaining=630)
+        result = viewmodel.build_progress_model({"progress": data})
+        self.assertEqual(result["primaryLabel"], "Resume · S01E01")
+        self.assertNotRegex(str(result), "[А-Яа-я]")
+        self.app.setLanguage("ru")
+        self.assertEqual(viewmodel.build_progress_model({"progress": data})["primaryLabel"],
+                         "Продолжить · S01E01")
 
     def test_settings_toggles_and_subtitle_preview(self):
         app = self.app
@@ -287,6 +388,7 @@ class WindowTests(unittest.TestCase):
         self.click(self.find("section", "stats"))
         self.find("text", "Календарь просмотра")
         self.click(self.find("section", "player"))
+        self.click(self.find("text", "Настройки и действия"))
         self.click(self.find("text", "Автопереход"))
         self.assertFalse(app.autoplay)
 
@@ -710,6 +812,53 @@ class WindowTests(unittest.TestCase):
         self.click(self.find("section", "library"))
         self.assertEqual(self.app.page, "player")
 
+    def test_embedded_keys_and_countdown(self):
+        self.raw.update(embedded=True, night={"seconds": 0})
+        self.app._sync_player()
+        self.app.navigate("player")
+        QTest.qWait(70)
+        self.window.requestActivate()
+        QTest.qWait(30)
+        self.commands.clear()
+        QTest.keyClick(self.window, Qt.Key_F11)
+        QTest.qWait(40)
+        self.assertTrue(self.window.property("cinema"))
+        QTest.keyPress(self.window, Qt.Key_H)
+        QTest.keyRelease(self.window, Qt.Key_H)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(50)
+        self.assertFalse(self.window.property("cinema"))
+        QTest.keyClick(self.window, Qt.Key_B)
+        self.assertEqual([cmd for cmd in self.commands if cmd[0].startswith("key")],
+                         [("keydown", {"key": "h"}), ("keyup", {"key": "h"}),
+                          ("keypress", {"key": "b"})])
+        self.raw.update(idle=True, path="", night={"seconds": 7, "label": "S02E01"})
+        self.app._sync_player()
+        self.app._observe_playback()
+        QTest.qWait(40)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.keyClick(self.window, Qt.Key_Return)
+        self.assertEqual(self.commands[-2:], [("night-cancel", {}), ("night-play", {})])
+
+    def test_embedded_tracks_expand_from_transport(self):
+        self.raw.update(embedded=True, tracks=[
+            {"id": 2, "type": "audio", "lang": "ru", "title": "First"},
+            {"id": 4, "type": "sub", "lang": "en", "selected": True},
+        ])
+        self.app._sync_player()
+        self.app.navigate("player")
+        video = self.find("objectName", "videoSlot")
+        for width, height in ((1020, 700), (1400, 900)):
+            self.window.resize(width, height)
+            QTest.qWait(40)
+            self.assertAlmostEqual(video.width() / video.height(), 16 / 9, delta=0.02)
+        tracks = self.find("objectName", "video-tracks")
+        picker = self.window.findChild(QObject, "embeddedTrackPicker")
+        self.assertIsNotNone(picker)
+        self.assertFalse(picker.isVisible())
+        self.click(tracks)
+        self.assertTrue(picker.isVisible())
+
     def test_failed_quit_is_reported(self):
         self.app.navigate("player")
         errors = []
@@ -757,39 +906,66 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(self.app.rescanBusy or self.app.refreshBusy)
         self.assertEqual(self.app.libraryCard(0)["folder"], "Sample 13")
 
-    def test_rutracker_search_actions(self):
+    def test_external_search_menu(self):
         app = self.app
         calls = []
+
+        def menu():
+            name = "showExternalSearch" if app.page == "show" else "libraryExternalSearch"
+            self.click(self.find("objectName", name))
+
         with patch("links.open_url", side_effect=lambda url: calls.append(url) or True):
             app.navigate("continue")
-            QTest.qWait(30)
+            QTest.qWait(50)
+            menu()
+            QTest.keyClick(self.window, Qt.Key_Escape)
+            QTest.qWait(50)
+            self.assertFalse(calls)
+            menu()
             self.click(self.find("text", "RuTracker"))
-            self.assertEqual(calls[-1], "https://rutracker.org/forum/tracker.php")
-
+            self.assertEqual(calls, ["https://rutracker.org/forum/tracker.php"])
             app.setSearch("Матрица")
-            QTest.qWait(40)
-            self.click(self.find("text", "Искать на RuTracker"))
-            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Матрица"])
-            self.click(self.find("text", "RuTracker"))
-            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Матрица"])
-
+            QTest.qWait(50)
+            menu()
+            QTest.keyClick(self.window, Qt.Key_Down)
+            QTest.keyClick(self.window, Qt.Key_Space)
+            QTest.qWait(50)
+            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["q"], ["Матрица"])
             app.clearSearch()
             show_id = app.latestCard["id"]
             key = app.tmdb.cache_key(app._built_by_id[show_id])
             app.tmdb._meta["shows"][key] = {"title": "Настоящее шоу", "updated": int(time.time())}
             app._rebuild_views_only()
             app.openShow(show_id)
-            QTest.qWait(40)
-            self.click(self.find("text", "Искать на RuTracker"))
+            QTest.qWait(60)
+            menu()
+            self.click(self.find("text", "RuTracker"))
             self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
-            self.assertFalse(any(
-                item.property("text") == "RuTracker" for item in walk(self.window.contentItem())
-            ))
-
             app.navigate("player")
-            QTest.qWait(40)
-            self.click(self.find("hint", "Искать на RuTracker"))
-            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
+            QTest.qWait(60)
+            self.click(self.find("text", "Настройки и действия"))
+            self.assertFalse(any(item.property("objectName") in ("libraryExternalSearch", "showExternalSearch") or
+                                 item.property("text") in ("RuTracker", "The Pirate Bay")
+                                 for item in walk(self.window.contentItem())))
+
+    def test_external_search_layout_and_language(self):
+        app = self.app
+        app.navigate("library")
+        for width, height, language in ((1020, 700, "ru"), (1400, 900, "en")):
+            self.window.resize(width, height)
+            app.setLanguage(language)
+            QTest.qWait(120)
+            button = self.find("objectName", "libraryExternalSearch")
+            self.assertEqual(button.property("text"), "" if width == 1020 else "Search the web")
+            self.assertGreaterEqual(button.width(), 40)
+            self.click(button)
+            for site in ("RuTracker", "The Pirate Bay"):
+                item = self.find("text", site)
+                point = item.mapToScene(item.boundingRect().center())
+                self.assertTrue(0 < point.x() < width and 0 < point.y() < height)
+            QTest.keyClick(self.window, Qt.Key_Escape)
+            QTest.qWait(70)
+            self.assertTrue(button.hasActiveFocus())
 
     def test_topbar_library_controls_only_in_media_library(self):
         app = self.app
@@ -798,7 +974,7 @@ class WindowTests(unittest.TestCase):
             return any(item.property(key) == value for item in walk(self.window.contentItem()))
 
         controls = (
-            ("text", "RuTracker"),
+            ("objectName", "libraryExternalSearch"),
             ("placeholderText", "Поиск по библиотеке"),
             ("hint", "Обновить данные"),
         )
@@ -1197,7 +1373,8 @@ class WindowTests(unittest.TestCase):
         self.click(self.find("objectName", "history-open-1"))
         self.assertEqual(app.page, "show")
 
-    def test_storage_confirmation_and_permanent_delete(self):
+    @patch("storage_delete.recycle", new=Path.unlink)
+    def test_storage_confirmation_and_recycle(self):
         app = self.app
         app.navigate("storage")
         QTest.qWait(60)
@@ -1219,6 +1396,7 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(other.exists())
         self.assertNotIn(key, app._built_by_id)
 
+    @patch("storage_delete.recycle", new=Path.unlink)
     def test_retained_movie_removal_and_english_ui(self):
         import i18n
         self.addCleanup(i18n.set_language, "ru")

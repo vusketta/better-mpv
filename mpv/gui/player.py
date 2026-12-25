@@ -91,8 +91,8 @@ class MpvIpc:
                     err = ctypes.get_last_error()
                     if time.monotonic() >= deadline:
                         if err == _ERROR_SEM_TIMEOUT:
-                            raise PipeBusyError("Не удалось подключиться к mpv: канал занят")
-                        raise IpcError(f"Не удалось подключиться к mpv: ошибка {err}")
+                            raise PipeBusyError(tr('Не удалось подключиться к mpv: канал занят'))
+                        raise IpcError(tr('Не удалось подключиться к mpv: ошибка {}').format(err))
                     time.sleep(0.05)
                     continue
             try:
@@ -100,7 +100,7 @@ class MpvIpc:
                 break
             except OSError as exc:
                 if time.monotonic() >= deadline:
-                    raise IpcError(f"Не удалось подключиться к mpv: {exc}") from exc
+                    raise IpcError(tr('Не удалось подключиться к mpv: {}').format(exc)) from exc
                 time.sleep(0.05)
         self._reader = threading.Thread(target=self._read_loop, name=f"ipc-{self.name}-reader", daemon=True)
         self._reader.start()
@@ -199,7 +199,7 @@ class MpvIpc:
         # Отдельный JSON и request_id для каждой команды, общая запись и срок ожидания.
         with self._pending_lock:
             if self.closed.is_set() or self._file is None:
-                raise IpcError("Канал mpv закрыт")
+                raise IpcError(tr('Канал mpv закрыт'))
             first = self._counter + 1
             self._counter += len(commands)
             slots = {first + i: {"event": threading.Event(), "response": None}
@@ -223,14 +223,14 @@ class MpvIpc:
             responses = []
             for slot in slots.values():
                 if not slot["event"].wait(max(0.0, deadline - time.monotonic())):
-                    raise IpcError("Истекло время ожидания ответа mpv")
+                    raise IpcError(tr('Истекло время ожидания ответа mpv'))
                 if slot["response"] is None:
-                    raise IpcError("Соединение с mpv прервано")
+                    raise IpcError(tr('Соединение с mpv прервано'))
                 responses.append(slot["response"])
             return responses
         except (OSError, ValueError) as exc:
             self._mark_closed()
-            raise IpcError("Не удалось отправить команду mpv") from exc
+            raise IpcError(tr('Не удалось отправить команду mpv')) from exc
         finally:
             with self._pending_lock:
                 for key in slots:
@@ -281,7 +281,7 @@ def resolve_mpv_exe(configured: str | None = None) -> str:
             return found
     if candidate:
         return candidate
-    raise PlayerError("mpv.exe не найден (укажите --mpv-exe или добавьте mpv в PATH)")
+    raise PlayerError(tr('mpv.exe не найден (укажите --mpv-exe или добавьте mpv в PATH)'))
 
 
 def default_state() -> dict[str, Any]:
@@ -472,7 +472,7 @@ class PlayerManager:
                     # Оставляем его адрес для следующей попытки.
                     ipc.close()
                     if launching and not is_external:
-                        raise PlayerError("mpv не ответил. Повторите попытку подключения.") from exc
+                        raise PlayerError(tr('mpv не ответил. Повторите попытку подключения.')) from exc
                     continue
             return False
 
@@ -525,7 +525,7 @@ class PlayerManager:
         if self.video_handle is not None:
             handle = self.video_handle
             if not isinstance(handle, int) or isinstance(handle, bool) or not 0 < handle <= 0xFFFFFFFF:
-                raise PlayerError('Недоступна область видео')
+                raise PlayerError(tr('Недоступна область видео'))
             args.extend([f'--wid={handle}', '--fullscreen=no', '--osc=no',
                          '--input-cursor=no', '--input-vo-keyboard=no'])
         return args
@@ -533,7 +533,7 @@ class PlayerManager:
     def launch(self) -> dict[str, Any]:
         with self._lock:
             if self._closed.is_set():
-                raise PlayerError("Центр управления закрывается")
+                raise PlayerError(tr('Центр управления закрывается'))
             if self._ipc is not None and not self._ipc.closed.is_set():
                 if self.video_handle is None or self._process is not None:
                     return self.state()
@@ -560,7 +560,7 @@ class PlayerManager:
                     creationflags=creationflags,
                 )
             except OSError as exc:
-                raise PlayerError(f"Не удалось запустить mpv: {exc}") from exc
+                raise PlayerError(tr('Не удалось запустить mpv: {}').format(exc)) from exc
 
             # Сохранить канал до длительного ожидания IPC, в том числе если
             # центр закрывают прямо во время запуска плеера.
@@ -579,7 +579,7 @@ class PlayerManager:
                     process.terminate()
                 except OSError:
                     pass
-                raise PlayerError(f"mpv запущен, но IPC недоступен: {exc}") from exc
+                raise PlayerError(tr('mpv запущен, но IPC недоступен: {}').format(exc)) from exc
 
             self._process = process
             self._ipc = ipc
@@ -768,13 +768,13 @@ class PlayerManager:
     def _require_ipc(self) -> MpvIpc:
         ipc = self._ipc
         if ipc is None or ipc.closed.is_set():
-            raise PlayerError("mpv не запущен")
+            raise PlayerError(tr('mpv не запущен'))
         return ipc
 
     def play(self, path: str, position: float = 0.0, autoplay: bool = True) -> dict[str, Any]:
         path = str(path or "")
         if not path or not os.path.isfile(path):
-            raise PlayerError("Файл не найден")
+            raise PlayerError(tr('Файл не найден'))
         self.launch()
         with self._lock:
             ipc = self._require_ipc()
@@ -796,7 +796,7 @@ class PlayerManager:
                             break
                     time.sleep(0.08)
                 if not loaded:
-                    raise PlayerError("mpv не открыл файл вовремя")
+                    raise PlayerError(tr('mpv не открыл файл вовремя'))
 
                 target = max(0.0, _number(position))
                 duration = float(last_state.get("duration") or 0.0)
@@ -813,7 +813,7 @@ class PlayerManager:
             except PlayerError as exc:
                 if not isinstance(exc, IpcError):
                     raise
-                raise PlayerError(f"Ошибка управления mpv: {exc}") from exc
+                raise PlayerError(tr('Ошибка управления mpv: {}').format(exc)) from exc
 
     @staticmethod
     def _check_path(ipc: MpvIpc, path: str | None) -> None:
@@ -821,11 +821,11 @@ class PlayerManager:
         # файл на момент нажатия с самим плеером.
         current = ipc.get_property("path")
         if not path or not isinstance(current, str) or not current:
-            raise PlayerError("Файл в плеере уже сменился")
+            raise PlayerError(tr('Файл в плеере уже сменился'))
         if path == current:
             return
         if "://" in path or os.path.normcase(os.path.normpath(path)) != os.path.normcase(os.path.normpath(current)):
-            raise PlayerError("Файл в плеере уже сменился")
+            raise PlayerError(tr('Файл в плеере уже сменился'))
 
     def command(self, action: str, params: dict[str, Any] | None = None, *,
                 expected_path: str | None = None) -> dict[str, Any]:
@@ -834,7 +834,7 @@ class PlayerManager:
             path = self._state.get("path") if expected_path is None else expected_path
         with self._lock:
             if self._closed.is_set():
-                raise PlayerError("Центр управления закрывается")
+                raise PlayerError(tr('Центр управления закрывается'))
             ipc = self._require_ipc()
             try:
                 if action in FILE_ACTIONS:
@@ -843,7 +843,7 @@ class PlayerManager:
                 time.sleep(0.04)
                 return self._refresh_now(ipc)
             except IpcError as exc:
-                raise PlayerError(f"Команда «{action}» не выполнена: {exc}") from exc
+                raise PlayerError(tr('Команда «{}» не выполнена: {}').format(action, exc)) from exc
 
     def set_media_title(self, expected_path: str, title: str) -> bool:
         """Показать реальное название файла в mpv (окно, uosc, media-title).
@@ -873,8 +873,8 @@ class PlayerManager:
     def _dispatch(self, ipc: MpvIpc, action: str, params: dict[str, Any]) -> None:
         if action == "language":
             self._send_language(ipc)
-        elif action == "keypress":
-            ipc.command(["keypress", str(params.get("key") or "")])
+        elif action in ("keypress", "keydown", "keyup"):
+            ipc.command([action, str(params.get("key") or "")])
         elif action == "play_pause":
             ipc.command(["cycle", "pause"])
         elif action == "pause":
@@ -893,7 +893,7 @@ class PlayerManager:
         elif action == "audio":
             track_id = int(_number(params.get("id"), 0))
             if track_id <= 0:
-                raise PlayerError("Некорректная аудиодорожка")
+                raise PlayerError(tr('Некорректная аудиодорожка'))
             ipc.command(["set_property", "aid", track_id])
         elif action == "subtitle":
             raw_id = params.get("id")
@@ -902,7 +902,7 @@ class PlayerManager:
             else:
                 track_id = int(_number(raw_id, 0))
                 if track_id <= 0:
-                    raise PlayerError("Некорректная дорожка субтитров")
+                    raise PlayerError(tr('Некорректная дорожка субтитров'))
                 ipc.command(["set_property", "sid", track_id])
                 ipc.command(["set_property", "sub-visibility", True])
         elif action == "night_plan":
@@ -920,11 +920,11 @@ class PlayerManager:
             filters = ipc.get_property("af")
             enable = params["enabled"]
             if enable and _has_label(filters, self.settings.get("comfort", {}).get("night_filter_label") or "night_mode"):
-                raise PlayerError("Сначала отключите ночной режим")
+                raise PlayerError(tr('Сначала отключите ночной режим'))
             if enable != _has_label(filters, LEVEL_LABEL):
                 ipc.command(["af", "add" if enable else "remove", LEVEL_FILTER if enable else "@" + LEVEL_LABEL])
                 if _has_label(ipc.get_property("af"), LEVEL_LABEL) != enable:
-                    raise PlayerError("mpv не применил нормализацию")
+                    raise PlayerError(tr('mpv не применил нормализацию'))
         elif action == "sub_delay":
             ipc.command(["set_property", "file-local-options/sub-delay", str(params["delay"])])
         elif action == "sub_style":
@@ -940,7 +940,7 @@ class PlayerManager:
         elif action == "next_episode":
             ipc.command(["script-message", "next-episode"])
         else:
-            raise PlayerError(f"Неизвестное действие: {action}")
+            raise PlayerError(tr('Неизвестное действие: {}').format(action))
 
     def clear_osd(self) -> bool:
         """Убрать OSD-сообщение в подключённом mpv (например, зависшее от старого скрипта)."""
@@ -993,7 +993,7 @@ class PlayerManager:
             try:
                 if process is None:
                     if not ipc.closed.wait(2.5):
-                        raise PlayerError("Не удалось закрыть mpv")
+                        raise PlayerError(tr('Не удалось закрыть mpv'))
                 else:
                     # Канал может закрыться до сохранения состояния и выхода mpv.
                     try:
@@ -1003,7 +1003,7 @@ class PlayerManager:
                         process.wait(timeout=2.0)
             except (PlayerError, OSError, subprocess.TimeoutExpired) as exc:
                 self._expected_exit = False
-                raise PlayerError("Не удалось закрыть mpv") from exc
+                raise PlayerError(tr('Не удалось закрыть mpv')) from exc
             if self._ipc is ipc:
                 self._disconnect_locked(ipc)
 

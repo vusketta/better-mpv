@@ -6,11 +6,13 @@ import 'theme.js' as T
 ApplicationWindow {
     id: win
     visible: true
-    width: 1400
-    height: 900
+    // Reserve room for the Windows frame on high-DPI displays.
+    readonly property int availableHeight: Screen.desktopAvailableHeight || 948
+    width: Math.min(1400, (Screen.desktopAvailableWidth || 1424) - 24)
+    height: Math.min(900, availableHeight - 48)
     minimumWidth: 1020
-    minimumHeight: 700
-    title: 'BetterMPV — Центр управления'
+    minimumHeight: Math.min(700, availableHeight - 48)
+    title: app.translations['BetterMPV — Центр управления'] || 'BetterMPV — Центр управления'
     color: app.theme.colors.bg
 
     FontLoader { source: Qt.resolvedUrl('media/manrope.ttf') }
@@ -44,9 +46,26 @@ ApplicationWindow {
             controlsShown = true
             if (restoreMaximized) showMaximized()
             else showNormal()
+            if (live && pages.item && pages.item.focusVideo) pages.item.focusVideo()
         }
     }
-    onLiveChanged: if (!live) setCinema(false)
+    // EOF and the Lua countdown arrive through separate Qt signals.
+    Timer {
+        id: leaveCinema
+        interval: 600
+        onTriggered: if (!win.live && !app.countdown.seconds) win.setCinema(false)
+    }
+    function syncCinema() {
+        if (!cinema) return
+        if (app.page !== 'player') setCinema(false)
+        else if (live || app.countdown.seconds) leaveCinema.stop()
+        else leaveCinema.restart()
+    }
+    onLiveChanged: syncCinema()
+    Connections {
+        target: app
+        function onCountdownChanged() { win.syncCinema() }
+    }
 
     readonly property bool compactSidebar: width < 1140
     readonly property int sideWidth: compactSidebar ? 72 : 268
@@ -71,26 +90,38 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequences: ['Return', 'Enter']
+        enabled: !!app.countdown.seconds && !folders.visible && !bar.searchFocused
+        onActivated: app.countdownAction(true)
+    }
+    Shortcut {
         sequence: 'Esc'
-        enabled: !win.cinema && app.search.length > 0 && !app.playerBusy && !folders.visible
+        enabled: !!app.countdown.seconds && !folders.visible && !bar.searchFocused
+        onActivated: app.countdownAction(false)
+    }
+    Shortcut {
+        sequence: 'Esc'
+        enabled: !win.cinema && (!app.countdown.seconds || bar.searchFocused) && app.search.length > 0 && !app.playerBusy && !folders.visible
         onActivated: app.clearSearch()
     }
 
     Shortcut {
         sequence: 'Esc'
-        enabled: win.cinema
+        enabled: win.cinema && !app.countdown.seconds
         onActivated: {
             if (win.tracksOpen) win.tracksOpen = false
             else win.setCinema(false)
         }
     }
     Shortcut {
-        sequences: ['F11', 'F']
+        sequences: ['F11', 'F', 'А']
+        autoRepeat: false
         enabled: win.live && !!win.videoTarget && (win.cinema || !bar.searchFocused)
         onActivated: win.setCinema(!win.cinema)
     }
     Shortcut {
         sequence: 'Space'
+        autoRepeat: false
         enabled: win.live && !!win.videoTarget && (win.cinema || !bar.searchFocused)
         onActivated: app.togglePause()
     }
@@ -133,6 +164,7 @@ ApplicationWindow {
     component ScrollingPage: Flickable {
         id: scroller
         required property Component page
+        function focusVideo() { content.item?.focusVideo() }
         readonly property Item videoSlot: content.item?.videoSlot ?? null
         readonly property bool videoBlocked: !!content.item?.videoBlocked
         clip: true
@@ -290,9 +322,6 @@ ApplicationWindow {
     Connections {
         target: app
         function onToast(text, kind) { toast.show(text, kind) }
-        function onLanguageChanged() {
-            win.title = app.translations['BetterMPV — Центр управления'] || 'BetterMPV — Центр управления'
-        }
     }
 
     onClosing: function (close) {

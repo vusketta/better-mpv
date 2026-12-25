@@ -101,11 +101,10 @@ local function launch_gui()
     ensure_ipc()
     notify_launch()
 
-    -- cmd /c start запускает pythonw отдельно от mpv и сразу возвращает
-    -- управление, поэтому окно центра не зависит от жизненного цикла mpv.
     local result, err = mp.command_native({
         name = "subprocess",
-        args = { "cmd.exe", "/d", "/c", "start", "", "/B", python, script },
+        args = { python, "-B", script },
+        detach = true,
         playback_only = false,
         capture_stdout = false,
         capture_stderr = false,

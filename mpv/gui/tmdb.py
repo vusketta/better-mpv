@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from i18n import tr
 from config import parse_float, parse_int
 
 TMDB_BASE = "https://api.themoviedb.org/3"
@@ -436,7 +437,7 @@ class MetadataService:
             return []
         token = self._token()
         if not token:
-            raise ProviderError("Токен TMDB не найден")
+            raise ProviderError(tr('Токен TMDB не найден'))
         category = "movie" if kind == "movie" else "tv"
         headers = {"Authorization": "Bearer " + token}
         results: list[dict[str, Any]] = []
@@ -474,29 +475,29 @@ class MetadataService:
             if results:
                 break
         if not results and errors:
-            raise ProviderError(errors[-1] or "Не удалось выполнить поиск в TMDB")
+            raise ProviderError(errors[-1] or tr('Не удалось выполнить поиск в TMDB'))
         return results
 
     def bind_override(self, show: dict[str, Any], tmdb_id: int, title: str = "") -> dict[str, Any]:
         tmdb_id = parse_int(tmdb_id, 0)
         if tmdb_id <= 0:
-            raise ProviderError("Выберите результат поиска TMDB")
+            raise ProviderError(tr('Выберите результат поиска TMDB'))
         key = self.cache_key(show)
         override_key = self._base_key(show)
         title = str(title or "").strip()
         token = self._token()
         if not token:
-            raise ProviderError("Токен TMDB не найден")
+            raise ProviderError(tr('Токен TMDB не найден'))
         category = "movie" if show.get("kind") == "movie" else "tv"
         with self._lock:
             previous = dict(self._overrides[override_key]) if override_key in self._overrides else None
             self._overrides[override_key] = {"tmdb_id": tmdb_id, "title": title}
         try:
             if self._fetch_details(tmdb_id, token, category) is None:
-                raise ProviderError("Не удалось получить данные выбранного тайтла в TMDB")
+                raise ProviderError(tr('Не удалось получить данные выбранного тайтла в TMDB'))
             result = self._fetch_metadata(show, self._epoch)
             if not result:
-                raise ProviderError("Не удалось загрузить метаданные из TMDB")
+                raise ProviderError(tr('Не удалось загрузить метаданные из TMDB'))
             with self._lock:
                 self._meta["shows"][key] = result
                 self._meta["episode_ratings"].pop(key, None)
@@ -518,7 +519,7 @@ class MetadataService:
                 self._save_overrides()
             if isinstance(exc, ProviderError):
                 raise
-            raise ProviderError("Не удалось применить привязку TMDB") from exc
+            raise ProviderError(tr('Не удалось применить привязку TMDB')) from exc
 
     def set_override_title(self, show: dict[str, Any], title: str) -> dict[str, Any]:
         key = self.cache_key(show)

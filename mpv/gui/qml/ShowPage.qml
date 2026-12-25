@@ -111,20 +111,8 @@ ListView {
                 text: page.tr('Коллекции'); glyph: 'collections_bookmark'
                 onClicked: groups.open()
             }
+            ExternalSearch { visible: page.hasShow; showId: page.show.id || '' }
             Collections { id: groups; showKey: page.show.id || '' }
-            UiButton {
-                visible: page.hasShow
-                glyph: 'open_in_new'
-                text: page.tr('Искать на RuTracker')
-                onClicked: app.openTrackerForShow(page.show.id)
-            }
-            IconButton {
-                objectName: 'pirateBayShowButton'
-                visible: page.hasShow
-                glyph: 'open_in_new'
-                hint: page.tr('Искать на The Pirate Bay')
-                onClicked: app.openPirateBayForShow(page.show.id)
-            }
             UiButton {
                 visible: page.hasShow && !(page.show && page.show.manual)
                 glyph: 'edit'

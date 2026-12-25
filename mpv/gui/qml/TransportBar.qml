@@ -170,7 +170,7 @@ RowLayout {
     }
     TransportButton {
         objectName: 'video-tracks'
-        visible: bar.expanded
+        visible: app.embeddedVideo
         glyph: 'subtitles'
         hint: bar.tr('Аудио и субтитры')
         ink: bar.host && bar.host.tracksOpen ? app.theme.colors.accent : app.theme.colors.ink

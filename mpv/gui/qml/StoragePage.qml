@@ -10,6 +10,7 @@ ListView {
     property bool byQuality: false
     readonly property var breakdown: byQuality ? report.qualities : report.groups
     model: report.rows
+    cacheBuffer: 0
     reuseItems: true; clip: true; spacing: 7; bottomMargin: 24
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar {}
@@ -165,6 +166,7 @@ ListView {
             ListView {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(150, contentHeight)
+                cacheBuffer: 0
                 clip: true; spacing: 4
                 model: removal.selection.files || []
                 ScrollBar.vertical: ScrollBar {}
@@ -186,8 +188,8 @@ ListView {
             }
             Copy {
                 color: app.theme.colors.danger; font.pixelSize: 14
-                text: app.translations['Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.']
-                    || (app.translations['Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.'] || 'Эти видео будут удалены навсегда, без корзины. Остальные файлы и папки останутся на диске.')
+                text: app.translations['Видео будут перемещены в корзину Windows. Если корзина недоступна, операция остановится.']
+                    || (app.translations['Видео будут перемещены в корзину Windows. Если корзина недоступна, операция остановится.'] || 'Видео будут перемещены в корзину Windows. Если корзина недоступна, операция остановится.')
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
@@ -200,7 +202,7 @@ ListView {
                 }
                 UiButton {
                     objectName: 'confirm-delete'
-                    text: app.translations['Удалить навсегда'] || 'Удалить навсегда'
+                    text: app.translations['В корзину'] || 'В корзину'
                     ink: app.theme.colors.danger
                     enabled: !!removal.selection.token && !app.playerBusy && !app.rescanBusy
                     onClicked: {

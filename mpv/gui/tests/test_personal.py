@@ -58,14 +58,17 @@ class PersonalTests(unittest.TestCase):
         self.assertTrue(app.editCollection("create", "", "Synthetic"))
         self.assertFalse(app.editCollection("create", "", "synthetic"))
         self.assertTrue(app.editCollection("toggle", "Synthetic", self.key))
+        app.journal.save("features", {"probe": True, "online": False})
         app = self.open()
+        self.assertFalse(app.features["online"])
         for field, value in dict(year="2019", genre="Test genre", rating="8+", status="Не начато",
-                                 quality="1080p", collection="Synthetic").items():
+                                 collection="Synthetic").items():
             app.setFilter(field, value)
         self.assertEqual(app.librarySize, 1)
         app.setFilter("quality", "480p")
-        self.assertEqual(app.librarySize, 0)
-        app.setFilter("quality", "2160p")
+        self.assertNotIn("quality", app.filters)
+        self.assertNotIn("probe", app.features)
+        self.assertEqual(app.librarySize, 1)
         self.assertTrue(app.editCollection("rename", "Synthetic", "Other"))
         self.assertEqual(app.filters["collection"], "Other")
         self.assertEqual(app.librarySize, 1)
@@ -330,6 +333,99 @@ class PersonalTests(unittest.TestCase):
         app._reload_library()
         self.assertTrue(app.history["rows"])
         self.assertEqual(app._resume_target(self.paths[0])[0],4)
+
+    def test_incomplete_backup_and_failed_safety_copy_preserve_state(self):
+        app = self.app
+        app.setTheme("discord")
+        app.markProgress(self.key, self.paths[0], 1, True)
+        target = self.root / "backup.json"
+        original = app.journal.backup_data()
+        self.assertTrue(original["progress"])
+        for section in ("progress", "options", "manual", "sessions"):
+            broken = original.copy()
+            del broken[section]
+            target.write_text(json.dumps(broken))
+            self.assertFalse(app.previewBackup(str(target)))
+            self.assertFalse(app.importBackup(str(target)))
+            self.assertEqual(app.journal.backup_data()["progress"], original["progress"])
+        broken = dict(original, options={"collections": {"Example": "bad"}})
+        target.write_text(json.dumps(broken))
+        self.assertFalse(app.importBackup(str(target)))
+        self.assertTrue(app.exportBackup(str(target)))
+        self.assertTrue(app.previewBackup(str(target)))
+        app.setTheme("cinema")
+        with patch.object(app.backups, "save_before_restore", side_effect=OSError("full")):
+            self.assertFalse(app.importBackup(str(target)))
+        self.assertEqual(app.journal.options["theme"], "cinema")
+        self.assertTrue(app.importBackup(str(target)))
+        self.assertTrue(app.importBackup(str(target)))
+        self.assertEqual(app.theme.themeId, "discord")
+        copies = list((app.journal.path.parent / "backups").glob("*.json"))
+        self.assertEqual(len(copies), 2)
+        self.assertIn("cinema", [json.loads(p.read_bytes())["options"]["theme"] for p in copies])
+
+    def test_backup_preview_cannot_replace_data_with_changed_file(self):
+        app = self.app
+        target = self.root / "preview.json"
+        app.setTheme("discord")
+        self.assertTrue(app.exportBackup(str(target)))
+        self.assertIn("0", app.previewBackup(str(target)))
+        payload = json.loads(target.read_bytes())
+        payload["options"]["theme"] = "cinema"
+        target.write_text(json.dumps(payload))
+        self.assertFalse(app.importBackup(str(target)))
+        self.assertEqual(app.theme.themeId, "discord")
+        self.assertFalse((app.journal.path.parent / "backups").exists())
+
+    def test_export_limits_preserve_existing_destination(self):
+        target = self.root / "existing.json"
+        target.write_bytes(b"old")
+        with patch.object(self.app.backups, "limit", 10):
+            self.assertFalse(self.app.exportBackup(str(target)))
+        with patch("backup.MAX_RECORDS", 0):
+            self.app.markProgress(self.key, self.paths[0], 1, True)
+            self.assertFalse(self.app.exportBackup(str(target)))
+        self.assertEqual(target.read_bytes(), b"old")
+
+    def test_backup_replacement_failure_leaves_no_temporary_copy(self):
+        target = self.root / "backup.json"
+        target.write_bytes(b"previous")
+        old_files = set(self.root.iterdir())
+        with patch("backup.os.replace", side_effect=PermissionError("busy")):
+            with self.assertRaises(PermissionError):
+                self.app.backups.export(target)
+        self.assertEqual(target.read_bytes(), b"previous")
+        self.assertEqual(set(self.root.iterdir()), old_files)
+
+    def test_backup_collection_order_and_round_trip(self):
+        import backup
+        app = self.app
+        members = [f"series-{i}" for i in range(10000)]
+        app.journal.save("collections", {"Large": members})
+        target = self.root / "large.json"
+        app.backups.export(target)
+        self.assertEqual(app.backups.preview(target)[0], 1)
+        app.journal.save("collections", {})
+        app.backups.restore(target)
+        self.assertEqual(app.journal.options["collections"]["Large"], members)
+        payload = app.journal.backup_data()
+        payload["options"]["collections"]["Large"] = ["b", "a", "b"]
+        with self.assertRaises(ValueError):
+            backup.validate_backup(payload)
+        self.assertEqual(app.journal.options["collections"]["Large"], members)
+
+    def test_changed_backup_requires_new_preview_even_on_retry(self):
+        target = self.root / "copy.json"
+        self.app.backups.export(target)
+        self.app.backups.preview(target)
+        target.write_bytes(target.read_bytes() + b" ")
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.app.backups.restore(target)
+        self.assertFalse((self.app.journal.path.parent / "backups").exists())
+        self.app.backups.preview(target)
+        self.app.backups.restore(target)
+        self.assertEqual(len(list((self.app.journal.path.parent / "backups").glob("*.json"))), 1)
 
     def test_backup_export_restore_and_validation(self):
         app = self.app

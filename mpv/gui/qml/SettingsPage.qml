@@ -7,7 +7,18 @@ import 'theme.js' as T
 ColumnLayout {
     id: page
     property int tab: 0
+    readonly property var groups: ({
+        autoplay: page.tr('Серии и продолжение просмотра'), tracks: page.tr('Звук и субтитры'),
+        autoScan: page.tr('Библиотека и метаданные'), record: page.tr('История и прогресс'),
+        continuePage: page.tr('Разделы меню'), filters: page.tr('Библиотека и подборки'),
+        shortcuts: page.tr('Управление плеером')
+    })
+    function selectTab(index) {
+        tab = index
+        tabs.itemAt(index).forceActiveFocus(Qt.TabFocusReason)
+    }
     property string pendingBackup: ''
+    property string backupSummary: ''
     spacing: 16
     readonly property string lang: app.languageId
     function tr(source) { return app.translations[source] || source }
@@ -27,7 +38,6 @@ ColumnLayout {
             ['autoScan', page.tr('Автоматический поиск файлов'), page.tr('Проверять папки во время работы. Можно пересканировать вручную.')],
             ['movie', page.tr('Поддержка фильмов'), page.tr('Сканировать папки фильмов и показывать их в библиотеке.')],
             ['online', page.tr('Загружать данные TMDB'), page.tr('Новые запросы описаний и постеров. Загруженные данные сохранятся.')],
-            ['probe', page.tr('Определять разрешение видео'), page.tr('При фильтрации проверять файлы без меток через ffprobe.')],
             ['record', page.tr('Записывать историю и статистику'), page.tr('При отключении новые сеансы не записываются. Старые остаются.')],
             ['progress', page.tr('Сохранять позицию в центре'), page.tr('Отдельно от истории. Собственные файлы прогресса mpv не меняются.')]
         ],
@@ -37,11 +47,11 @@ ColumnLayout {
             ['history', page.tr('Раздел «История»'), page.tr('Видимость раздела. Запись отключается во вкладке «Данные».')],
             ['stats', page.tr('Раздел «Статистика»'), page.tr('Календарь, итоги и рейтинг по времени просмотра.')],
             ['storage', page.tr('Хранилище'), page.tr('Размеры файлов и распределение места в библиотеке.')],
+            ['series', page.tr('Раздел «Сериалы»'), page.tr('Сериалы останутся во всей библиотеке.')],
+            ['anime', page.tr('Раздел «Аниме»'), page.tr('Аниме останется во всей библиотеке.')],
             ['filters', page.tr('Фильтры'), page.tr('При скрытии активные условия сбрасываются.')],
             ['collections', page.tr('Коллекции'), page.tr('Скрыть или вернуть подборки без потери их состава.')],
             ['marks', page.tr('Ручные отметки'), page.tr('Кнопки изменения прогресса фильма, сериала, сезона и серии.')],
-            ['series', page.tr('Раздел «Сериалы»'), page.tr('Сериалы останутся во всей библиотеке.')],
-            ['anime', page.tr('Раздел «Аниме»'), page.tr('Аниме останется во всей библиотеке.')],
             ['shortcuts', page.tr('Быстрые настройки плеера'), page.tr('Автопереход, стиль, отмотка и нормализация останутся в настройках.')],
             ['night', page.tr('Кнопка «Ночной режим»'), page.tr('Только видимость кнопки. Горячие клавиши mpv не меняются.')],
             ['blur', page.tr('Кнопка «Блюр»'), page.tr('Показывать управление размытием в плеере.')],
@@ -70,21 +80,33 @@ ColumnLayout {
             }
         }
         Item { Layout.fillWidth: true }
+        UiButton { visible: page.tab === 0; objectName: 'subtitle-style'; glyph: 'subtitles'; text: page.tr('Стиль субтитров'); onClicked: editor.open() }
     }
     RowLayout {
         spacing: 8
         Repeater {
-            model: [page.tr('Воспроизведение'), page.tr('Данные'), page.tr('Интерфейс'), (app.translations['Оформление'] || 'Оформление')]
+            id: tabs
+            model: 4
             UiButton {
                 required property int index
-                required property string modelData
                 objectName: 'settings-tab-' + index
-                text: index === 3 ? page.tr('Оформление') : modelData; checked: page.tab === index
-                onClicked: page.tab = index
+                text: page.tr(['Воспроизведение', 'Данные', 'Интерфейс', 'Оформление'][index])
+                checked: page.tab === index
+                Accessible.role: Accessible.PageTab
+                Accessible.selected: checked
+                Accessible.name: text
+                Keys.onLeftPressed: page.selectTab((index + tabs.count - 1) % tabs.count)
+                Keys.onRightPressed: page.selectTab((index + 1) % tabs.count)
+                Keys.onDownPressed: {
+                    if (list.visible) list.focusRow(0, 1)
+                    else if (cards.count) cards.itemAt(0).forceActiveFocus(Qt.TabFocusReason)
+                }
+                Keys.onReturnPressed: page.selectTab(index)
+                Keys.onEnterPressed: page.selectTab(index)
+                onClicked: page.selectTab(index)
             }
         }
         Item { Layout.fillWidth: true }
-        UiButton { visible: page.tab === 0; glyph: 'subtitles'; text: page.tr('Стиль субтитров'); onClicked: editor.open() }
     }
     Rectangle {
         visible: page.tab === 1
@@ -121,6 +143,19 @@ ColumnLayout {
     }
     ListView {
         id: list
+        objectName: 'settings-options'
+        function focusRow(index, step) {
+            while (index >= 0 && index < count) {
+                if (model[index][0] !== 'rewind' || app.features.resume) {
+                    currentIndex = index
+                    positionViewAtIndex(index, ListView.Contain)
+                    if (currentItem) currentItem.forceActiveFocus(Qt.TabFocusReason)
+                    return
+                }
+                index += step
+            }
+            if (index < 0) page.selectTab(page.tab)
+        }
         visible: page.tab !== 3
         Layout.fillWidth: true; Layout.fillHeight: true; clip: true
         model: page.tab < 3 ? page.sections[page.tab] : []
@@ -130,15 +165,27 @@ ColumnLayout {
         onModelChanged: positionViewAtBeginning()
         delegate: Button {
             id: row
+            required property int index
+            objectName: 'setting-' + key
+            focusPolicy: Qt.StrongFocus
+            Keys.onUpPressed: list.focusRow(index - 1, -1)
+            Keys.onDownPressed: list.focusRow(index + 1, 1)
+            Keys.onReturnPressed: click()
+            Keys.onEnterPressed: click()
+            onActiveFocusChanged: if (activeFocus) {
+                list.currentIndex = index
+                list.positionViewAtIndex(index, ListView.Contain)
+            }
             required property var modelData
             readonly property string key: modelData[0]
             readonly property bool on: key === 'autoplay' ? app.autoplay :
                 key === 'rewind' ? app.rewindSeconds > 0 : !!app.features[key]
-            width: list.width - 12; height: Math.max(72, contentItem.implicitHeight + 20)
+            width: list.width - 12; height: Math.max(62, contentItem.implicitHeight + 18)
             padding: 0; hoverEnabled: true
             enabled: key !== 'rewind' || app.features.resume
             opacity: enabled ? 1 : .45
             Accessible.name: modelData[1]
+            Accessible.description: modelData[2]
             Accessible.role: Accessible.CheckBox
             Accessible.checked: on
             onClicked: {
@@ -154,7 +201,13 @@ ColumnLayout {
                 spacing: 14
                 ColumnLayout {
                     Layout.leftMargin: 20; Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 4
-                    Text { text: row.modelData[1]; color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 16; font.weight: Font.DemiBold }
+                    Text {
+                        visible: !!page.groups[row.key]
+                        text: page.groups[row.key] || ''
+                        color: app.theme.colors.accent; font.family: T.family
+                        font.pixelSize: 13; font.weight: Font.DemiBold
+                    }
+                    Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: row.modelData[1]; color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 16; font.weight: Font.DemiBold }
                     Text {
                         Layout.fillWidth: true; wrapMode: Text.Wrap
                         text: row.modelData[2]; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 14
@@ -187,9 +240,13 @@ ColumnLayout {
         }
     }
 
-    // Выбор темы оформления, как в OpenCode: карточки с живым превью.
     Flickable {
         id: themeView
+        function reveal(item) {
+            const y = item.mapToItem(themeContent, 0, 0).y
+            if (y < contentY) contentY = y
+            else if (y + item.height > contentY + height) contentY = y + item.height - height
+        }
         visible: page.tab === 3
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -231,9 +288,22 @@ ColumnLayout {
                 rowSpacing: 12
 
                 Repeater {
+                    id: cards
                     model: app.theme.themes
                     delegate: Button {
                         id: card
+                        required property int index
+                        Keys.onUpPressed: {
+                            if (index < themeGrid.columns) page.selectTab(3)
+                            else cards.itemAt(index - themeGrid.columns).forceActiveFocus(Qt.TabFocusReason)
+                        }
+                        Keys.onDownPressed: {
+                            if (index + themeGrid.columns < cards.count)
+                                cards.itemAt(index + themeGrid.columns).forceActiveFocus(Qt.TabFocusReason)
+                        }
+                        Keys.onLeftPressed: if (index > 0) cards.itemAt(index - 1).forceActiveFocus(Qt.TabFocusReason)
+                        Keys.onRightPressed: if (index + 1 < cards.count) cards.itemAt(index + 1).forceActiveFocus(Qt.TabFocusReason)
+                        onActiveFocusChanged: if (activeFocus) themeView.reveal(card)
                         required property var modelData
                         readonly property bool active: app.theme.themeId === modelData.id
                         Layout.fillWidth: true
@@ -243,7 +313,7 @@ ColumnLayout {
                         hoverEnabled: true
                         focusPolicy: Qt.StrongFocus
                         objectName: 'theme-' + modelData.id
-                        Accessible.name: (app.translations['Тема '] || 'Тема ') + modelData.name
+                        Accessible.name: (app.translations['Тема '] || 'Тема ') + page.tr(modelData.name)
                         Accessible.role: Accessible.RadioButton
                         Accessible.checked: active
                         onClicked: app.setTheme(modelData.id)
@@ -315,7 +385,7 @@ ColumnLayout {
                                 spacing: 8
                                 Text {
                                     Layout.fillWidth: true
-                                    text: card.modelData.name
+                                    text: page.tr(card.modelData.name)
                                     color: app.theme.colors.ink
                                     font.family: T.family; font.pixelSize: 16; font.weight: Font.DemiBold
                                     elide: Text.ElideRight
@@ -344,7 +414,7 @@ ColumnLayout {
                             Text {
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 2; Layout.rightMargin: 2; Layout.topMargin: -2
-                                text: card.modelData.description
+                                text: page.tr(card.modelData.description)
                                 color: app.theme.colors.muted
                                 font.family: T.family; font.pixelSize: 13
                                 wrapMode: Text.Wrap
@@ -372,11 +442,13 @@ ColumnLayout {
         nameFilters: [(app.translations['Резервная копия BetterMPV (*.json)'] || 'Резервная копия BetterMPV (*.json)'), (app.translations['Все файлы (*)'] || 'Все файлы (*)')]
         onAccepted: {
             page.pendingBackup = selectedFile.toString()
-            confirm.open()
+            page.backupSummary = app.previewBackup(page.pendingBackup)
+            if (page.backupSummary.length) confirm.open()
         }
     }
     Popup {
         id: confirm
+        onOpened: cancelRestore.forceActiveFocus()
         parent: Overlay.overlay; anchors.centerIn: parent; focus: true; modal: true
         width: 500; padding: 24
         background: Rectangle { color: app.theme.colors.panelAlt; radius: 22; border.color: app.theme.colors.raisedHover }
@@ -392,7 +464,7 @@ ColumnLayout {
             }
             Text {
                 Layout.fillWidth: true
-                text: (app.translations['Текущие настройки, коллекции, отметки и история будут заменены. Видеофайлы и ключи API не затрагиваются.'] || 'Текущие настройки, коллекции, отметки и история будут заменены. Видеофайлы и ключи API не затрагиваются.')
+                text: page.backupSummary + '\n\n' + (app.translations['Перед заменой текущие данные сохранятся в папке backups рядом с журналом просмотра.'] || 'Перед заменой текущие данные сохранятся в папке backups рядом с журналом просмотра.') + '\n' + (app.translations['Текущие настройки, коллекции, отметки и история будут заменены. Видеофайлы и ключи API не затрагиваются.'] || 'Текущие настройки, коллекции, отметки и история будут заменены. Видеофайлы и ключи API не затрагиваются.')
                 color: app.theme.colors.muted
                 font.family: T.family; font.pixelSize: 15
                 wrapMode: Text.Wrap
@@ -400,7 +472,7 @@ ColumnLayout {
             RowLayout {
                 spacing: 10
                 Item { Layout.fillWidth: true }
-                UiButton { text: (app.translations['Отмена'] || 'Отмена'); onClicked: confirm.close() }
+                UiButton { id: cancelRestore; text: (app.translations['Отмена'] || 'Отмена'); onClicked: confirm.close() }
                 UiButton {
                     primary: true
                     text: (app.translations['Восстановить'] || 'Восстановить')

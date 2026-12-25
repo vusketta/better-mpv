@@ -21,7 +21,11 @@ def child(folder, name, number):
         bridge.settings["library_roots"] = []
         bridge.player_manager.try_reconnect = lambda: False
         bridge.tmdb._token = lambda: ""
-        (folder / f"started-{number}").touch()
+        # Read the screen after Qt starts, including the offscreen platform's DPI.
+        screen = main.QGuiApplication.primaryScreen().availableGeometry()
+        width = max(1020, min(1400, screen.width() - 24))
+        height = min(900, screen.height() - 48)
+        (folder / f"started-{number}").write_text(f"{width}x{height}", encoding="ascii")
         # Widen the race between the first launch and the arrival of another F9.
         time.sleep(0.7)
         original(bridge)
@@ -47,7 +51,8 @@ def run():
                 assert first.wait(10) == 0
         assert not (Path(tmp) / "started-2").exists(), "second launch started a second bridge"
         log = (Path(tmp) / "control_center" / "native.log").read_text("utf-8")
-        assert "QML window created: 1400x900" in log
+        expected = (Path(tmp) / "started-1").read_text(encoding="ascii")
+        assert f"QML window created: {expected}" in log, (expected, log[-250:])
         print("PASS two overlapping starts, one control center")
 
 

@@ -28,7 +28,7 @@ class AppIdentityTests(unittest.TestCase):
         self.assertEqual(main_mod.APP_DISPLAY_NAME, "BetterMPV — Центр управления")
         self.assertEqual(main_mod.APP_USER_MODEL_ID, "BetterMPV.Center")
         qml = (GUI / "qml" / "Main.qml").read_text(encoding="utf-8")
-        self.assertIn(f"title: '{main_mod.APP_DISPLAY_NAME}'", qml)
+        self.assertIn(f"title: app.translations['{main_mod.APP_DISPLAY_NAME}'] || '{main_mod.APP_DISPLAY_NAME}'", qml)
         installer = GUI.parents[1] / "install.ps1"
         if installer.is_file():
             text = installer.read_text(encoding="utf-8-sig")

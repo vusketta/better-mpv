@@ -2,10 +2,7 @@
 import i18n
 from i18n import tr
 import re
-import shutil
 import sqlite3
-import subprocess
-import threading
 import time
 from datetime import date
 
@@ -19,11 +16,9 @@ from theme import DEFAULT_THEME, ThemeBackend
 
 
 class PersonalBridge(QObject):
-    _qualityResult = Signal(object)
     languageChanged = Signal()
     optionsChanged = Signal()
     filtersChanged = Signal()
-    probeChanged = Signal()
     filterSelectionChanged = Signal()
     activityChanged = Signal()
     countdownChanged = Signal()
@@ -37,12 +32,13 @@ class PersonalBridge(QObject):
         self._ledger_poll = 0.0
         self._level_path = ""
         self._defaults = dict(series=True, anime=True, autoScan=True, tracks=True, record=True, progress=True, online=True,
-                              probe=True, filters=True, collections=True, marks=True, movie=True,
+                              filters=True, collections=True, marks=True, movie=True,
                               recent=True, history=True, stats=True, storage=True, resume=True,
                               levels=False, custom=bool(self.journal.options.get("sub_style")),
                               intro=parse_bool(self.settings["intro"].get("enabled"), True),
                               blur=True, night=True, sleep=True, continuePage=True, shortcuts=True)
-        self.settings["features"] = self._defaults | self.journal.options.get("features", {})
+        saved = self.journal.options.get("features", {})
+        self.settings["features"] = {key: saved.get(key, default) for key, default in self._defaults.items()}
         self._filters = {}
         self._facets = {}
         self._style_path = ""
@@ -56,10 +52,6 @@ class PersonalBridge(QObject):
         self._history_from = ""
         self._history_to = ""
         self._history_kind = "all"
-        self._probe = shutil.which("ffprobe")
-        self._qualities = {}
-        self._probing = False
-        self._qualityResult.connect(self._receive_quality)
 
     def _save(self, name, value):
         try:
@@ -113,7 +105,7 @@ class PersonalBridge(QObject):
         try:
             self.journal.save("theme", self._theme.themeId)
         except sqlite3.Error as exc:
-            self.toast.emit(f"Не удалось сохранить тему: {exc}", "error")
+            self.toast.emit(tr('Не удалось сохранить тему: {}').format(exc), "error")
         return True
 
     @Property("QVariantMap", notify=optionsChanged)
@@ -145,9 +137,6 @@ class PersonalBridge(QObject):
             self.tmdb.allow_downloads(enabled)
         if key in ("movie", "recent", "storage") or (key in ("autoScan", "online") and enabled):
             self._reload_library(force_scan=True)
-        if key == "probe":
-            self._qualities.clear()
-            self._recompute_library_views()
         if key == "custom":
             self._apply_style()
         if key == "levels":
@@ -376,7 +365,7 @@ class PersonalBridge(QObject):
     @Slot(str)
     def forgetTracks(self, key):
         if key and self._save("tracks/" + key, {}):
-            self.toast.emit("Выбор дорожек сброшен для следующих серий", "success")
+            self.toast.emit(tr('Выбор дорожек сброшен для следующих серий'), "success")
 
     @Property("QVariantMap", notify=activityChanged)
     def history(self):
@@ -430,7 +419,7 @@ class PersonalBridge(QObject):
                 self.toast.emit(str(exc), "error")
                 return
             self._reload_library()
-            self.toast.emit("Отмечено как просмотренное" if watched else "Не просмотрено", "success")
+            self.toast.emit(tr('Отмечено как просмотренное') if watched else tr('Не просмотрено'), "success")
             return
         episodes = [e for e in show["episodes"] if (not path or path == e["path"])
                     and (season < 0 or season == e["season"])]
@@ -442,7 +431,7 @@ class PersonalBridge(QObject):
             self.toast.emit(str(exc), "error")
             return
         self._reload_library()
-        self.toast.emit("Отмечено как просмотренное" if watched else "Прогресс сброшен", "success")
+        self.toast.emit(tr('Отмечено как просмотренное') if watched else tr('Прогресс сброшен'), "success")
 
     @Property("QVariantMap", notify=optionsChanged)
     def collections(self):
@@ -455,7 +444,7 @@ class PersonalBridge(QObject):
         if operation in ("create", "rename"):
             if not value or len(value) > 60 or any(k.casefold() == value.casefold()
                                                    for k in groups if k != name):
-                self.toast.emit("Введите уникальное название коллекции", "error")
+                self.toast.emit(tr('Введите уникальное название коллекции'), "error")
                 return False
             if operation == "rename" and name not in groups:
                 return False
@@ -487,6 +476,8 @@ class PersonalBridge(QObject):
     def setFilter(self, field, value):
         if not field:
             self._filters = {}
+        elif field not in {"genre", "year", "status", "collection", "rating"}:
+            return
         elif value:
             self._filters[field] = value
         else:
@@ -496,74 +487,18 @@ class PersonalBridge(QObject):
         self._recompute_library_views()
         self._update_header()
 
-    @Property(bool, notify=probeChanged)
-    def probing(self):
-        return self._probing
-
-    @Property(bool, notify=optionsChanged)
-    def canProbe(self):
-        return bool(self._probe and self.features["probe"])
-
-    def _probe_missing(self, views):
-        # Only sample one file per unlabelled show while a quality filter is in use.
-        if (not self.canProbe or self._probing or not self._async_scans or "quality" not in self._filters
-                or self._page not in ("series", "anime", "movie", "recent", "library")):
-            return
-        paths = [v["seasons"][0]["episodes"][0]["path"] for v in views if not v["qualities"]
-                 and not v.get("missing")
-                 and v["seasons"] and v["seasons"][0]["episodes"]]
-        batch = [p for p in paths if p not in self._qualities][:6]
-        if batch:
-            self._probing = True
-            self.probeChanged.emit()
-            threading.Thread(target=self._probe_worker, args=(batch,), daemon=True).start()
-
-    def _probe_worker(self, batch):
-        result = {}
-        for path in batch:
-            if self._closing or not self.features["probe"] or "quality" not in self._filters:
-                break
-            result[path] = ""
-            try:
-                output = subprocess.run(
-                    [self._probe, "-v", "error", "-protocol_whitelist", "file", "-select_streams", "V:0",
-                     "-show_entries", "stream=width,height", "-of", "csv=p=0", path],
-                    timeout=4, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                width, height = map(int, output.stdout.strip().split(b","))
-                lines = max(height, width * 9 / 16)
-                result[path] = next((str(n) + "p" for n in (2160,1440,1080,720,576,480) if lines >= n*.96), "")
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                continue
-        if not self._closing:
-            self._qualityResult.emit(result)
-
-    @Slot(object)
-    def _receive_quality(self, result):
-        self._probing = False
-        if self._closing:
-            return
-        self._qualities.update(result)
-        self.probeChanged.emit()
-        self._recompute_library_views()
-        self._update_header()
-
     def _filter_library(self, views):
         f = self._filters
         if not f:
             return views
-        self._probe_missing(views)
         group = set(self.collections.get(f.get("collection"), []))
         def matches(v):
-            status = "Просмотрено" if v["watchedCount"] == v["episodeCount"] else (
-                "В процессе" if v["hasProgress"] else "Не начато")
-            qualities = v["qualities"]
-            if "quality" in f and not qualities and v["seasons"] and v["seasons"][0]["episodes"]:
-                qualities = [self._qualities.get(v["seasons"][0]["episodes"][0]["path"])]
+            status = tr("Просмотрено") if v["watchedCount"] == v["episodeCount"] else (
+                tr("В процессе") if v["hasProgress"] else tr("Не начато"))
             return (("collection" not in f or v["id"] in group)
                     and ("status" not in f or f["status"] == status)
                     and ("genre" not in f or f["genre"] in v["genres"])
                     and ("year" not in f or f["year"] == v["yearText"])
-                    and ("quality" not in f or f["quality"] in qualities)
                     and ("rating" not in f or v["rating"] >= float(f["rating"].rstrip("+"))))
         return [v for v in views if matches(v)]
 
