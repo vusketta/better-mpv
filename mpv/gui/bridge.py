@@ -101,6 +101,7 @@ class ControlBridge(PersonalBridge):
     quitFinished = Signal()
     _commandFinished = Signal(str, str)
     _scanFinished = Signal(object, object, str)
+    _moviesChecked = Signal(object, bool, str)
     _statusFinished = Signal(object)
     _cacheFinished = Signal(str, str, object)
     playerPanelChanged = Signal()
@@ -210,6 +211,7 @@ class ControlBridge(PersonalBridge):
         self._scan_pending: set[str] = set()
         self._scan_epoch = self.tmdb.cache_epoch
         self._scanFinished.connect(self._on_scan_finished)
+        self._moviesChecked.connect(self._finish_movie_removal)
         self._view_sources: dict[str, dict[str, Any]] = {}
         self._view_generation = -1
         self._views_pending = False
@@ -395,20 +397,54 @@ class ControlBridge(PersonalBridge):
     @Slot("QStringList", bool)
     def removeMissingMovies(self, ids: list[str], erase: bool) -> None:
         keys = set(ids)
-        if not keys:
+        if not keys or self._closing:
+            return
+        if self._scan_active:
+            self.toast.emit(tr("Дождитесь завершения сканирования."), "error")
+            return
+        files = []
+        for key in keys:
+            movie = self._built_by_id.get(key)
+            if not movie or not movie.get("missing") or movie.get("offline") or movie["kind"] != "movie":
+                self.toast.emit(tr("Список файлов изменился. Проверьте его снова."), "error")
+                return
+            files.append((Path(movie["root"]), Path(movie["show_dir"])))
+        # До записи результата в Qt не запускаем новый обход и не меняем корни.
+        self._scan_active = True
+        self.scanActiveChanged.emit()
+        if self._async_scans:
+            threading.Thread(target=self._check_missing_movies, args=(keys, files, erase),
+                             name="check-missing-movies", daemon=True).start()
+        else:
+            self._check_missing_movies(keys, files, erase)
+
+    def _check_missing_movies(self, keys: set[str], files: list[tuple[Path, Path]], erase: bool) -> None:
+        error = ""
+        try:
+            if not storage_delete.confirm_missing_movies(files):
+                error = tr("Список файлов изменился. Проверьте его снова.")
+        except (OSError, ValueError):
+            error = tr("Не удалось обновить библиотеку. Проверьте доступ к папкам.")
+        if not self._closing:
+            self._moviesChecked.emit(keys, erase, error)
+
+    @Slot(object, bool, str)
+    def _finish_movie_removal(self, keys: set[str], erase: bool, error: str) -> None:
+        if self._closing:
             return
         try:
-            for key in keys:
-                movie = self._built_by_id.get(key)
-                if not movie or not movie.get("missing") or movie.get("offline") or os.path.exists(movie["show_dir"]):
-                    raise ValueError(tr("Список файлов изменился. Проверьте его снова."))
+            if error:
+                raise ValueError(error)
             self.journal.remove_movies(keys, erase)
         except (ValueError, sqlite3.Error) as exc:
             self.toast.emit(str(exc), "error")
         else:
             self.optionsChanged.emit()
             self.activityChanged.emit()
+        self._scan_active = False
         self._reload_library(force_scan=True)
+        if not self._async_scans:
+            self.scanActiveChanged.emit()
 
     def _deletion_snapshot(self, key: str):
         show = self._built_by_id.get(key)

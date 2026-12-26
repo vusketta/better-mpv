@@ -213,6 +213,25 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(video.is_file())
         self.assertEqual(self.history.read_bytes(), original)
 
+    def test_single_episode_with_same_name_in_another_show_keeps_progress_unresolved(self):
+        self.add("Beta")
+        self.progress(self.root / "old" / "Alpha" / "S01E01.mkv")
+        built = self.app.library.build()
+        self.assertEqual(built["progress"]["unresolved"], 1)
+        self.assertFalse(built["shows"][0]["has_progress"])
+
+    def test_episode_filename_cannot_override_different_season_folder_on_move(self):
+        self.add("Alpha", "S02/S01E01.mkv")
+        self.progress(self.root / "old" / "Alpha" / "Season 1" / "S01E01.mkv")
+        self.assertEqual(self.app.library.build()["progress"]["unresolved"], 1)
+
+    def test_move_requires_matching_season_even_for_one_candidate(self):
+        path = self.add("Alpha", "S02/01.mkv")
+        self.progress(self.root / "old" / "Alpha" / "Season 1" / "01.mkv")
+        self.assertEqual(self.app.library.build()["progress"]["unresolved"], 1)
+        self.progress(self.root / "old" / "Alpha" / "Season 2" / "01.mkv")
+        self.assertEqual(self.app.library.resume_position_for(str(path)), 25)
+
     def test_ambiguous_move(self):
         self.add("Alpha")
         self.add("Beta")
@@ -571,6 +590,40 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(app.storage["rows"][0]["key"], key)
             app.playShow(key)
             start.assert_called_once()
+
+    @patch("storage_delete.recycle", new=Path.unlink)
+    def test_missing_movie_batch_requires_access_and_rechecks_root(self):
+        app = self.app
+        first = self.add("Films", "One.mkv")
+        second = self.add("Films/Extra", "Two.mkv")
+        folder = first.parent
+        app.saveLibraryFolders([dict(path=str(folder), kind="movie")])
+        keys = [media.show_id_for(path) for path in (first, second)]
+        app.navigate("storage")
+        for key in keys:
+            app.confirmDeletion(app.prepareDeletion(key)["token"])
+        self.assertEqual(len(app.missingMovies()), 2)
+        with patch.object(Path, "lstat", side_effect=PermissionError("access denied")):
+            app.removeMissingMovies(keys, True)
+        self.assertEqual(self.messages[-1], "error")
+        self.assertEqual(len(app.journal.retained_movies()), 2)
+        scan = os.scandir
+
+        def denied(path):
+            if Path(path) == second.parent:
+                raise PermissionError("access denied")
+            return scan(path)
+
+        with patch("storage_delete.os.scandir", side_effect=denied):
+            app.removeMissingMovies(keys, True)
+        self.assertEqual(self.messages[-1], "error")
+        self.assertEqual(len(app.journal.retained_movies()), 2)
+        app._reload_library(True)
+        folder.rename(self.root / "unplugged")
+        app.removeMissingMovies(keys, True)
+        self.assertEqual(self.messages[-1], "error")
+        self.assertEqual(len(app.journal.retained_movies()), 2)
+        self.assertFalse(app.scanActive)
 
     @patch("storage_delete.recycle", new=Path.unlink)
     def test_removal_keeps_history_by_default_and_rejects_restored_movies(self):

@@ -2,6 +2,7 @@ from ui_fixture import WindowTests, walk
 import json
 import logging
 import tempfile
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -578,6 +579,47 @@ class PersonalTests(WindowTests):
         self.assertTrue(sidecar.exists())
         self.assertTrue(other.exists())
         self.assertNotIn(key, app._built_by_id)
+
+    def test_movie_cleanup_checks_disk_off_gui_and_rejects_reconnected_file(self):
+        import storage_delete
+
+        app = self.app
+        folder = self.root / "Films"
+        folder.mkdir()
+        video = folder / "Sample.mkv"
+        video.touch()
+        self.assertEqual(app.saveLibraryFolders([dict(path=str(folder), kind="movie")]), "")
+        movie = next(iter(app._built_by_id.values()))
+        with app.journal.retain_movie(movie):
+            video.unlink()
+        app._reload_library(True)
+        app.enable_async_scans()
+        entered, release = threading.Event(), threading.Event()
+        gui_thread = threading.get_ident()
+        worker_threads = []
+        check = storage_delete.confirm_missing_movies
+
+        def delayed(files):
+            worker_threads.append(threading.get_ident())
+            entered.set()
+            if worker_threads[-1] != gui_thread:
+                release.wait(5)
+            return check(files)
+
+        with patch.object(storage_delete, "confirm_missing_movies", side_effect=delayed) as probe:
+            try:
+                app.removeMissingMovies([movie["id"]], True)
+                self.wait_for(entered.is_set)
+                self.assertNotIn(gui_thread, worker_threads)
+                self.assertTrue(app.scanActive)
+                app.removeMissingMovies([movie["id"]], True)
+                video.touch()
+            finally:
+                release.set()
+            self.wait_for(lambda: not app.scanActive)
+            probe.assert_called_once()
+        self.assertFalse(app._by_id[movie["id"]]["missing"])
+        self.assertEqual(len(app.journal.retained_movies()), 1)
 
     @patch("storage_delete.recycle", new=Path.unlink)
     def test_retained_movie_removal_and_english_ui(self):

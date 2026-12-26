@@ -391,71 +391,40 @@ end
 
 local resolve_cache = {}
 
-local function recursive_find_by_name(base)
-    local wanted = base:lower()
-    for _, root in ipairs(LIBRARY_ROOTS) do
-        local queue = { { path = root, depth = 0 } }
-        local head = 1
-        local visited = 0
-        while head <= #queue and visited < 600 do
-            local item = queue[head]
-            head = head + 1
-            visited = visited + 1
-            local entries = utils.readdir(item.path, "normal")
-            if entries then
-                for _, name in ipairs(entries) do
-                    local full = utils.join_path(item.path, name)
-                    local info = utils.file_info(full)
-                    if type(info) == "table" then
-                        if info.is_file and name:lower() == wanted then
-                            return full
-                        elseif info.is_dir and item.depth < 3 then
-                            queue[#queue + 1] = { path = full, depth = item.depth + 1 }
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return nil
-end
-
 local function resolve_missing_path(path)
     local base = file_basename(path)
-    if base == "" then
+    local parent = split_dir(path)
+    local folder = file_basename(parent)
+    local season = is_season_dir_name(folder) and season_number(folder) or nil
+    local show = season and file_basename(split_dir(parent)) or folder
+    if base == "" or show == "" then
         return nil
     end
 
-    local parent = split_dir(path)
-    local parent_name = file_basename(parent)
-    local season_comp = nil
-    local show_comp = parent_name
-    if parent_name ~= "" and is_season_dir_name(parent_name) then
-        season_comp = parent_name
-        show_comp = file_basename(split_dir(parent))
-    end
-
-    local candidates = {}
+    -- Never migrate a watch entry based on a shared episode filename alone.
+    local match = nil
     for _, root in ipairs(LIBRARY_ROOTS) do
-        if show_comp ~= "" then
-            if season_comp then
-                candidates[#candidates + 1] = join_paths(root, show_comp, season_comp, base)
+        local dir = join_paths(root, show)
+        local folders = {dir}
+        if season then
+            folders = {}
+            for _, name in ipairs(utils.readdir(dir, "dirs") or {}) do
+                if is_season_dir_name(name) and season_number(name) == season then
+                    folders[#folders + 1] = join_paths(dir, name)
+                end
             end
-            candidates[#candidates + 1] = join_paths(root, show_comp, base)
         end
-        candidates[#candidates + 1] = join_paths(root, base)
-    end
-
-    for _, candidate in ipairs(candidates) do
-        if local_file_exists(candidate) then
-            return candidate
+        for _, candidate_dir in ipairs(folders) do
+            local candidate = join_paths(candidate_dir, base)
+            if local_file_exists(candidate) then
+                if match and normalize_path(match) ~= normalize_path(candidate) then
+                    return nil
+                end
+                match = candidate
+            end
         end
     end
-
-    if #LIBRARY_ROOTS > 0 then
-        return recursive_find_by_name(base)
-    end
-    return nil
+    return match
 end
 
 local function resolve_path(path)

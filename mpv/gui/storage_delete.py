@@ -1,10 +1,40 @@
 """Plan recycling from indexed local videos, never a folder tree."""
 from i18n import tr
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import stat
 
 from media import is_video_path, normalize_key
+
+
+def confirm_missing_movies(files: list[tuple[Path, Path]]) -> bool:
+    """Require both a missing path and a readable library before forgetting a card."""
+    folders: dict[Path, dict[Path, set[str]]] = {}
+    for root, path in files:
+        if path.parent != root and path.parent.parent != root:
+            return False
+        # A share can hide an existing file from directory listings.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return False
+        folders.setdefault(root, {}).setdefault(path.parent, set()).add(path.name.casefold())
+
+    for root, groups in folders.items():
+        with os.scandir(root) as entries:
+            present = {entry.name.casefold() for entry in entries}
+        for folder, names in groups.items():
+            if folder == root:
+                if not names.isdisjoint(present):
+                    return False
+            elif folder.name.casefold() in present:
+                with os.scandir(folder) as entries:
+                    if any(entry.name.casefold() in names for entry in entries):
+                        return False
+    return True
 
 
 @dataclass(frozen=True)
