@@ -136,10 +136,13 @@ def stage_files(source):
             shutil.copy2(file, dest)
 
 
-def exercise(profile, *, full, from_v1=False):
+def exercise(profile, *, full, from_v1=False, package=None):
     source = profile / "Чистая установка"
     source.mkdir()
-    if from_v1:
+    if package:
+        with zipfile.ZipFile(package) as release:
+            release.extractall(source)
+    elif from_v1:
         archive = profile / "previous.zip"
         subprocess.run(["git", "archive", "--format=zip", "-o", str(archive), "refs/tags/v1.0.0",
                         "setup.bat", "install.ps1", "check.bat", "start.bat", "mpv"],
@@ -294,15 +297,16 @@ def exercise(profile, *, full, from_v1=False):
 
 if __name__ == "__main__":
     if sys.argv[1:] not in ([], ["--full"], ["--from-v1"]) and not (
-        len(sys.argv) == 3 and sys.argv[2] in ("seed", "verify")
+        len(sys.argv) == 3 and (sys.argv[1] == "--package" or sys.argv[2] in ("seed", "verify"))
     ):
-        raise SystemExit("usage: windows_release.py [--full | --from-v1]")
+        raise SystemExit("usage: windows_release.py [--full | --from-v1 | --package FILE.zip]")
     if sys.platform != "win32":
         raise SystemExit("Windows only")
     if not __debug__:
         raise SystemExit("Run without -O: assertions are required.")
-    if len(sys.argv) == 3 and sys.argv[2] in ("seed", "verify"):
+    if len(sys.argv) == 3 and sys.argv[1] != "--package":
         installed(Path(sys.argv[1]), sys.argv[2])
     else:
         with tempfile.TemporaryDirectory(prefix="better-mpv-release-", dir=Path.cwd()) as temp:
-            exercise(Path(temp), full=len(sys.argv) > 1, from_v1="--from-v1" in sys.argv)
+            package = Path(sys.argv[2]).resolve(strict=True) if sys.argv[1:2] == ["--package"] else None
+            exercise(Path(temp), full=len(sys.argv) > 1, from_v1="--from-v1" in sys.argv, package=package)

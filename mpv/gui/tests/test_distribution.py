@@ -1,0 +1,48 @@
+"""Check release inputs and gating without requiring Git or real user files."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import build_release as release
+
+
+class DistributionTests(unittest.TestCase):
+    def test_only_reviewed_assets_are_shipped(self):
+        files = release.manifest()
+        for name in ("setup.bat", "install.ps1", "mpv/gui/main.py", "mpv/gui/qml/Main.qml",
+                     "mpv/gui/qml/media/LICENSE", "mpv/gui/requirements.txt"):
+            self.assertIn(name, files)
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / "source.zip"
+            with ZipFile(source, "w") as archive:
+                archive.writestr("main.py", "pass")
+                archive.writestr("mpv.local", "synthetic")
+                archive.writestr(".env", "synthetic")
+                archive.writestr("private.sqlite3", "synthetic")
+            first = folder / "one.zip"
+            second = folder / "two.zip"
+            for target in (first, second):
+                release.package(source, target, {"main.py": ""})
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            with ZipFile(first) as built:
+                self.assertEqual(built.namelist(), ["main.py"])
+            with self.assertRaises(ValueError):
+                release.package(source, folder / "bad.zip", {"main.py": "0" * 64})
+
+    def test_failed_checks_stop_packaging(self):
+        failure = subprocess.CalledProcessError(1, ["check.bat", "--ci"])
+        with patch.object(release, "git", return_value="abc123"), \
+                patch.object(release, "require_clean"), \
+                patch.object(release.subprocess, "run", side_effect=failure) as run, \
+                patch.object(release, "package") as archive:
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.build()
+            self.assertIn("check.bat", run.call_args.args[0])
+            self.assertTrue(run.call_args.kwargs["check"])
+            archive.assert_not_called()
