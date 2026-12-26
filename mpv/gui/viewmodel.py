@@ -536,6 +536,7 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "folder": title,
         "kind": show.get("kind") or "series",
         "missing": missing,
+        "offline": bool(show.get("offline")),
         "kindLabel": {"movie": tr('Фильм'), "anime": tr('Аниме')}.get(show.get("kind"), tr('Сериал')),
         "displayTitle": display_title,
         "originalTitle": original_title,

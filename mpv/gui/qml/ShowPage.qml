@@ -154,7 +154,7 @@ ListView {
             }
             UiButton {
                 objectName: 'remove-movie'
-                visible: page.hasShow && !!page.show.missing
+                visible: page.hasShow && !!page.show.missing && !page.show.offline
                 glyph: 'delete_outline'
                 text: app.translations['Убрать из библиотеки'] || 'Убрать из библиотеки'
                 ink: app.theme.colors.danger

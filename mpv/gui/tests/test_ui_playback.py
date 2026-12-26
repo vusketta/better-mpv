@@ -246,6 +246,26 @@ class PlaybackTests(WindowTests):
         self.click(self.find("section", "library"))
         self.assertEqual(self.app.page, "player")
 
+    def test_offline_video_during_playback_keeps_resume_position(self):
+        app = self.app
+        path = Path(self.first)
+        folder = path.parent.parent
+        offline = folder.with_name("disconnected")
+        app.navigate("player")
+        self.raw.update(position=91, duration=900)
+        app._sync_player()
+        folder.rename(offline)
+        try:
+            app._reload_library(True)
+            self.assertTrue(app.player["connected"])
+            self.raw.update(running=False, connected=False, idle=True, path="")
+            app._sync_player()
+            self.assertIsNone(app._validate_play(self.first, None))
+        finally:
+            offline.rename(folder)
+        app._reload_library(True)
+        self.assertEqual(app._validate_play(self.first, None)[1], 60)
+
     def test_embedded_keys_and_countdown(self):
         self.raw.update(embedded=True, night={"seconds": 0})
         self.app._sync_player()

@@ -96,6 +96,101 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(app.saveLibraryFolders([]))
         self.assertEqual(conf.read_bytes(), b"library_roots=~~/external\n")
 
+    def test_offline_root_survives_restart_and_reconnect(self):
+        path = self.add()
+        self.progress(path, 45, 900)
+        app = self.app
+        app._reload_library(True, True)
+        key = media.show_id_for(path.parent)
+        original = self.history.read_bytes()
+        event = dict(id="offline", path=str(path), at=1714923000, started=1714923000,
+                     days={"2024-05-05": 45}, position=45, duration=900, finished=False)
+        with app.journal.db() as db:
+            app.journal._apply_ledger_events(db, [event], app._resolve_watch_time, True, True)
+        app.navigate("history")
+        sessions = app.history["rows"][0]["sessions"]
+        self.assertTrue(app.history["rows"][0]["available"])
+        unplugged = self.root / "unplugged"
+        self.series.rename(unplugged)
+        app._reload_library(True)
+        self.assertTrue(app._by_id[key]["offline"])
+        self.assertEqual(app.history["rows"][0]["sessions"], sessions)
+        self.assertFalse(app.prepareDeletion(key).get("token"))
+        self.assertFalse(app.missingMovies())
+        self.assertIsNone(app._validate_play(str(path), key))
+        cold = media.MediaLibrary(app.settings).build(force_scan=True)
+        self.assertEqual(cold["shows"][0]["id"], key)
+        self.assertTrue(cold["shows"][0]["missing"])
+        self.assertEqual(cold["episode_count"], 0)
+        unplugged.rename(self.series)
+        app._reload_library(True)
+        self.assertTrue(app.history["rows"][0]["available"])
+        self.assertEqual(app.history["rows"][0]["sessions"], sessions)
+        app.navigate("continue")
+        self.assertFalse(app._by_id[key]["missing"])
+        self.assertEqual(app._resume_target(str(path))[0], 45)
+        self.assertEqual(self.history.read_bytes(), original)
+        path.unlink()
+        app._reload_library(True)
+        self.assertEqual(app.counts["all"], 0)
+
+    def test_offline_movie_cannot_be_forgotten_by_storage_cleanup(self):
+        path = self.add("Film", "Example.mkv")
+        app = self.app
+        app.saveLibraryFolders([dict(path=str(path.parent), kind="movie")])
+        key = media.show_id_for(path)
+        path.parent.rename(self.root / "unplugged")
+        app._reload_library(True)
+        self.assertTrue(app._by_id[key]["offline"])
+        app.removeMissingMovies([key], True)
+        self.assertEqual(self.messages[-1], "error")
+        self.assertEqual(app.missingMovies(), [])
+        (self.root / "unplugged").rename(path.parent)
+        app._reload_library(True)
+        self.assertFalse(app._by_id[key]["offline"])
+        self.assertEqual(app._validate_play(str(path), key)[0], str(path))
+
+    def test_invalid_offline_snapshot_cannot_escape_root(self):
+        snapshot = media.LibrarySnapshot(self.root)
+        snapshot.entries = {"series:" + media.normalize_key(self.series): ["../escape.mkv", 3, "bad\x00.mp4"]}
+        raw = {"roots": [{"path": str(self.series), "kind": "series", "exists": False}],
+               "shows": []}
+        snapshot.update(raw)
+        self.assertEqual(raw["shows"], [])
+
+    def test_scan_io_error_preserves_last_complete_series(self):
+        video = self.add()
+        self.add("Beta")
+        self.progress(video, 45, 900)
+        app = self.app
+        app._reload_library(True, True)
+        scan = os.scandir
+
+        def failing(folder):
+            if str(folder) == str(video.parent):
+                raise PermissionError("offline")
+            return scan(folder)
+
+        with patch("media.os.scandir", side_effect=failing):
+            app._reload_library(True)
+        self.assertEqual(app.counts["all"], 2)
+        self.assertFalse(app.libraryRoots[0]["exists"])
+        app._reload_library(True)
+        self.assertEqual(app.latestCard["progress"]["position"], 45)
+
+    def test_video_lost_after_scan_is_not_sent_to_player(self):
+        path = self.add()
+        self.progress(path, 45, 900)
+        app = self.app
+        app._reload_library(True, True)
+        key = media.show_id_for(path.parent)
+        self.assertIsNotNone(app._validate_play(str(path), key))
+        path.rename(path.with_suffix(".offline"))
+        self.assertIsNone(app._validate_play(str(path), key))
+        self.assertEqual(self.messages[-1], "error")
+        path.with_suffix(".offline").rename(path)
+        self.assertIsNotNone(app._validate_play(str(path), key))
+
     def test_removing_last_folder_keeps_video_and_history(self):
         video = self.add()
         self.progress(video)

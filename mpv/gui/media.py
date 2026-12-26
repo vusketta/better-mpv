@@ -6,6 +6,8 @@ mpv/scripts/resume_last.lua, чтобы центр управления и пл�
 """
 from __future__ import annotations
 
+from pathlib import Path
+import tempfile
 import threading
 import hashlib
 import json
@@ -208,7 +210,7 @@ def _file_info(entry, sizes, dates):
         return None, 0
 
 
-def _movies(root, root_keys, sizes, dates):
+def _movies(root, root_keys, sizes, dates, errors):
     # A movie is one playable file. Never follow subdirectory links recursively.
     folders = [root]
     for folder in folders:
@@ -223,15 +225,19 @@ def _movies(root, root_keys, sizes, dates):
                                 folders.append(entry.path)
                         elif entry.is_file() and is_video_path(entry.name) and not is_extra_file(entry.name):
                             yield norm_path(entry.path), _file_info(entry, sizes, dates)
-                    except OSError:
+                    except OSError as exc:
+                        if errors is not None:
+                            errors.append(exc.errno)
                         continue
-        except OSError:
+        except OSError as exc:
+            if errors is not None:
+                errors.append(exc.errno)
             continue
 
 
 def _movie(path, root, info, previous):
     size, created = info
-    if previous and previous["kind"] == "movie" and previous["root"] == root:
+    if previous and not previous.get("offline") and previous["kind"] == "movie" and previous["root"] == root:
         item = previous["episodes"][0]
         if (item.get("bytes"), item.get("created")) == info:
             return previous
@@ -245,7 +251,7 @@ def _movie(path, root, info, previous):
 
 
 def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
-              sizes=True, dates=True, root_keys=()) -> list[dict[str, Any]]:
+              sizes=True, dates=True, root_keys=(), errors=None) -> list[dict[str, Any]]:
     show_dir = norm_path(show_dir)
     direct: list[str] = []
     info_by_path = {}
@@ -257,7 +263,9 @@ def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
                 try:
                     is_dir = entry.is_dir()
                     is_file = entry.is_file()
-                except OSError:
+                except OSError as exc:
+                    if errors is not None:
+                        errors.append(exc.errno)
                     continue
                 if is_dir:
                     if is_season_dir_name(entry.name) and normalize_key(entry.path) not in root_keys:
@@ -267,7 +275,9 @@ def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
                 elif is_file and is_video_path(entry.name) and not is_extra_file(entry.name):
                     direct.append(norm_path(entry.path))
                     info_by_path[direct[-1]] = _file_info(entry, sizes, dates)
-    except OSError:
+    except OSError as exc:
+        if errors is not None:
+            errors.append(exc.errno)
         return []
 
     season_dirs.sort(key=lambda item: item[0])
@@ -281,9 +291,13 @@ def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
                         if entry.is_file() and is_video_path(entry.name) and not is_extra_file(entry.name):
                             paths.append(norm_path(entry.path))
                             info_by_path[paths[-1]] = _file_info(entry, sizes, dates)
-                    except OSError:
+                    except OSError as exc:
+                        if errors is not None:
+                            errors.append(exc.errno)
                         continue
-        except OSError:
+        except OSError as exc:
+            if errors is not None:
+                errors.append(exc.errno)
             continue
     paths.extend(direct)
     # Обход каталогов остаётся полным. Имена, регистр и расположение
@@ -292,6 +306,10 @@ def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
             info_by_path.get(ep["path"]) == (ep.get("bytes"), ep.get("created")) for ep in previous):
         return previous
 
+    return _episodes(paths, info_by_path)
+
+
+def _episodes(paths, info_by_path):
     episodes: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
     for path in paths:
@@ -331,6 +349,33 @@ def library_kind(root: str, kinds: dict[str, str]) -> str:
     return kinds.get(root) or ("anime" if root_is_anime(root) else "series")
 
 
+def _series(root, kind, show_dir, episodes):
+    seasons_map: dict[int, dict[str, Any]] = {}
+    for ep in episodes:
+        season = ep["season"]
+        if season not in seasons_map:
+            seasons_map[season] = {
+                "season": season,
+                "label": _season_label(season),
+                "episode_count": 0,
+                "watched_count": 0,
+                "started_count": 0,
+            }
+        seasons_map[season]["episode_count"] += 1
+
+    folder = file_basename(show_dir)
+    return {
+        "id": show_id_for(show_dir),
+        "folder": folder,
+        "show_dir": show_dir,
+        "root": root,
+        "kind": kind,
+        "episode_count": len(episodes),
+        "seasons": [seasons_map[k] for k in sorted(seasons_map)],
+        "episodes": episodes,
+    }
+
+
 def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
                  kinds: dict[str, str] | None = None, *, sizes=True, dates=True, excluded=()) -> dict[str, Any]:
     root_keys = {normalize_key(norm_path(r)) for r in (*roots, *excluded)}
@@ -350,10 +395,11 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
             "episode_count": 0,
         }
         roots_info.append(info)
+        errors = []
         if not info["exists"]:
             continue
         if kind == "movie":
-            for path, stats in sorted(_movies(root, root_keys, sizes, dates), key=lambda row: natural_key(row[0])):
+            for path, stats in sorted(_movies(root, root_keys, sizes, dates, errors), key=lambda row: natural_key(row[0])):
                 key = normalize_key(path)
                 if key in seen_show_dirs:
                     continue
@@ -361,6 +407,8 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
                 shows.append(_movie(path, root, stats, old.get(path)))
                 info["show_count"] += 1
                 info["episode_count"] += 1
+            if errors:
+                info["exists"] = False
             continue
 
         try:
@@ -371,8 +419,10 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
                         if entry.is_dir() and not entry.name.startswith("."):
                             dirs.append((natural_key(entry.name), entry.path))
                     except OSError:
+                        info["exists"] = False
                         continue
         except OSError:
+            info["exists"] = False
             continue
 
         dirs.sort(key=lambda item: item[0])
@@ -382,8 +432,10 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
             if key in seen_show_dirs or key in root_keys:
                 continue
             prior = old.get(show_dir)
+            if prior and prior.get("offline"):
+                prior = None
             episodes = scan_show(show_dir, prior["episodes"] if prior else None,
-                                 sizes=sizes, dates=dates, root_keys=root_keys)
+                                 sizes=sizes, dates=dates, root_keys=root_keys, errors=errors)
             if not episodes:
                 continue
             seen_show_dirs.add(key)
@@ -393,33 +445,12 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
                 info["episode_count"] += len(episodes)
                 continue
 
-            seasons_map: dict[int, dict[str, Any]] = {}
-            for ep in episodes:
-                season = ep["season"]
-                if season not in seasons_map:
-                    seasons_map[season] = {
-                        "season": season,
-                        "label": _season_label(season),
-                        "episode_count": 0,
-                        "watched_count": 0,
-                        "started_count": 0,
-                    }
-                seasons_map[season]["episode_count"] += 1
-
-            folder = file_basename(show_dir)
-            show = {
-                "id": show_id_for(show_dir),
-                "folder": folder,
-                "show_dir": show_dir,
-                "root": root,
-                "kind": kind,
-                "episode_count": len(episodes),
-                "seasons": [seasons_map[k] for k in sorted(seasons_map)],
-                "episodes": episodes,
-            }
+            show = _series(root, kind, show_dir, episodes)
             shows.append(show)
             info["show_count"] += 1
             info["episode_count"] += len(episodes)
+        if errors:
+            info["exists"] = False
 
     if previous and len(previous["shows"]) == len(shows) and all(
         a is b for a, b in zip(shows, previous["shows"])
@@ -771,6 +802,7 @@ def _apply_progress_to_shows(
             "root": raw["root"],
             "kind": raw["kind"],
             "missing": raw.get("missing", False),
+            "offline": raw.get("offline", False),
             "episode_count": raw["episode_count"],
             "seasons": [seasons[k] for k in sorted(seasons)],
             "episodes": episodes,
@@ -801,6 +833,85 @@ def _episode_resume_position(episode: dict[str, Any], threshold: float) -> float
 # MediaLibrary
 # ---------------------------------------------------------------------------
 
+class LibrarySnapshot:
+    """Last complete list of relative video names per configured root."""
+
+    def __init__(self, folder):
+        self.path = Path(folder) / "library-snapshot.json" if folder else None
+        self.entries = {}
+
+    def _load(self):
+        if not self.path:
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, RecursionError):
+            return {}
+
+    def _save(self):
+        if not self.path:
+            return
+        tmp = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False, mode="w", encoding="utf-8") as handle:
+                tmp = Path(handle.name)
+                json.dump(self.entries, handle, separators=(",", ":"))
+            os.replace(tmp, self.path)
+        except OSError:
+            # Read-only profiles can still use the in-memory snapshot.
+            if tmp:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def update(self, raw):
+        if not self.entries:
+            self.entries = self._load()
+        current = {}
+        by_root = {}
+        for show in raw["shows"]:
+            by_root.setdefault(show["root"], []).append(show)
+        for info in raw["roots"]:
+            root, kind = info["path"], info["kind"]
+            key = kind + ":" + normalize_key(root)
+            if info["exists"]:
+                current[key] = [os.path.relpath(ep["path"], root)
+                                for show in by_root.get(root, ()) for ep in show["episodes"]]
+                continue
+            paths = self.entries.get(key, [])
+            if not isinstance(paths, list):
+                continue
+            current[key] = paths
+            raw["shows"] = [s for s in raw["shows"] if s["root"] != root]
+            raw["shows"].extend(self._offline(root, kind, paths))
+            info["show_count"] = info["episode_count"] = 0
+        if current != self.entries:
+            self.entries = current
+            self._save()
+        raw["episode_count"] = sum(info["episode_count"] for info in raw["roots"])
+
+    @staticmethod
+    def _offline(root, kind, paths):
+        groups = {}
+        for name in paths:
+            if not isinstance(name, str) or not name or "\x00" in name:
+                continue
+            relative = Path(name)
+            if relative.anchor or ".." in relative.parts or not is_video_path(name):
+                continue
+            path = norm_path(os.path.join(root, name))
+            if kind == "movie":
+                yield dict(_movie(path, root, (None, None), None), missing=True, offline=True)
+            elif len(relative.parts) > 1:
+                groups.setdefault(relative.parts[0], {})[path] = (None, 0)
+        for folder, files in groups.items():
+            show = _series(root, kind, norm_path(os.path.join(root, folder)), _episodes(files, files))
+            yield dict(show, missing=True, offline=True)
+
+
 class MediaLibrary:
     """Кэширует скан файловой системы, но прогресс перечитывает при каждом запросе."""
 
@@ -816,6 +927,7 @@ class MediaLibrary:
         self._index = ({}, {})
         self._per_show: dict[str, tuple[dict, float, dict]] = {}
         self._raw: dict[str, Any] | None = None
+        self._last_scan = LibrarySnapshot(settings.get("control_dir"))
         self._raw_time = 0.0
         self._last_built: dict[str, Any] | None = None
 
@@ -847,8 +959,10 @@ class MediaLibrary:
             self._raw = scan_library(roots, previous=None if force else self._raw,
                                      kinds=self.settings.get("library_kinds"), sizes=flags.get("storage", True),
                                      dates=flags.get("recent", True), excluded=self.settings.get("library_roots") or ())
+            if force or self._raw["shows"] is not self._indexed_shows or any(not r["exists"] for r in self._raw["roots"]):
+                self._last_scan.update(self._raw)
             if flags.get("recent", True) and getattr(self, "journal", None) and self._indexed_shows is not self._raw["shows"]:
-                self.journal.discover(self._raw["shows"])
+                self.journal.discover([show for show in self._raw["shows"] if not show.get("offline")])
             self._raw_time = time.time()
             return self._raw
 

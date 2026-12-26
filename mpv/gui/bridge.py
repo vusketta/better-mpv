@@ -388,7 +388,7 @@ class ControlBridge(PersonalBridge):
     @Slot(result="QVariantList")
     def missingMovies(self) -> list[dict[str, Any]]:
         return [{"id": view["id"], "title": view["displayTitle"]}
-                for view in self._all_views if view.get("missing")]
+                for view in self._all_views if view.get("missing") and not view.get("offline")]
 
     @Slot("QStringList", bool)
     def removeMissingMovies(self, ids: list[str], erase: bool) -> None:
@@ -398,7 +398,7 @@ class ControlBridge(PersonalBridge):
         try:
             for key in keys:
                 movie = self._built_by_id.get(key)
-                if not movie or not movie.get("missing") or os.path.exists(movie["show_dir"]):
+                if not movie or not movie.get("missing") or movie.get("offline") or os.path.exists(movie["show_dir"]):
                     raise ValueError(tr("Список файлов изменился. Проверьте его снова."))
             self.journal.remove_movies(keys, erase)
         except (ValueError, sqlite3.Error) as exc:
@@ -926,7 +926,7 @@ class ControlBridge(PersonalBridge):
             "series": series_count,
             "anime": anime_count,
             "movie": sum(1 for view in views if view.get("kind") == "movie"),
-            "missing": sum(1 for view in views if view.get("missing")),
+            "missing": sum(1 for view in views if view.get("missing") and not view.get("offline")),
             "all": len(views),
         }
         if counts != self._counts:
@@ -2090,6 +2090,9 @@ class ControlBridge(PersonalBridge):
             return None
         if show_id and hit["show"]["id"] != show_id:
             self.toast.emit(tr('Файл не относится к выбранному видео'), "error")
+            return None
+        if hit["show"].get("offline") or not os.path.isfile(hit["episode"]["path"]):
+            self.toast.emit(tr("Видеофайл недоступен. Подключите диск и обновите библиотеку."), "error")
             return None
         actual = hit["episode"]["path"]
         position, _ = self._resume_target(actual)
