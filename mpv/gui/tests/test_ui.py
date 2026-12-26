@@ -1098,6 +1098,18 @@ class WindowTests(unittest.TestCase):
         self.find("text", "Экспортировать копию")
         self.find("text", "Восстановить из копии")
 
+    def test_history_and_stats_labels_follow_language(self):
+        import i18n
+        self.addCleanup(i18n.set_language, "ru")
+        for page, russian, english in (("history", "История пока пуста", "No viewing history yet"),
+                                       ("stats", "Календарь просмотра", "Viewing calendar")):
+            self.app.navigate(page)
+            for language, label in (("ru", russian), ("en", english), ("ru", russian)):
+                with self.subTest(page=page, language=language):
+                    self.app.setLanguage(language)
+                    self.wait_for(lambda: any(item.property("text") == label
+                                              for item in walk(self.window.contentItem())))
+
     def test_history_filters_and_stats_csv_controls(self):
         app = self.app
         show_id = app.latestCard["id"]
