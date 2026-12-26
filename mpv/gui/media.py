@@ -596,26 +596,26 @@ def _resolve_missing_path(
 
     exact = {hit["path"] for candidate in candidates
              if (hit := by_norm.get(normalize_key(candidate))) and not hit.get("missing")}
-    if len(exact) == 1:
-        return next(iter(exact))
+    if exact:
+        return next(iter(exact)) if len(exact) == 1 else None
 
     matches = by_basename.get(base.lower()) or []
     if not matches:
         return None
-    if len(matches) == 1:
-        return matches[0]["path"]
-
-    # Несколько файлов с одинаковым именем: выбираем совпадение по папке сезона/шоу.
-    matching_show = [item for item in matches
-                     if parse_episode_info(item["path"])["title"].lower() == show_comp.lower()]
-    if season_comp:
-        same_season = [item for item in matching_show
-                       if parse_episode_info(item["path"])["season"] == season_number(season_comp)]
-        if len(same_season) == 1:
-            return same_season[0]["path"]
-        return None
-    if len(matching_show) == 1:
-        return matching_show[0]["path"]
+    # Даже единственный S01E01.mkv может относиться к другому сериалу.
+    matching = []
+    for item in matches:
+        info = parse_episode_info(item["path"])
+        if info["title"].lower() != show_comp.lower():
+            continue
+        # Номер в имени файла может противоречить папке сезона.
+        if season_comp:
+            folder = file_basename(info["dir"])
+            if not is_season_dir_name(folder) or season_number(folder) != season_number(season_comp):
+                continue
+        matching.append(item["path"])
+    if len(matching) == 1:
+        return matching[0]
     # При неоднозначном совпадении не назначаем чужой прогресс по порядку папок.
     return None
 

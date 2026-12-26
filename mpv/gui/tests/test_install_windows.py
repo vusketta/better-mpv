@@ -1,6 +1,9 @@
 """Offline release regressions with no access to the desktop or real mpv profile."""
 from pathlib import Path
+import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,6 +13,34 @@ from tmdb import MetadataService, ProviderError
 
 
 class InstallTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("mpv.exe"), "mpv.exe is required for Lua migration")
+    def test_resume_script_migrates_only_matching_show_and_season(self):
+        script = Path(__file__).resolve().parents[2] / "scripts/resume_last.lua"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            library = root / "Series"
+            for name in ("Beta/S01E01.mkv", "Alpha/S02/01.mkv", "Gamma/S01/01.mkv"):
+                video = library / name
+                video.parent.mkdir(parents=True, exist_ok=True)
+                video.touch()
+            paths = ["Alpha/S01E01.mkv", "Alpha/Season 1/01.mkv", "Gamma/Season 1/01.mkv"]
+            original = [str(root / "old" / name) for name in paths]
+            state = root / "resume.json"
+            state.write_text(json.dumps({"legacy_migrated": True, "entries": {
+                str(i): dict(path=path, position=25, duration=100, updated=5)
+                for i, path in enumerate(original)
+            }}), encoding="utf-8")
+            stop = root / "stop.lua"
+            stop.write_text('require("mp").add_timeout(0.5, function() mp.command("quit") end)', encoding="utf-8")
+            subprocess.run([shutil.which("mpv.exe"), "--no-config", "--no-load-scripts",
+                            "--idle=yes", "--vo=null", "--ao=null", "--no-terminal",
+                            "--script-opts=resume_last-autoload=no,resume_last-state_file=resume.json,"
+                            "resume_last-history_file=history.jsonl,resume_last-library_roots=Series",
+                            f"--script={script}", f"--script={stop}"], cwd=root, check=True, timeout=15)
+            entries = json.loads(state.read_text(encoding="utf-8"))["entries"]
+            self.assertCountEqual([root / row["path"] for row in entries.values()],
+                                  [Path(original[0]), Path(original[1]), library / "Gamma/S01/01.mkv"])
+
     def test_clean_profile_has_no_machine_specific_roots(self):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp)
