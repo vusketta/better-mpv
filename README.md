@@ -1,6 +1,6 @@
 # better-mpv: блюр, Continue Watching, авто-скип, комфорт и нативный центр управления
 
-[Стабильный релиз v1.1.0](https://github.com/vusketta/better-mpv/releases/tag/v1.1.0) · [Скачать ZIP для Windows](https://github.com/vusketta/better-mpv/releases/download/v1.1.0/BetterMPV-v1.1.0-d27b7d4b80f5-windows.zip) · [История изменений](CHANGELOG.md)
+[Стабильный релиз v1.1.1](https://github.com/vusketta/better-mpv/releases/tag/v1.1.1) · [Скачать ZIP для Windows](https://github.com/vusketta/better-mpv/releases/download/v1.1.1/BetterMPV-v1.1.1-3d6aec82d41c-windows.zip) · [История изменений](CHANGELOG.md)
 
 Набор скриптов, настроек и нативного графического центра управления для mpv на Windows (сериалы, аниме, фильмы):
 
