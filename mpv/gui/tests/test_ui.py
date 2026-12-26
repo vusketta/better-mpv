@@ -1,5 +1,6 @@
 from ui_fixture import WindowTests, walk
 import json
+from unittest.mock import patch
 import os
 import threading
 import time
@@ -10,6 +11,17 @@ from media import normalize_key
 
 
 class WindowTests(WindowTests):
+    def test_scan_failure_releases_busy_state(self):
+        app = self.app
+        notifications = []
+        app.busyChanged.connect(lambda: notifications.append((app.refreshBusy, app.rescanBusy)))
+        with patch.object(app, "_reload_library", side_effect=OSError("offline")):
+            for action, busy in ((app.manualRefresh, (True, False)), (app.rescan, (False, True))):
+                notifications.clear()
+                with self.assertRaises(OSError):
+                    action()
+                self.assertEqual(notifications, [busy, (False, False)])
+
     def test_recent_tab_can_be_hidden_and_restored(self):
         self.assertTrue(self.app.features["recent"])
         self.find("section", "recent")
