@@ -96,6 +96,7 @@ class ControlBridge(PersonalBridge):
     # --- события для QML ---
     toast = Signal(str, str)
     checksFinished = Signal(object)
+    playFileReady = Signal()
     playFinished = Signal(bool, str)
     quitFinished = Signal()
     _commandFinished = Signal(str, str)
@@ -196,6 +197,7 @@ class ControlBridge(PersonalBridge):
         self._last_reconnect_probe = 0.0
 
         self.checksFinished.connect(self._on_checks_finished)
+        self.playFileReady.connect(self._show_play_page)
         self.playFinished.connect(self._on_play_finished)
         self.quitFinished.connect(self._on_quit_finished)
         self._commandFinished.connect(self._on_command_finished)
@@ -2091,7 +2093,7 @@ class ControlBridge(PersonalBridge):
         if show_id and hit["show"]["id"] != show_id:
             self.toast.emit(tr('Файл не относится к выбранному видео'), "error")
             return None
-        if hit["show"].get("offline") or not os.path.isfile(hit["episode"]["path"]):
+        if hit["show"].get("offline"):
             self.toast.emit(tr("Видеофайл недоступен. Подключите диск и обновите библиотеку."), "error")
             return None
         actual = hit["episode"]["path"]
@@ -2105,18 +2107,30 @@ class ControlBridge(PersonalBridge):
         self._style_path = self._level_path = ""
         self._player_busy_text = tr('Открываю видео…')
         self.busyChanged.emit()
-        self._selected_id = ""
-        self._selected_view = {}
-        self.selectedShowChanged.emit()
-        self._set_page_internal("player")
-        self._update_header()
         threading.Thread(
             target=self._play_worker, args=(actual_path, self.resume_start(position), show_id),
             name="native-player-play", daemon=True,
         ).start()
 
+    @Slot()
+    def _show_play_page(self) -> None:
+        if self._closing:
+            return
+        self._selected_id = ""
+        self._selected_view = {}
+        self.selectedShowChanged.emit()
+        self._set_page_internal("player")
+        self._update_header()
+
     def _play_worker(self, path: str, position: float, show_id: str) -> None:
         try:
+            available = os.path.isfile(path)
+            if self._closing:
+                return
+            if not available:
+                self.playFinished.emit(False, tr("Видеофайл недоступен. Подключите диск и обновите библиотеку."))
+                return
+            self.playFileReady.emit()
             self.logger.info("play request: %s @ %.3f", os.path.basename(path), position)
             self.player_manager.play(path, position)
             if self._closing:

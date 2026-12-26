@@ -225,13 +225,13 @@ def _movies(root, root_keys, sizes, dates, errors):
                                 folders.append(entry.path)
                         elif entry.is_file() and is_video_path(entry.name) and not is_extra_file(entry.name):
                             yield norm_path(entry.path), _file_info(entry, sizes, dates)
-                    except OSError as exc:
+                    except OSError:
                         if errors is not None:
-                            errors.append(exc.errno)
+                            errors.append(entry.path)
                         continue
-        except OSError as exc:
+        except OSError:
             if errors is not None:
-                errors.append(exc.errno)
+                errors.append(folder)
             continue
 
 
@@ -263,9 +263,9 @@ def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
                 try:
                     is_dir = entry.is_dir()
                     is_file = entry.is_file()
-                except OSError as exc:
+                except OSError:
                     if errors is not None:
-                        errors.append(exc.errno)
+                        errors.append(entry.path)
                     continue
                 if is_dir:
                     if is_season_dir_name(entry.name) and normalize_key(entry.path) not in root_keys:
@@ -275,9 +275,9 @@ def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
                 elif is_file and is_video_path(entry.name) and not is_extra_file(entry.name):
                     direct.append(norm_path(entry.path))
                     info_by_path[direct[-1]] = _file_info(entry, sizes, dates)
-    except OSError as exc:
+    except OSError:
         if errors is not None:
-            errors.append(exc.errno)
+            errors.append(show_dir)
         return []
 
     season_dirs.sort(key=lambda item: item[0])
@@ -291,13 +291,13 @@ def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
                         if entry.is_file() and is_video_path(entry.name) and not is_extra_file(entry.name):
                             paths.append(norm_path(entry.path))
                             info_by_path[paths[-1]] = _file_info(entry, sizes, dates)
-                    except OSError as exc:
+                    except OSError:
                         if errors is not None:
-                            errors.append(exc.errno)
+                            errors.append(entry.path)
                         continue
-        except OSError as exc:
+        except OSError:
             if errors is not None:
-                errors.append(exc.errno)
+                errors.append(season_path)
             continue
     paths.extend(direct)
     # Обход каталогов остаётся полным. Имена, регистр и расположение
@@ -395,7 +395,7 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
             "episode_count": 0,
         }
         roots_info.append(info)
-        errors = []
+        errors = info["failed_paths"] = []
         if not info["exists"]:
             continue
         if kind == "movie":
@@ -419,9 +419,10 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
                         if entry.is_dir() and not entry.name.startswith("."):
                             dirs.append((natural_key(entry.name), entry.path))
                     except OSError:
-                        info["exists"] = False
+                        errors.append(entry.path)
                         continue
         except OSError:
+            errors.append(root)
             info["exists"] = False
             continue
 
@@ -434,8 +435,13 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
             prior = old.get(show_dir)
             if prior and prior.get("offline"):
                 prior = None
+            show_errors = []
             episodes = scan_show(show_dir, prior["episodes"] if prior else None,
-                                 sizes=sizes, dates=dates, root_keys=root_keys, errors=errors)
+                                 sizes=sizes, dates=dates, root_keys=root_keys, errors=show_errors)
+            if show_errors:
+                # Keep the complete episode order if a season cannot be read.
+                errors.append(show_dir)
+                continue
             if not episodes:
                 continue
             seen_show_dirs.add(key)
@@ -877,17 +883,33 @@ class LibrarySnapshot:
         for info in raw["roots"]:
             root, kind = info["path"], info["kind"]
             key = kind + ":" + normalize_key(root)
+            failed = info.pop("failed_paths", [])
+            if not info["exists"] and (not failed or root in failed):
+                paths = self.entries.get(key, [])
+                if isinstance(paths, list):
+                    current[key] = paths
+                    raw["shows"] = [s for s in raw["shows"] if s["root"] != root]
+                    raw["shows"].extend(self._offline(root, kind, paths))
+                info["show_count"] = info["episode_count"] = 0
+                continue
+            live = by_root.get(root, ())
+            current[key] = [os.path.relpath(ep["path"], root)
+                            for show in live for ep in show["episodes"]]
             if info["exists"]:
-                current[key] = [os.path.relpath(ep["path"], root)
-                                for show in by_root.get(root, ()) for ep in show["episodes"]]
                 continue
             paths = self.entries.get(key, [])
             if not isinstance(paths, list):
                 continue
-            current[key] = paths
-            raw["shows"] = [s for s in raw["shows"] if s["root"] != root]
-            raw["shows"].extend(self._offline(root, kind, paths))
-            info["show_count"] = info["episode_count"] = 0
+            # Only restore cached items under unreadable paths.
+            blocked = {normalize_key(os.path.relpath(path, root)) for path in failed}
+            live_ids = {show["id"] for show in live}
+            cached = [name for name in paths if isinstance(name, str) and (
+                normalize_key(name) in blocked or normalize_key(name).split("/", 1)[0] in blocked)]
+            for show in self._offline(root, kind, cached):
+                if show["id"] in live_ids:
+                    continue
+                raw["shows"].append(show)
+                current[key].extend(os.path.relpath(ep["path"], root) for ep in show["episodes"])
         if current != self.entries:
             self.entries = current
             self._save()

@@ -160,7 +160,7 @@ class LibraryTests(unittest.TestCase):
 
     def test_scan_io_error_preserves_last_complete_series(self):
         video = self.add()
-        self.add("Beta")
+        sibling = self.add("Beta")
         self.progress(video, 45, 900)
         app = self.app
         app._reload_library(True, True)
@@ -175,21 +175,31 @@ class LibraryTests(unittest.TestCase):
             app._reload_library(True)
         self.assertEqual(app.counts["all"], 2)
         self.assertFalse(app.libraryRoots[0]["exists"])
+        self.assertTrue(app._by_id[media.show_id_for(video.parent)]["offline"])
+        self.assertIsNotNone(app._validate_play(str(sibling), media.show_id_for(sibling.parent)))
         app._reload_library(True)
+        self.assertIsNotNone(app._validate_play(str(video), media.show_id_for(video.parent)))
         self.assertEqual(app.latestCard["progress"]["position"], 45)
 
-    def test_video_lost_after_scan_is_not_sent_to_player(self):
-        path = self.add()
-        self.progress(path, 45, 900)
+    def test_first_scan_keeps_readable_sibling_and_caches_it(self):
+        video = self.add()
+        blocked = self.add("Beta")
+        scan = os.scandir
+
+        def failing(folder):
+            if str(folder) == str(blocked.parent):
+                raise PermissionError("offline")
+            return scan(folder)
+
         app = self.app
-        app._reload_library(True, True)
-        key = media.show_id_for(path.parent)
-        self.assertIsNotNone(app._validate_play(str(path), key))
-        path.rename(path.with_suffix(".offline"))
-        self.assertIsNone(app._validate_play(str(path), key))
-        self.assertEqual(self.messages[-1], "error")
-        path.with_suffix(".offline").rename(path)
-        self.assertIsNotNone(app._validate_play(str(path), key))
+        with patch("media.os.scandir", side_effect=failing):
+            app._reload_library(True, True)
+        key = media.show_id_for(video.parent)
+        self.assertEqual(app.counts["all"], 1)
+        self.assertIsNotNone(app._validate_play(str(video), key))
+        self.series.rename(self.root / "disconnected")
+        app._reload_library(True)
+        self.assertTrue(app._by_id[key]["offline"])
 
     def test_removing_last_folder_keeps_video_and_history(self):
         video = self.add()

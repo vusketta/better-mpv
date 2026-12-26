@@ -1,5 +1,7 @@
 from ui_fixture import WindowTests
 import threading
+import os
+from unittest.mock import patch
 from pathlib import Path
 from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QImage
@@ -7,6 +9,43 @@ from PySide6.QtTest import QTest
 
 
 class PlaybackTests(WindowTests):
+    def test_available_episode_opens_player_after_check(self):
+        app = self.app
+        with patch.object(app.player_manager, "play") as play:
+            app.playEpisode(self.first, "", True)
+            self.wait_for(lambda: not app._player_busy)
+            play.assert_called_once_with(self.first, 0.0)
+            self.assertEqual(app.page, "player")
+
+    def test_slow_missing_file_keeps_window_responsive_and_skips_player(self):
+        app = self.app
+        original_page = app.page
+        entered = threading.Event()
+        release = threading.Event()
+        check = os.path.isfile
+        errors = []
+        app.toast.connect(lambda message, level: errors.append(level))
+
+        def slow_check(path):
+            if path != self.first:
+                return check(path)
+            entered.set()
+            release.wait(3)
+            return False
+
+        with patch("os.path.isfile", side_effect=slow_check), patch.object(app.player_manager, "play") as play:
+            try:
+                app.playEpisode(self.first, "", False)
+                self.wait_for(entered.is_set)
+                self.assertTrue(app._player_busy)
+                self.assertEqual(app.page, original_page)
+            finally:
+                release.set()
+            self.wait_for(lambda: not app._player_busy)
+            play.assert_not_called()
+            self.assertIn("error", errors)
+            self.assertEqual(app.page, original_page)
+
     def test_slider_recovers_after_rejected_command_with_unchanged_state(self):
         self.app.navigate("player")
         QTest.qWait(30)
