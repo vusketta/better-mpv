@@ -757,7 +757,7 @@ class ControlBridge(PersonalBridge):
             result = built, views, mtime, generation, self._index_shows(built)
         except Exception as exc:
             self.logger.exception("library scan failed")
-            error = str(exc) or tr('Ошибка загрузки библиотеки')
+            error = tr("Не удалось обновить библиотеку. Проверьте доступ к папкам.")
         if not self._closing:
             self._scanFinished.emit(reasons, result, error)
 
@@ -807,7 +807,7 @@ class ControlBridge(PersonalBridge):
             built = self.library.build(force_scan=force_scan)
         except Exception as exc:  # noqa: BLE001
             self.logger.exception("library build failed")
-            self._library_error = str(exc) or tr('Ошибка загрузки библиотеки')
+            self._library_error = tr("Не удалось обновить библиотеку. Проверьте доступ к папкам.")
             self._loading = False
             self.loadingChanged.emit()
             self.libraryErrorChanged.emit()

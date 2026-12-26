@@ -1,12 +1,15 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import 'theme.js' as T
 
 Column {
     signal foldersRequested()
     readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
         && Number(app.counts.missing || 0) > 0
     id: libraryPage
+    readonly property bool offline: app.libraryRoots.some(folder => !folder.exists)
+    readonly property bool scanFailed: app.libraryError.length > 0
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
     spacing: 15
@@ -21,6 +24,30 @@ Column {
             glyph: 'add'
             text: libraryPage.tr('Добавить без файла')
             onClicked: manualDialog.openFor('')
+        }
+        Text {
+            objectName: "library-recovery-message"
+            visible: libraryPage.offline || libraryPage.scanFailed
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            textFormat: Text.PlainText
+            text: libraryPage.scanFailed
+                ? libraryPage.tr('Не удалось обновить библиотеку. Проверьте доступ к папкам.')
+                : libraryPage.tr('Папка недоступна. Подключите диск или измените путь.')
+            color: app.theme.colors.ink
+            font.family: T.family
+            font.pixelSize: 14
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
+            elide: Text.ElideRight
+        }
+        UiButton {
+            objectName: "retry-library"
+            visible: libraryPage.offline || libraryPage.scanFailed
+            enabled: !app.scanActive
+            glyph: 'refresh'
+            text: libraryPage.tr('Повторить')
+            onClicked: app.rescan()
         }
     }
     ManualEntryDialog { id: manualDialog }

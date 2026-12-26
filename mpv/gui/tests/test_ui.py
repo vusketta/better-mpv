@@ -323,6 +323,41 @@ class WindowTests(WindowTests):
         QTest.qWait(50)
         self.find("text", "7 с")
 
+    def test_disconnect_retry_cancel_and_recover(self):
+        app = self.app
+        app.navigate("library")
+        QTest.qWait(100)
+        folder = Path(self.first).parents[1]
+        unplugged = folder.with_name("unplugged")
+        folder.rename(unplugged)
+        app.rescan()
+        QTest.qWait(120)
+        warning = self.find("objectName", "library-recovery-message")
+        self.assertIn("Подключите диск", warning.property("text"))
+        self.click(self.find("objectName", "retry-library"))
+        self.assertFalse(app.libraryRoots[0]["exists"])
+        self.click(self.find("text", "Папки библиотеки"))
+        editor = self.window.findChild(QObject, "libraryFolders")
+        editor.applySelection(0, QUrl.fromLocalFile(str(unplugged)))
+        self.click(self.find("text", "Отмена"))
+        self.assertEqual(app.settings["library_roots"], [str(folder)])
+        unplugged.rename(folder)
+        self.click(self.find("objectName", "retry-library"))
+        self.wait_for(lambda: not warning.isVisible())
+        self.assertTrue(app.libraryRoots[0]["exists"])
+        self.assertEqual(app.counts["all"], 18)
+
+    def test_failed_library_build_can_retry_from_grid(self):
+        app = self.app
+        app.navigate("library")
+        QTest.qWait(80)
+        with patch.object(app.library, "build", side_effect=PermissionError("private-path")):
+            app.rescan()
+            self.assertNotIn("private-path", app.libraryError)
+            self.assertIn("Проверьте доступ", app.libraryError)
+        self.click(self.find("objectName", "retry-library"))
+        self.wait_for(lambda: not app.libraryError)
+
     def test_library_folder_picker_and_cancel(self):
         self.app.navigate("library")
         QTest.qWait(30)

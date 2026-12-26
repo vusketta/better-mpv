@@ -86,7 +86,9 @@ Item {
             anchors.bottom: parent.bottom
             anchors.leftMargin: 8
             anchors.bottomMargin: 9
-            text: app.translations['Нет на диске'] || 'Нет на диске'
+            text: card.show && card.show.offline
+                ? (app.translations['Папка недоступна'] || 'Папка недоступна')
+                : app.translations['Нет на диске'] || 'Нет на диске'
             ink: app.theme.colors.ink
         }
     }
