@@ -102,6 +102,31 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(self.player._read_player_json()["pid"], 12)
         self.assertFalse(self.player._expected_exit)
 
+    def test_embedded_disconnect_keeps_owned_process_until_shutdown(self):
+        self.player.video_handle = 42
+        self.player._ipc = self.ipc
+        process = self.player._process = Mock()
+        process.poll.return_value = None
+        with self.player._lock:
+            self.player._disconnect_locked(self.ipc)
+        self.assertIs(self.player._process, process)
+        with patch.object(self.player, "_read_player_json") as saved:
+            self.assertFalse(self.player.try_reconnect())
+            saved.assert_not_called()
+        self.player.shutdown()
+        process.terminate.assert_called_once_with()
+        process.wait.assert_called_once()
+        self.assertIsNone(self.player._process)
+
+    def test_standalone_disconnect_leaves_player_running(self):
+        self.player._ipc = self.ipc
+        process = self.player._process = Mock()
+        process.poll.return_value = None
+        with self.player._lock:
+            self.player._disconnect_locked(self.ipc)
+        self.player.shutdown()
+        process.terminate.assert_not_called()
+
     def test_quit_waits_for_normal_exit_after_pipe_closes(self):
         self.player._ipc = self.ipc
         process = self.player._process = Mock()

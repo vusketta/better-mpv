@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
-from backup import BackupStore
+from backup import BackupStore, write_atomic
 import links
 import storage_delete
 import viewmodel as vm
@@ -96,6 +96,7 @@ class ControlBridge(PersonalBridge):
     # --- события для QML ---
     toast = Signal(str, str)
     checksFinished = Signal(object)
+    playFileReady = Signal()
     playFinished = Signal(bool, str)
     quitFinished = Signal()
     _commandFinished = Signal(str, str)
@@ -196,6 +197,7 @@ class ControlBridge(PersonalBridge):
         self._last_reconnect_probe = 0.0
 
         self.checksFinished.connect(self._on_checks_finished)
+        self.playFileReady.connect(self._show_play_page)
         self.playFinished.connect(self._on_play_finished)
         self.quitFinished.connect(self._on_quit_finished)
         self._commandFinished.connect(self._on_command_finished)
@@ -388,7 +390,7 @@ class ControlBridge(PersonalBridge):
     @Slot(result="QVariantList")
     def missingMovies(self) -> list[dict[str, Any]]:
         return [{"id": view["id"], "title": view["displayTitle"]}
-                for view in self._all_views if view.get("missing")]
+                for view in self._all_views if view.get("missing") and not view.get("offline")]
 
     @Slot("QStringList", bool)
     def removeMissingMovies(self, ids: list[str], erase: bool) -> None:
@@ -398,7 +400,7 @@ class ControlBridge(PersonalBridge):
         try:
             for key in keys:
                 movie = self._built_by_id.get(key)
-                if not movie or not movie.get("missing") or os.path.exists(movie["show_dir"]):
+                if not movie or not movie.get("missing") or movie.get("offline") or os.path.exists(movie["show_dir"]):
                     raise ValueError(tr("Список файлов изменился. Проверьте его снова."))
             self.journal.remove_movies(keys, erase)
         except (ValueError, sqlite3.Error) as exc:
@@ -631,12 +633,6 @@ class ControlBridge(PersonalBridge):
 
     version = Property(str, _get_version, constant=True)
 
-    def _emit_busy(self) -> None:
-        self.busyChanged.emit()
-
-    def _emit_meta(self) -> None:
-        self.metaChanged.emit()
-
     # ------------------------------------------------------------------
     # Загрузка и пересборка библиотеки
     # ------------------------------------------------------------------
@@ -763,7 +759,7 @@ class ControlBridge(PersonalBridge):
             result = built, views, mtime, generation, self._index_shows(built)
         except Exception as exc:
             self.logger.exception("library scan failed")
-            error = str(exc) or tr('Ошибка загрузки библиотеки')
+            error = tr("Не удалось обновить библиотеку. Проверьте доступ к папкам.")
         if not self._closing:
             self._scanFinished.emit(reasons, result, error)
 
@@ -798,15 +794,7 @@ class ControlBridge(PersonalBridge):
             self._loading = False
             self.loadingChanged.emit()
             self._update_header(force=True)
-        if "refresh" in reasons or "rescan" in reasons:
-            if "refresh" in reasons:
-                self._refresh_busy = False
-            if "rescan" in reasons:
-                self._rescan_busy = False
-            self._emit_busy()
-            if not error:
-                message = tr('Библиотека пересканирована') if "rescan" in reasons else tr('Данные обновлены')
-                self.toast.emit(message, "success")
+        self._finish_refresh(reasons, bool(error))
         self._scan_active = False
         if self._scan_pending:
             self._start_pending_scan()
@@ -821,7 +809,7 @@ class ControlBridge(PersonalBridge):
             built = self.library.build(force_scan=force_scan)
         except Exception as exc:  # noqa: BLE001
             self.logger.exception("library build failed")
-            self._library_error = str(exc) or tr('Ошибка загрузки библиотеки')
+            self._library_error = tr("Не удалось обновить библиотеку. Проверьте доступ к папкам.")
             self._loading = False
             self.loadingChanged.emit()
             self.libraryErrorChanged.emit()
@@ -940,7 +928,7 @@ class ControlBridge(PersonalBridge):
             "series": series_count,
             "anime": anime_count,
             "movie": sum(1 for view in views if view.get("kind") == "movie"),
-            "missing": sum(1 for view in views if view.get("missing")),
+            "missing": sum(1 for view in views if view.get("missing") and not view.get("offline")),
             "all": len(views),
         }
         if counts != self._counts:
@@ -1840,24 +1828,13 @@ class ControlBridge(PersonalBridge):
     def exportStatisticsCsv(self, path: str) -> bool:
         target = self._local_export_path(path)
         error = tr('Не удалось сохранить статистику в CSV. Проверьте путь и права доступа.')
-        tmp = target + ".tmp" if target else ""
         try:
             if not target:
                 raise ValueError("Не указан путь для CSV")
             text = self.journal.stats_csv(self._by_id)
-            parent = os.path.dirname(target)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
-            os.replace(tmp, target)
+            write_atomic(target, text.encode("utf-8"))
         except (OSError, sqlite3.Error, ValueError, TypeError):
             self.logger.exception("statistics CSV export failed: %s", target)
-            if tmp and os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
             self.toast.emit(error, "error")
             return False
         self.toast.emit(tr('Статистика экспортирована в CSV'), "success")
@@ -1895,39 +1872,46 @@ class ControlBridge(PersonalBridge):
 
     @Slot()
     def manualRefresh(self) -> None:
-        if self._refresh_busy:
-            return
-        self._refresh_busy = True
-        self._emit_busy()
-        if self._async_scans:
-            self._request_scan("refresh")
-            return
-        self._reload_library(force_scan=False)
-        self._sync_player()
-        if self._status:
-            self._refresh_status()
-        self._refresh_busy = False
-        self._emit_busy()
-        if self._library_error:
-            return
-        self.toast.emit(tr('Данные обновлены'), "success")
+        self._refresh_library(force_scan=False)
 
     @Slot()
     def rescan(self) -> None:
-        if self._rescan_busy:
-            return
-        self._rescan_busy = True
-        self._emit_busy()
+        self._refresh_library(force_scan=True)
+
+    def _refresh_library(self, *, force_scan: bool) -> None:
+        if force_scan:
+            if self._rescan_busy:
+                return
+            self._rescan_busy = True
+        else:
+            if self._refresh_busy:
+                return
+            self._refresh_busy = True
+        self.busyChanged.emit()
         if self._async_scans:
-            self._request_scan("rescan")
+            self._request_scan("rescan" if force_scan else "refresh")
             return
-        self._reload_library(force_scan=True)
-        self._refresh_status()
-        self._rescan_busy = False
-        self._emit_busy()
-        if self._library_error:
-            return
-        self.toast.emit(tr('Библиотека пересканирована'), "success")
+        error = True
+        try:
+            self._reload_library(force_scan=force_scan)
+            if not force_scan:
+                self._sync_player()
+            if force_scan or self._status:
+                self._refresh_status()
+            error = bool(self._library_error)
+        finally:
+            self._finish_refresh({"rescan" if force_scan else "refresh"}, error)
+
+    def _finish_refresh(self, reasons: set[str], error: bool) -> None:
+        if "refresh" in reasons or "rescan" in reasons:
+            if "refresh" in reasons:
+                self._refresh_busy = False
+            if "rescan" in reasons:
+                self._rescan_busy = False
+            self.busyChanged.emit()
+            if not error:
+                message = tr('Библиотека пересканирована') if "rescan" in reasons else tr('Данные обновлены')
+                self.toast.emit(message, "success")
 
     @Slot(str)
     def clearCache(self, target: str) -> None:
@@ -1937,7 +1921,7 @@ class ControlBridge(PersonalBridge):
         if target not in ("intro_skip", "posters", "all"):
             return
         self._cache_busy = target
-        self._emit_busy()
+        self.busyChanged.emit()
         if self._async_scans:
             threading.Thread(target=self._clear_worker, args=(target,), name="native-cache", daemon=True).start()
         else:
@@ -1986,7 +1970,7 @@ class ControlBridge(PersonalBridge):
             self._refresh_player_view()
         self._refresh_status()
         self._cache_busy = ""
-        self._emit_busy()
+        self.busyChanged.emit()
 
     def _cache_success(self, target: str) -> None:
         if target == "intro_skip":
@@ -2001,7 +1985,7 @@ class ControlBridge(PersonalBridge):
         if self._checks_busy:
             return
         self._checks_busy = True
-        self._emit_busy()
+        self.busyChanged.emit()
         threading.Thread(target=self._check_worker, name="native-api-check", daemon=True).start()
 
     def _check_worker(self) -> None:
@@ -2017,7 +2001,7 @@ class ControlBridge(PersonalBridge):
     def _on_checks_finished(self, result: dict[str, Any]) -> None:
         self.checks = result
         self._checks_busy = False
-        self._emit_busy()
+        self.busyChanged.emit()
         self._refresh_status()
         providers = (result or {}).get("providers") or {}
         all_ok = bool(providers) and all(bool(item.get("ok")) for item in providers.values() if isinstance(item, dict))
@@ -2109,6 +2093,9 @@ class ControlBridge(PersonalBridge):
         if show_id and hit["show"]["id"] != show_id:
             self.toast.emit(tr('Файл не относится к выбранному видео'), "error")
             return None
+        if hit["show"].get("offline"):
+            self.toast.emit(tr("Видеофайл недоступен. Подключите диск и обновите библиотеку."), "error")
+            return None
         actual = hit["episode"]["path"]
         position, _ = self._resume_target(actual)
         return actual, position, hit["show"]["id"]
@@ -2119,19 +2106,31 @@ class ControlBridge(PersonalBridge):
         self._player_busy = True
         self._style_path = self._level_path = ""
         self._player_busy_text = tr('Открываю видео…')
-        self._emit_busy()
-        self._selected_id = ""
-        self._selected_view = {}
-        self.selectedShowChanged.emit()
-        self._set_page_internal("player")
-        self._update_header()
+        self.busyChanged.emit()
         threading.Thread(
             target=self._play_worker, args=(actual_path, self.resume_start(position), show_id),
             name="native-player-play", daemon=True,
         ).start()
 
+    @Slot()
+    def _show_play_page(self) -> None:
+        if self._closing:
+            return
+        self._selected_id = ""
+        self._selected_view = {}
+        self.selectedShowChanged.emit()
+        self._set_page_internal("player")
+        self._update_header()
+
     def _play_worker(self, path: str, position: float, show_id: str) -> None:
         try:
+            available = os.path.isfile(path)
+            if self._closing:
+                return
+            if not available:
+                self.playFinished.emit(False, tr("Видеофайл недоступен. Подключите диск и обновите библиотеку."))
+                return
+            self.playFileReady.emit()
             self.logger.info("play request: %s @ %.3f", os.path.basename(path), position)
             self.player_manager.play(path, position)
             if self._closing:
@@ -2147,7 +2146,7 @@ class ControlBridge(PersonalBridge):
     def _on_play_finished(self, ok: bool, message: str) -> None:
         self._player_busy = False
         self._player_busy_text = ""
-        self._emit_busy()
+        self.busyChanged.emit()
         self._sync_player()
         self._sync_media_title(force=True)
         if not ok:
@@ -2206,7 +2205,7 @@ class ControlBridge(PersonalBridge):
             return
         self._player_busy = True
         self._player_busy_text = tr('Запускаю mpv…')
-        self._emit_busy()
+        self.busyChanged.emit()
         threading.Thread(target=self._launch_worker, name="native-player-launch", daemon=True).start()
 
     def _launch_worker(self) -> None:
@@ -2227,7 +2226,7 @@ class ControlBridge(PersonalBridge):
             return
         self._player_busy = True
         self._player_busy_text = tr('Закрываю mpv…')
-        self._emit_busy()
+        self.busyChanged.emit()
         threading.Thread(target=self._quit_worker, name="native-player-quit", daemon=True).start()
 
     def _quit_worker(self) -> None:
@@ -2244,7 +2243,7 @@ class ControlBridge(PersonalBridge):
     def _on_quit_finished(self) -> None:
         self._player_busy = False
         self._player_busy_text = ""
-        self._emit_busy()
+        self.busyChanged.emit()
         self._sync_player()
         if self._quit_failed or self._player_raw.get("running"):
             self.toast.emit(tr('Не удалось закрыть mpv'), "error")

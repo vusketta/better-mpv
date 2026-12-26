@@ -9,7 +9,7 @@ from pathlib import Path
 GUI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GUI))
 import main  # Initialize the PySide6 DLL search path.
-from test_ui import WindowTests, QTest, Qt
+from ui_fixture import WindowTests, QTest, Qt
 from video_host import VideoHost
 from player import PlayerManager
 

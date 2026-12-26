@@ -61,9 +61,8 @@ ListView {
     }
 
     function appSummary() {
-        let version = String(page.info.version || app.version || '')
         let engine = String(page.info.engine || 'PySide6 · Qt Quick')
-        return 'v' + version + ' · ' + engine
+        return 'BetterMPV v' + app.version + ' · ' + engine
     }
 
     clip: true
@@ -536,6 +535,7 @@ ListView {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignVCenter
+                        objectName: "installedVersion"
                         text: page.appSummary()
                         color: app.theme.colors.ink2
                         font.family: T.family

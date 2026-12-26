@@ -562,25 +562,23 @@ class MetadataService:
             self._save_meta(snapshot)
         return removed
 
-    def poster_file(self, show: dict[str, Any]) -> Path | None:
-        entry = self.cached(show)
-        if not entry:
+    def _art_file(self, show: dict[str, Any], field: str) -> Path | None:
+        # Read only the filename. A full cached() copy also normalizes titles,
+        # dates, genres and ratings already prepared by the view model.
+        key = self.cache_key(show)
+        with self._lock:
+            entry = self._meta["shows"].get(key) or self._other_language_entry(key)
+            filename = entry.get(field) if isinstance(entry, dict) else None
+        if not isinstance(filename, str) or not filename or "\x00" in filename:
             return None
-        filename = os.path.basename(str(entry.get("poster_file") or ""))
-        if not filename:
-            return None
-        path = self.image_dir / filename
+        path = self.image_dir / os.path.basename(filename)
         return path if path.is_file() else None
 
+    def poster_file(self, show: dict[str, Any]) -> Path | None:
+        return self._art_file(show, "poster_file")
+
     def backdrop_file(self, show: dict[str, Any]) -> Path | None:
-        entry = self.cached(show)
-        if not entry:
-            return None
-        filename = os.path.basename(str(entry.get("backdrop_file") or ""))
-        if not filename:
-            return None
-        path = self.image_dir / filename
-        return path if path.is_file() else None
+        return self._art_file(show, "backdrop_file")
 
     def allow_downloads(self, enabled):
         with self._lock:

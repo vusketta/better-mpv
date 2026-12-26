@@ -15,7 +15,7 @@ from typing import Any
 from i18n import tr
 
 APP_NAME = "BetterMPV"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0-dev.1"
 
 RESUME_DEFAULTS = {
     "autoload": "yes",

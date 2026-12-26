@@ -31,6 +31,5 @@ jobs:
       - name: Install dependencies
         shell: cmd
         run: call setup.bat --ci
-      - name: Run offline tests
-        shell: cmd
-        run: call check.bat --ci
+      - name: Run offline tests and build checked Windows ZIP
+        run: python -B tools/build_release.py

@@ -57,7 +57,8 @@ class EmbeddedPlayerTests(unittest.TestCase):
 
     def test_embedded_state_dispatch_and_subtitles(self):
         self.player.video_handle = 42
-        self.player._process = object()
+        self.player._process = Mock()
+        self.player._process.poll.return_value = 0
         ipc = Mock()
         ipc.get_properties.return_value = {
             "pid": 1, "path": None, "idle-active": True, "pause": True,
