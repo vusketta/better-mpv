@@ -112,7 +112,9 @@ class WindowTests(unittest.TestCase):
         deadline = time.monotonic() + 4
         while not condition():
             self.assertLess(time.monotonic(), deadline)
-            QTest.qWait(10)
+            # Release the GIL for Python workers, then deliver queued Qt signals.
+            time.sleep(0.01)
+            self.qt.processEvents()
 
     def test_recent_tab_can_be_hidden_and_restored(self):
         self.assertTrue(self.app.features["recent"])
