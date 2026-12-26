@@ -31,14 +31,18 @@ def sample(handle):
     return round(counters.private_bytes / 1048576, 2)
 
 
+def write_video(path, seconds):
+    with open(path, "wb") as stream:
+        stream.write(b"YUV4MPEG2 W160 H90 F10:1 Ip A1:1 C420jpeg\n")
+        for i in range(seconds * 10 + 20):
+            stream.write(b"FRAME\n" + bytes([i % 200 + 16]) * 14400 + bytes([128]) * 7200)
+
+
 def measure(case, seconds, interval):
     exe = shutil.which("mpv.exe")
     if not exe:
         raise RuntimeError("mpv.exe required")
-    with open(case.first, "wb") as stream:
-        stream.write(b"YUV4MPEG2 W160 H90 F10:1 Ip A1:1 C420jpeg\n")
-        for i in range(seconds * 10 + 20):
-            stream.write(b"FRAME\n" + bytes([i % 200 + 16]) * 14400 + bytes([128]) * 7200)
+    write_video(case.first, seconds)
     manager = PlayerManager({"control_dir": str(case.root)}, exe,
                             ["--no-config", "--no-load-scripts", "--ao=null", "--vo=null",
                              "--hwdec=no"])

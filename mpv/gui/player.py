@@ -441,6 +441,9 @@ class PlayerManager:
                 return False
             if self._ipc is not None and not self._ipc.closed.is_set():
                 return True
+            # Attaching a standalone session would discard the live embedded handle.
+            if self.video_handle is not None and self._process is not None and self._process.poll() is None:
+                return False
             saved = self._read_player_json()
             saved_pipe = ""
             if saved and isinstance(saved.get("pipe"), str) and saved["pipe"] and "\x00" not in saved["pipe"]:
@@ -534,6 +537,9 @@ class PlayerManager:
         with self._lock:
             if self._closed.is_set():
                 raise PlayerError(tr('Центр управления закрывается'))
+            if self.video_handle is not None and self._process is not None and (
+                    self._ipc is None or self._ipc.closed.is_set()):
+                self.quit()  # Release the previous surface owner before reusing the window.
             if self._ipc is not None and not self._ipc.closed.is_set():
                 if self.video_handle is None or self._process is not None:
                     return self.state()
@@ -732,7 +738,10 @@ class PlayerManager:
             pipe = self._pipe_path
             ipc.close()
             self._ipc = None
-            self._process = None
+            # A broken pipe does not mean the embedded child exited. Keep
+            # its Popen handle for quit/shutdown even after the monitor exits.
+            if self.video_handle is None or self._process is None or self._process.poll() is not None:
+                self._process = None
             self._pipe_path = None
             self._mpv_pid = None
             self._expected_exit = False
@@ -984,6 +993,14 @@ class PlayerManager:
             ipc = self._ipc
             process = self._process
             if ipc is None:
+                if process is not None and self.video_handle is not None:
+                    try:
+                        if process.poll() is None:
+                            process.terminate()
+                        process.wait(timeout=2.0)
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        raise PlayerError(tr("Не удалось закрыть mpv")) from exc
+                    self._process = None
                 return
             self._expected_exit = True
             try:
