@@ -74,3 +74,16 @@ git diff --no-index -- .\mpv\gui\player.py ..\previous-copy\mpv\gui\player.py
 | Учёт времени просмотра | `mpv/scripts/watch_time.lua`, `mpv/gui/journal.py`, `tests/test_watch_time.py` |
 | Офлайн-проверки | `mpv/gui/tests/test_*.py`, `startup_check.py`, `pipe_lifecycle.py` |
 | Установочные и проверочные скрипты | `setup.bat`, `start.bat`, `check.bat`, `install.ps1` |
+
+## Проверка окна на двух мониторах
+
+Для локальной проверки без захвата рабочего стола запускайте из mpv/gui после настройки PATH как в check.bat. Перед каждым запуском задайте в отдельном процессе PowerShell $env:QT_SCALE_FACTOR равным 1, 1.25 или 1.5.
+
+    ..\..\.venv\Scripts\python.exe -B -X utf8 -c "import main,sys,unittest; sys.path.insert(0,'tests'); unittest.main(module=None)" test_ui_personal.PersonalTests.test_external_search_layout_and_language test_ui_personal.PersonalTests.test_continue_heading_fits_toolbar test_ui.WindowTests.test_settings_keyboard_focus_and_scaling test_ui_playback.PlaybackTests.test_embedded_keys_and_countdown
+
+На двух физических мониторах оставьте системные значения масштаба разными и уберите QT_SCALE_FACTOR. Используйте временный профиль с тестовыми видео.
+
+1. Перенесите обычное и развёрнутое окно с первого экрана на второй и обратно. Сверьте боковое меню, заголовок, строку поиска и фокус клавиатуры на границе дисплеев.
+2. Откройте меню внешнего поиска и дорожек у края каждого экрана. Проверьте края меню и попадание мыши по пунктам.
+3. На втором дисплее запустите видео, нажмите F11 и Esc. Проверьте совпадение поверхности видео с окном, возврат на тот же дисплей и восстановление развёрнутого состояния.
+4. Закройте центр на втором экране и запустите снова. Проверьте доступность заголовка и кнопок. Повторите после отключения второго монитора. Точные координаты прошлого сеанса приложение не сохраняет.
