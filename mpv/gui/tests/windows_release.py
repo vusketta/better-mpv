@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import uuid
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -135,10 +136,18 @@ def stage_files(source):
             shutil.copy2(file, dest)
 
 
-def exercise(profile, *, full):
+def exercise(profile, *, full, from_v1=False):
     source = profile / "Чистая установка"
     source.mkdir()
-    stage_files(source)
+    if from_v1:
+        archive = profile / "previous.zip"
+        subprocess.run(["git", "archive", "--format=zip", "-o", str(archive), "refs/tags/v1.0.0",
+                        "setup.bat", "install.ps1", "check.bat", "start.bat", "mpv"],
+                       check=True, cwd=ROOT)
+        with zipfile.ZipFile(archive) as release:
+            release.extractall(source)
+    else:
+        stage_files(source)
     config = profile / "Roaming" / "mpv"
     local = profile / "Local"
     state = local / "mpv"
@@ -191,10 +200,14 @@ def exercise(profile, *, full):
     if full:
         launch("seed")
     print("PASS clean install", flush=True)
+    if from_v1:
+        old_bridge = (config / "gui/bridge.py").read_bytes()
+        stage_files(source)
+        assert old_bridge != (source / "mpv/gui/bridge.py").read_bytes(), "Expected distinct builds"
     (state / "watch_history.jsonl").write_bytes(b'{"test":"history"}\n')
     (state / "watch_time.jsonl").write_bytes(b"")
     (state / "intro_skip_cache.json").write_bytes(b"{}")
-    if full:
+    if full and not from_v1:
         database = state / "control_center/viewing.sqlite3"
         assert database.is_file()
         # The previous main branch has no table for manual library entries.
@@ -216,7 +229,8 @@ def exercise(profile, *, full):
     launcher = config / "script-opts/open_gui.conf"
     launcher.write_bytes(b"enabled=no\r\nkey=F5\r\nserver_script=old.py\r\n")
     target = config / "gui/main.py"
-    target.write_bytes(b"# stale release")
+    if not from_v1:
+        target.write_bytes(b"# stale release")
     (source / "mpv/gui/.env").write_bytes(b"TEST_ONLY=private")
     assert not (config / "gui/.env").exists()
     for folder in (state, config / "script-opts"):
@@ -224,7 +238,15 @@ def exercise(profile, *, full):
             if path.name.startswith("native.log") or path == launcher or not path.is_file():
                 continue
             user[path] = path.read_bytes()
+    if from_v1:
+        # Keep the distribution and the profile separate. Only copy closed databases.
+        rollback = profile / "rollback"
+        shutil.copytree(config, rollback / "config")
+        shutil.copytree(state, rollback / "state")
     install()
+    if from_v1:
+        assert (config / "gui/bridge.py").read_bytes() == (source / "mpv/gui/bridge.py").read_bytes()
+        print("PASS v1.0.0 to current bridge", flush=True)
     for path, data in user.items():
         assert (config / path).read_bytes() == data, Path(path).name
     assert target.read_bytes() == (source / "mpv/gui/main.py").read_bytes()
@@ -238,6 +260,17 @@ def exercise(profile, *, full):
     if full:
         launch("verify")
         print("PASS installed QML, library, history, settings and backup without API keys", flush=True)
+    if from_v1:
+        # Simulate rollback without touching the upgraded profile.
+        restored = profile / "recovered"
+        shutil.copytree(rollback, restored)
+        assert (restored / "config/gui/bridge.py").read_bytes() == old_bridge
+        for path, data in user.items():
+            original = config / path
+            copy = (restored / "state" / original.relative_to(state) if original.is_relative_to(state)
+                    else restored / "config" / original.relative_to(config))
+            assert copy.read_bytes() == data, copy.name
+        print("PASS offline rollback copy including database and options", flush=True)
     # Missing release assets must fail before copying the first changed file.
     bad = source / "mpv/gui/qml/Main.qml"
     bad.rename(bad.with_suffix(".missing"))
@@ -260,10 +293,10 @@ def exercise(profile, *, full):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--full"]) and not (
+    if sys.argv[1:] not in ([], ["--full"], ["--from-v1"]) and not (
         len(sys.argv) == 3 and sys.argv[2] in ("seed", "verify")
     ):
-        raise SystemExit("usage: windows_release.py [--full]")
+        raise SystemExit("usage: windows_release.py [--full | --from-v1]")
     if sys.platform != "win32":
         raise SystemExit("Windows only")
     if not __debug__:
@@ -272,4 +305,4 @@ if __name__ == "__main__":
         installed(Path(sys.argv[1]), sys.argv[2])
     else:
         with tempfile.TemporaryDirectory(prefix="better-mpv-release-", dir=Path.cwd()) as temp:
-            exercise(Path(temp), full="--full" in sys.argv)
+            exercise(Path(temp), full=len(sys.argv) > 1, from_v1="--from-v1" in sys.argv)
