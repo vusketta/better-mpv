@@ -204,6 +204,21 @@ def validate_backup(payload):
     return options, progress, sessions, manual
 
 
+def write_atomic(target, data: bytes) -> None:
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+            temp = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
 class BackupStore:
     """Keep only a fingerprint between preview and confirmation."""
 
@@ -217,19 +232,7 @@ class BackupStore:
         data = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
         if len(data) > self.limit:
             raise ValueError("Backup exceeds import limit")
-        target = Path(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temp = None
-        try:
-            with NamedTemporaryFile(dir=target.parent, delete=False) as handle:
-                temp = Path(handle.name)
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp, target)
-        finally:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
+        write_atomic(target, data)
 
     def export(self, path):
         if not path:

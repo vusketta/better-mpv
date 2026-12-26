@@ -537,7 +537,15 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual(len(app.history["rows"]), 3)
 
         csv_path = self.root / "stats.csv"
-        self.assertTrue(app.exportStatisticsCsv(str(csv_path)))
+        neighbor = self.root / "stats.csv.tmp"
+        neighbor.write_bytes(b"keep")
+        self.assertTrue(app.exportStatisticsCsv(csv_path.as_uri()))
+        self.assertEqual(neighbor.read_bytes(), b"keep")
+        before = set(self.root.iterdir())
+        with patch("backup.os.replace", side_effect=PermissionError("busy")):
+            self.assertFalse(app.exportStatisticsCsv(str(csv_path)))
+        self.assertEqual(set(self.root.iterdir()), before)
+        self.assertEqual(neighbor.read_bytes(), b"keep")
         raw = csv_path.read_bytes()
         self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
         lines = raw.decode("utf-8-sig").splitlines()

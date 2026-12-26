@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 
-from backup import BackupStore
+from backup import BackupStore, write_atomic
 import links
 import storage_delete
 import viewmodel as vm
@@ -1840,24 +1840,13 @@ class ControlBridge(PersonalBridge):
     def exportStatisticsCsv(self, path: str) -> bool:
         target = self._local_export_path(path)
         error = tr('Не удалось сохранить статистику в CSV. Проверьте путь и права доступа.')
-        tmp = target + ".tmp" if target else ""
         try:
             if not target:
                 raise ValueError("Не указан путь для CSV")
             text = self.journal.stats_csv(self._by_id)
-            parent = os.path.dirname(target)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
-            os.replace(tmp, target)
+            write_atomic(target, text.encode("utf-8"))
         except (OSError, sqlite3.Error, ValueError, TypeError):
             self.logger.exception("statistics CSV export failed: %s", target)
-            if tmp and os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
             self.toast.emit(error, "error")
             return False
         self.toast.emit(tr('Статистика экспортирована в CSV'), "success")
