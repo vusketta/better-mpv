@@ -12,6 +12,14 @@ import build_release as release
 
 
 class DistributionTests(unittest.TestCase):
+    def test_version_is_read_without_executing_application_code(self):
+        source = 'raise RuntimeError("no imports")\nAPP_VERSION = "2.3.4-rc.2"'
+        version = release.app_version(source)
+        self.assertEqual(release.archive_name(version, "a" * 40), "BetterMPV-v2.3.4-rc.2-aaaaaaaaaaaa-windows.zip")
+        for invalid in ("", 'APP_VERSION = "../bad"', 'APP_VERSION = "1.0"'):
+            with self.assertRaises(ValueError):
+                release.app_version(invalid)
+
     def test_only_reviewed_assets_are_shipped(self):
         files = release.manifest()
         for name in ("setup.bat", "install.ps1", "mpv/gui/main.py", "mpv/gui/qml/Main.qml",

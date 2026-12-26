@@ -1,4 +1,5 @@
 """Build the offline-tested Windows source distribution in a clean checkout."""
+import ast
 import hashlib
 from pathlib import Path, PurePosixPath
 import re
@@ -59,6 +60,21 @@ def package(source, target, files):
             raise RuntimeError("Archive verification failed")
 
 
+def app_version(source):
+    # Parse the constant without loading Qt, local settings or an installed copy.
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "APP_VERSION" for target in node.targets):
+            version = ast.literal_eval(node.value)
+            if isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9]+(?:\.[a-z0-9]+)*)?", version):
+                return version
+    raise ValueError("Invalid or missing APP_VERSION in mpv/gui/config.py")
+
+
+def archive_name(version, commit):
+    return f"BetterMPV-v{version}-{commit[:12]}-windows.zip"
+
+
 def build():
     commit = git("rev-parse", "HEAD")
     require_clean(commit)
@@ -67,7 +83,8 @@ def build():
     require_clean(commit)
     dest = ROOT / "dist"
     dest.mkdir(exist_ok=True)
-    target = dest / f"BetterMPV-{commit[:12]}-windows.zip"
+    version = app_version(git("show", f"{commit}:mpv/gui/config.py"))
+    target = dest / archive_name(version, commit)
     with tempfile.TemporaryDirectory(dir=dest) as folder:
         source = Path(folder) / "tree.zip"
         subprocess.run(["git", "archive", "--format=zip", "-o", str(source), commit, "--", *files],

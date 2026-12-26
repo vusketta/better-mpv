@@ -56,6 +56,23 @@ def installed(profile, phase):
 
         def verify():
             try:
+                expected = (profile / "expected-version.txt").read_text(encoding="ascii")
+                assert app.version == expected, (app.version, expected)
+                if phase == "verify":
+                    from PySide6.QtCore import QObject
+                    from PySide6.QtTest import QTest
+                    app.navigate("status")
+                    window = next(w for w in main.QGuiApplication.topLevelWindows() if w.isVisible())
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        label = window.findChild(QObject, "installedVersion")
+                        if label and label.property("text").startswith(f"BetterMPV v{expected} · "):
+                            break
+                        QTest.qWait(20)
+                    else:
+                        raise AssertionError("Installed status label does not match package version")
+                    print("PASS installed version", expected, flush=True)
+                    app.navigate("library")
                 assert main.QGuiApplication.topLevelWindows()
                 assert app.librarySize == 1, (app.librarySize, app.libraryError)
                 card = app.libraryCard(0)
@@ -139,10 +156,19 @@ def stage_files(source):
 def exercise(profile, *, full, from_v1=False, package=None):
     source = profile / "Чистая установка"
     source.mkdir()
-    if package:
-        with zipfile.ZipFile(package) as release:
-            release.extractall(source)
-    elif from_v1:
+    sys.path.insert(0, str(ROOT / "tools"))
+    from build_release import app_version
+
+    def unpack():
+        if package:
+            with zipfile.ZipFile(package) as release:
+                release.extractall(source)
+            version = app_version((source / "mpv/gui/config.py").read_bytes())
+            assert package.name.startswith(f"BetterMPV-v{version}-"), "Package version mismatch"
+        else:
+            stage_files(source)
+
+    if from_v1:
         archive = profile / "previous.zip"
         subprocess.run(["git", "archive", "--format=zip", "-o", str(archive), "refs/tags/v1.0.0",
                         "setup.bat", "install.ps1", "check.bat", "start.bat", "mpv"],
@@ -150,7 +176,7 @@ def exercise(profile, *, full, from_v1=False, package=None):
         with zipfile.ZipFile(archive) as release:
             release.extractall(source)
     else:
-        stage_files(source)
+        unpack()
     config = profile / "Roaming" / "mpv"
     local = profile / "Local"
     state = local / "mpv"
@@ -186,7 +212,14 @@ def exercise(profile, *, full, from_v1=False, package=None):
         assert Path(exe).resolve().is_relative_to(source.resolve())
         assert Path(exe).parent == source / "python-runtime"
         assert (config / "gui/backup.py").is_file()
-        run(Path(exe).with_name("python.exe"), "-B", "-X", "utf8", Path(__file__), profile, phase)
+        expected = app_version((source / "mpv/gui/config.py").read_bytes())
+        (profile / "expected-version.txt").write_text(expected, encoding="ascii")
+        output = run(Path(exe).with_name("python.exe"), "-B", "-X", "utf8", Path(__file__), profile, phase)
+        if phase == "verify":
+            assert f"PASS installed version {expected}".encode("ascii") in output
+            print(f"PASS installed QML shows BetterMPV v{expected}", flush=True)
+        else:
+            print(f"PASS initial version {expected}", flush=True)
 
     if full:
         assert not (source / ".venv").exists()
@@ -205,7 +238,7 @@ def exercise(profile, *, full, from_v1=False, package=None):
     print("PASS clean install", flush=True)
     if from_v1:
         old_bridge = (config / "gui/bridge.py").read_bytes()
-        stage_files(source)
+        unpack()
         assert old_bridge != (source / "mpv/gui/bridge.py").read_bytes(), "Expected distinct builds"
     (state / "watch_history.jsonl").write_bytes(b'{"test":"history"}\n')
     (state / "watch_time.jsonl").write_bytes(b"")
@@ -297,16 +330,18 @@ def exercise(profile, *, full, from_v1=False, package=None):
 
 if __name__ == "__main__":
     if sys.argv[1:] not in ([], ["--full"], ["--from-v1"]) and not (
-        len(sys.argv) == 3 and (sys.argv[1] == "--package" or sys.argv[2] in ("seed", "verify"))
+        len(sys.argv) == 3 and (sys.argv[1] in ("--package", "--upgrade-package") or sys.argv[2] in ("seed", "verify"))
     ):
-        raise SystemExit("usage: windows_release.py [--full | --from-v1 | --package FILE.zip]")
+        raise SystemExit("usage: windows_release.py [--full | --from-v1 | --package FILE.zip | --upgrade-package FILE.zip]")
     if sys.platform != "win32":
         raise SystemExit("Windows only")
     if not __debug__:
         raise SystemExit("Run without -O: assertions are required.")
-    if len(sys.argv) == 3 and sys.argv[1] != "--package":
+    archived = sys.argv[1:2] in (["--package"], ["--upgrade-package"])
+    if len(sys.argv) == 3 and not archived:
         installed(Path(sys.argv[1]), sys.argv[2])
     else:
         with tempfile.TemporaryDirectory(prefix="better-mpv-release-", dir=Path.cwd()) as temp:
-            package = Path(sys.argv[2]).resolve(strict=True) if sys.argv[1:2] == ["--package"] else None
-            exercise(Path(temp), full=len(sys.argv) > 1, from_v1="--from-v1" in sys.argv, package=package)
+            package = Path(sys.argv[2]).resolve(strict=True) if archived else None
+            exercise(Path(temp), full=len(sys.argv) > 1,
+                     from_v1=sys.argv[1:2] in (["--from-v1"], ["--upgrade-package"]), package=package)

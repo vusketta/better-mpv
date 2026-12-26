@@ -11,6 +11,14 @@ from media import normalize_key
 
 
 class WindowTests(WindowTests):
+    def test_installed_version_on_status_page(self):
+        from config import APP_VERSION
+        self.app.navigate("status")
+        self.wait_for(lambda: self.window.findChild(QObject, "installedVersion") is not None)
+        label = self.window.findChild(QObject, "installedVersion")
+        self.assertTrue(label.property("text").startswith(f"BetterMPV v{APP_VERSION} · "))
+        self.assertEqual(self.app.version, APP_VERSION)
+
     def test_scan_failure_releases_busy_state(self):
         app = self.app
         notifications = []
