@@ -15,6 +15,24 @@ class MetadataTests(unittest.TestCase):
         self.meta._token = Mock(return_value="")
         self.show = {"folder": "Example"}
 
+    def test_art_paths_use_language_fallback_and_recheck_disk(self):
+        service = self.meta
+        service.image_dir.mkdir(parents=True, exist_ok=True)
+        poster = service.image_dir / "poster.jpg"
+        poster.touch()
+        key = service.cache_key(self.show)
+        other = service._other_language_key(key)
+        service._meta["shows"][other] = {"poster_file": "../poster.jpg", "backdrop_file": "bad\x00name"}
+        with patch.object(service, "cached", side_effect=AssertionError("full copy")):
+            self.assertEqual(service.poster_file(self.show), poster)
+            self.assertIsNone(service.backdrop_file(self.show))
+            poster.unlink()
+            self.assertIsNone(service.poster_file(self.show))
+            poster.touch()
+            service._meta["shows"][key] = {"poster_file": 12, "backdrop_file": poster.name}
+            self.assertIsNone(service.poster_file(self.show))
+            self.assertEqual(service.backdrop_file(self.show), poster)
+
     def test_missing_credentials_do_not_launch_worker(self):
         self.assertFalse(self.meta.prefetch([self.show] * 100))
         self.meta._token.assert_called_once()
