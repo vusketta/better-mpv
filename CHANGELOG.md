@@ -1,6 +1,8 @@
 # История изменений BetterMPV
 
-## v1.2.0
+## [v1.2.0](https://github.com/vusketta/better-mpv/releases/tag/v1.2.0) — 28 декабря 2026 года
+
+[Скачать ZIP для Windows](https://github.com/vusketta/better-mpv/releases/download/v1.2.0/BetterMPV-v1.2.0-eee111bfd39d-windows.zip)
 
 ### Просмотр и библиотека
 
