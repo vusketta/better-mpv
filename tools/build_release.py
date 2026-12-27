@@ -1,6 +1,7 @@
 """Build the offline-tested Windows source distribution in a clean checkout."""
 import ast
 import hashlib
+import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -75,6 +76,19 @@ def archive_name(version, commit):
     return f"BetterMPV-v{version}-{commit[:12]}-windows.zip"
 
 
+def verify_startup(archive):
+    """Run the actual entry point with only the packaged application on the import path."""
+    with tempfile.TemporaryDirectory() as folder:
+        with zipfile.ZipFile(archive) as package_zip:
+            package_zip.extractall(folder)
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env["TMDB_BEARER_TOKEN"] = ""
+        subprocess.run([ROOT / ".venv/Scripts/python.exe", "-B", "-X", "utf8",
+                        ROOT / "mpv/gui/tests/startup_check.py"],
+                       cwd=Path(folder) / "mpv/gui", env=env, check=True, timeout=110)
+
+
 def build():
     commit = git("rev-parse", "HEAD")
     require_clean(commit)
@@ -91,6 +105,7 @@ def build():
                        cwd=ROOT, check=True)
         candidate = Path(folder) / target.name
         package(source, candidate, files)
+        verify_startup(candidate)
         candidate.replace(target)
     print(target.name, len(files), hashlib.sha256(target.read_bytes()).hexdigest())
 

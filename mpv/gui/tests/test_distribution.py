@@ -43,6 +43,13 @@ class DistributionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.package(source, folder / "bad.zip", {"main.py": "0" * 64})
 
+    def test_runtime_modules_are_in_release_manifest(self):
+        files = release.manifest()
+        gui = release.ROOT / "mpv/gui"
+        for pattern in ("*.py", "qml/*.qml", "qml/*.js"):
+            for path in gui.glob(pattern):
+                self.assertIn(path.relative_to(release.ROOT).as_posix(), files)
+
     def test_failed_checks_stop_packaging(self):
         failure = subprocess.CalledProcessError(1, ["check.bat", "--ci"])
         with patch.object(release, "git", return_value="abc123"), \

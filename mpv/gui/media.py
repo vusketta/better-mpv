@@ -200,14 +200,14 @@ def root_is_anime(root: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 def _file_info(entry, sizes, dates):
-    if not sizes and not dates:
-        return None, 0
     try:
         stat = entry.stat()
         stamp = getattr(stat, "st_birthtime", stat.st_mtime) if dates else 0
-        return stat.st_size if sizes else None, stamp
+        # The fingerprint cache must see same-size replacements on automatic scans.
+        modified = (stat.st_mtime_ns, getattr(stat, "st_birthtime_ns", stat.st_ctime_ns))
+        return stat.st_size if sizes else None, stamp, modified
     except OSError:
-        return None, 0
+        return None, 0, None
 
 
 def _movies(root, root_keys, sizes, dates, errors):
@@ -236,15 +236,15 @@ def _movies(root, root_keys, sizes, dates, errors):
 
 
 def _movie(path, root, info, previous):
-    size, created = info
+    size, created, modified = info
     if previous and not previous.get("offline") and previous["kind"] == "movie" and previous["root"] == root:
         item = previous["episodes"][0]
-        if (item.get("bytes"), item.get("created")) == info:
+        if (item.get("bytes"), item.get("created"), item.get("modified")) == info:
             return previous
     filename = file_basename(path)
     title = os.path.splitext(filename)[0]
     episode = dict(id=episode_id_for(path), path=path, filename=filename, season=0,
-                   episode=0, label="Фильм", bytes=size, created=created)
+                   episode=0, label="Фильм", bytes=size, created=created, modified=modified)
     return dict(id=show_id_for(path), folder=title, show_dir=path, root=root, kind="movie",
                 episodes=[episode], episode_count=1, seasons=[dict(season=0, label="Фильм",
                 episode_count=1, watched_count=0, started_count=0)])
@@ -303,7 +303,8 @@ def scan_show(show_dir: str, previous: list[dict[str, Any]] | None = None, *,
     # Обход каталогов остаётся полным. Имена, регистр и расположение
     # сравниваем буквально, чтобы не пропустить переименование файла.
     if previous and len(previous) == len(paths) and all(
-            info_by_path.get(ep["path"]) == (ep.get("bytes"), ep.get("created")) for ep in previous):
+            info_by_path.get(ep["path"]) == (ep.get("bytes"), ep.get("created"), ep.get("modified"))
+            for ep in previous):
         return previous
 
     return _episodes(paths, info_by_path)
@@ -323,6 +324,7 @@ def _episodes(paths, info_by_path):
         episodes.append({
             "id": episode_id_for(path),
             "bytes": info_by_path[path][0], "created": info_by_path[path][1],
+            "modified": info_by_path[path][2],
             "path": path,
             "filename": file_basename(path),
             "season": int(season) if season else 0,
@@ -977,9 +979,9 @@ class LibrarySnapshot:
                 continue
             path = norm_path(os.path.join(root, name))
             if kind == "movie":
-                yield dict(_movie(path, root, (None, None), None), missing=True, offline=True)
+                yield dict(_movie(path, root, (None, None, None), None), missing=True, offline=True)
             elif len(relative.parts) > 1:
-                groups.setdefault(relative.parts[0], {})[path] = (None, 0)
+                groups.setdefault(relative.parts[0], {})[path] = (None, 0, None)
         for folder, files in groups.items():
             show = _series(root, kind, norm_path(os.path.join(root, folder)), _episodes(files, files))
             yield dict(show, missing=True, offline=True)
@@ -1037,7 +1039,8 @@ class MediaLibrary:
                                      dates=flags.get("recent", True), excluded=self.settings.get("library_roots") or ())
             if force or self._raw["shows"] is not self._indexed_shows or any(not r["exists"] for r in self._raw["roots"]):
                 if getattr(self, "journal", None):
-                    self._aliases, self._known_paths, self._cutoffs = self.journal.identify(self._raw)
+                    self._aliases, self._known_paths, self._cutoffs = self.journal.identify(
+                        self._raw, lambda: load_progress_entries(self.settings, snapshots=self._snapshots)["entries"])
                 self._last_scan.update(self._raw, self.settings.get("library_roots") or (), self._aliases)
             if flags.get("recent", True) and getattr(self, "journal", None) and self._indexed_shows is not self._raw["shows"]:
                 self.journal.discover([show for show in self._raw["shows"] if not show.get("offline")])
@@ -1059,7 +1062,7 @@ class MediaLibrary:
         for path, root, added in self.journal.retained_movies():
             if normalize_key(root) not in roots or show_id_for(path) in present or normalize_key(path) in self._aliases:
                 continue
-            movie = _movie(path, root, (None, None), None)
+            movie = _movie(path, root, (None, None, None), None)
             movie.update(missing=True, added=added)
             movie["episodes"][0]["added"] = added
             shows.append(movie)

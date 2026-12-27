@@ -33,6 +33,7 @@ mpv/gui/qml/CircleButton.qml
 mpv/gui/qml/Collections.qml
 mpv/gui/qml/ContinuePage.qml
 mpv/gui/qml/EmptyState.qml
+mpv/gui/qml/EpisodePicker.qml
 mpv/gui/qml/EpisodeRow.qml
 mpv/gui/qml/ExternalSearch.qml
 mpv/gui/qml/FilmEdge.qml
@@ -77,6 +78,7 @@ mpv/gui/qml/media/manrope.ttf
 mpv/gui/qml/media/oswald-OFL.txt
 mpv/gui/qml/media/oswald.ttf
 mpv/gui/qml/theme.js
+mpv/gui/relink.py
 mpv/gui/requirements.txt
 mpv/gui/start.bat
 mpv/gui/storage_delete.py

@@ -16,8 +16,10 @@ def fingerprint(path, previous=None):
         if not size or not stat.S_ISREG(before.st_mode):
             return None
         stamp = size, before.st_mtime_ns
-        if previous and previous[:2] == stamp:
-            return previous[:3]
+        # A replacement copied with preserved timestamps may have the same size.
+        file_id = f"{before.st_dev}:{before.st_ino}" if before.st_ino else None
+        if previous and file_id and previous[:2] == stamp and previous[3] == file_id:
+            return previous[:4]
         digest = hashlib.sha256()
         chunk = 65536
         with open(path, "rb") as stream:
@@ -29,7 +31,7 @@ def fingerprint(path, previous=None):
                 digest.update(data)
         after = os.stat(path)
         if os.path.samestat(before, after) and stamp == (after.st_size, after.st_mtime_ns):
-            return (*stamp, digest.hexdigest())
+            return (*stamp, digest.hexdigest(), file_id)
     except OSError:
         pass
     return None
@@ -47,11 +49,13 @@ def _absent(path, root):
 
 def _move(db, old, new, show_id):
     db.execute("""INSERT INTO progress SELECT ?,updated,position,duration,finished
-                  FROM progress WHERE path=?
+                  FROM progress WHERE path=? AND updated > coalesce(
+                      (SELECT cutoff FROM replaced_progress WHERE path=progress.path), -1)
                   ON CONFLICT(path) DO UPDATE SET updated=excluded.updated, position=excluded.position,
                      duration=excluded.duration, finished=excluded.finished
                   WHERE progress.updated < excluded.updated""", (new, old))
     db.execute("DELETE FROM progress WHERE path=?", (old,))
+    db.execute("DELETE FROM replaced_progress WHERE path IN (?,?)", (old, new))
     db.execute("UPDATE sessions SET path=?, series=? WHERE path=?", (new, show_id, old))
     db.execute("UPDATE OR IGNORE discovered SET path=? WHERE path=?", (new, old))
     db.execute("DELETE FROM fingerprints WHERE path=?", (old,))
@@ -60,19 +64,20 @@ def _move(db, old, new, show_id):
     db.execute("INSERT OR REPLACE INTO moved_paths VALUES (?,?)", (old, new))
 
 
-def identify(journal, raw):
+def identify(journal, raw, read_progress):
     """Scan outside the write transaction. Never infer moves from scan errors."""
     with journal.db() as db:
         saved = {path: tuple(values) for path, *values in db.execute(
-            "SELECT path,size,mtime,digest,kind,root FROM fingerprints")}
+            "SELECT path,size,mtime,digest,file_id,kind,root FROM fingerprints")}
         aliases = dict(db.execute("SELECT path,target FROM moved_paths"))
         cutoffs = dict(db.execute("SELECT path,cutoff FROM reused_paths"))
 
     sources, targets = defaultdict(list), defaultdict(list)
-    for path, (size, _, digest, kind, _) in saved.items():
+    for path, (size, _, digest, _, kind, _) in saved.items():
         sources[kind, size, digest].append(path)
     live = {}
     updates = []
+    replaced = set()
     unreadable = set()
     complete = all(root["exists"] for root in raw["roots"])
     for show in raw["shows"]:
@@ -86,6 +91,9 @@ def identify(journal, raw):
                 unreadable.add((show["kind"], ep.get("bytes")))
                 continue
             record = (*sample, show["kind"], show["root"])
+            prior = saved.get(path)
+            if prior and (prior[0], prior[2]) != (sample[0], sample[2]):
+                replaced.add(path)
             if saved.get(path) != record:
                 updates.append((path, *record))
             targets[show["kind"], sample[0], sample[2]].append(path)
@@ -97,10 +105,10 @@ def identify(journal, raw):
         if len(prior) != 1 or len(destinations) != 1:
             continue
         old, new = prior[0], destinations[0]
-        if old in live or new in saved:
+        if (old in live and old not in replaced) or new in saved:
             continue
         if (not complete or signature[:2] in unreadable or (signature[0], None) in unreadable
-                or not _absent(old, saved[old][4])):
+                or (old not in replaced and not _absent(old, saved[old][5]))):
             # A partial scan must not turn a pending move into a permanent duplicate.
             deferred.add(new)
             continue
@@ -108,17 +116,39 @@ def identify(journal, raw):
 
     returning = {new for old, new in moves.items() if aliases.get(new) == old}
     reused = (aliases.keys() & live.keys()) - returning - deferred
+    # A previous move must not keep routing mpv entries into a replacement.
+    retired = {path for path, target in aliases.items() if target in replaced and target not in moves}
+    reused.update(replaced | retired)
+    # A newly occupied source cannot remain an alias. Save its old resume
+    # position at the unique destination before detaching the source.
+    occupied = moves.keys() & replaced
+    progress = read_progress() if occupied else ()
     if updates or reused:
         with journal.db() as db:
             for old, new in moves.items():
                 _move(db, old, new, live[new]["id"])
+            for entry in progress:
+                old = normalize_key(entry["path"])
+                if old not in occupied or entry["updated"] <= cutoffs.get(old, -1):
+                    continue
+                db.execute("""INSERT INTO progress VALUES (?,?,?,?,?)
+                              ON CONFLICT(path) DO UPDATE SET updated=excluded.updated,
+                              position=excluded.position, duration=excluded.duration, finished=excluded.finished
+                              WHERE progress.updated < excluded.updated""",
+                           (moves[old], entry["updated"], entry["position"], entry["duration"],
+                            bool(entry["finished"])))
             for path in reused:
                 # Ignore stale mpv entries at the vacated path, not the incoming
                 # video's own progress, which may have an older timestamp.
                 db.execute("DELETE FROM moved_paths WHERE path=?", (path,))
                 cutoffs[path] = time.time()
                 db.execute("INSERT OR REPLACE INTO reused_paths VALUES (?,?)", (path, cutoffs[path]))
-            db.executemany("INSERT OR REPLACE INTO fingerprints VALUES (?,?,?,?,?,?)",
+                # Only an in-place replacement leaves an obsolete SQLite row.
+                # A confirmed move already transferred the original row.
+                if path in replaced and path not in moves:
+                    db.execute("INSERT OR REPLACE INTO replaced_progress VALUES (?,?)", (path, cutoffs[path]))
+            db.executemany("""INSERT OR REPLACE INTO fingerprints
+                              (path,size,mtime,digest,file_id,kind,root) VALUES (?,?,?,?,?,?,?)""",
                            (row for row in updates if row[0] not in deferred))
             aliases = dict(db.execute("SELECT path,target FROM moved_paths"))
     return aliases, saved.keys() | live.keys(), cutoffs
