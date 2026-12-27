@@ -15,6 +15,83 @@ ColumnLayout {
     property var expanded: ({})
     spacing: 14
 
+    Popup {
+        id: removal
+        property var row: ({})
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(560, parent.width - 48)
+        padding: 24
+        modal: true
+        focus: true
+        onOpened: cancel.forceActiveFocus()
+        background: Rectangle {
+            radius: 18
+            color: app.theme.colors.panel
+            border.color: app.theme.colors.raisedHover
+        }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Text {
+                text: root.tr('Удалить из истории')
+                font.family: T.family; font.pixelSize: 22; font.bold: true
+                color: app.theme.colors.ink
+            }
+            Text {
+                Layout.fillWidth: true
+                text: [removal.row.title, removal.row.label].filter(Boolean).join(' · ')
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                font.family: T.family; font.pixelSize: 16
+                color: app.theme.colors.ink
+            }
+            RadioButton {
+                id: daily
+                text: root.tr('Сеансы этого файла за день') + ' · ' + (removal.row.day || '')
+                font.family: T.family; font.pixelSize: 15
+                palette.windowText: app.theme.colors.ink
+            }
+            RadioButton {
+                id: whole
+                objectName: 'history-all'
+                text: !removal.row.historySeries ? root.tr('Вся история этого файла')
+                    : removal.row.movie ? root.tr('Вся история этого фильма')
+                    : root.tr('Вся история сериала, включая все серии')
+                font.family: T.family; font.pixelSize: 15
+                palette.windowText: app.theme.colors.ink
+            }
+            Text {
+                Layout.fillWidth: true
+                text: (whole.checked ? root.tr('Будут удалены и записи за пределами фильтра.') + ' ' : '')
+                    + root.tr('Удалённые сеансы исчезнут из истории и статистики. Файлы и прогресс просмотра сохранятся.')
+                wrapMode: Text.Wrap
+                color: app.theme.colors.ink2
+                font.family: T.family; font.pixelSize: 15
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                UiButton {
+                    id: cancel
+                    objectName: 'history-cancel'
+                    text: root.tr('Отмена')
+                    onClicked: removal.close()
+                }
+                UiButton {
+                    objectName: 'history-confirm'
+                    text: root.tr('Удалить')
+                    ink: app.theme.colors.danger
+                    onClicked: {
+                        const row = removal.row
+                        removal.close()
+                        app.removeHistory(row.key, row.historySeries, whole.checked)
+                    }
+                }
+            }
+        }
+    }
+
     function toggleSessions(key) {
         const next = Object.assign({}, expanded)
         if (next[key]) delete next[key]
@@ -282,6 +359,17 @@ ColumnLayout {
                         ToolTip.visible: hovered
                         ToolTip.delay: 450
                         ToolTip.text: entry.toggleLabel
+                    }
+                    IconButton {
+                        objectName: 'history-remove-' + entry.index
+                        glyph: 'delete_outline'
+                        flatStyle: true
+                        hint: root.tr('Удалить из истории')
+                        onClicked: {
+                            removal.row = entry.modelData
+                            daily.checked = true
+                            removal.open()
+                        }
                     }
                     IconButton {
                         objectName: 'history-open-' + entry.index

@@ -72,6 +72,54 @@ class WatchTimeTests(unittest.TestCase):
             return db.execute("SELECT updated, position, duration, finished FROM progress WHERE path=?",
                               (normalize_key(path),)).fetchone()
 
+    def test_remove_history_preserves_progress_and_blocks_daily_replay(self):
+        app = self.app
+        today = date.today().isoformat()
+        yesterday = (date.today() - timedelta(days=1)).isoformat()
+        now = time.time()
+        events = [
+            self.event("split", self.paths[0], {yesterday: 40, today: 20},
+                       started=now - 86400, at=now, position=60),
+            self.event("other", self.paths[1], {yesterday: 30}, started=now - 86400, at=now),
+        ]
+        self.append_ledger(events)
+        self.ingest()
+        app.journal.restore(app.journal.backup_data(), before_replace=lambda _: None)
+        progress = self.progress_row(self.paths[0])
+        self.assertIsNotNone(progress)
+        row = app.history["rows"][0]
+        app.removeHistory(row["key"], "wrong-title", True)
+        self.assertEqual(self.session_seconds(), {yesterday: 70, today: 20})
+        app.removeHistory(row["key"], row["historySeries"], False)
+        self.assertEqual(self.progress_row(self.paths[0]), progress)
+        self.assertEqual(app.statistics["days"], 1)
+        self.append_ledger(events)
+        self.ingest()
+        self.assertEqual(self.session_seconds(), {yesterday: 70})
+        app.removeHistory(row["key"], row["historySeries"], True)
+        self.assertEqual(self.session_seconds(), {yesterday: 70})
+        row = app.history["rows"][0]
+        app.removeHistory(row["key"], row["historySeries"], True)
+        self.assertEqual(app.statistics["days"], 0)
+        self.assertTrue(Path(self.paths[0]).exists())
+        self.append_ledger(events + [self.event("new", self.paths[0], {today: 5}, started=now, at=now)])
+        self.ingest()
+        self.assertEqual(self.session_seconds(), {today: 5})
+
+    def test_removed_active_session_still_saves_progress(self):
+        app = self.app
+        path = self.paths[0]
+        hit = app._episode_index[normalize_key(path)]
+        raw = dict(path=path, connected=True, paused=False, position=0, duration=500)
+        for i in range(12):
+            raw["position"] = i
+            app.journal.sample(raw, hit, "Test", now=i)
+        row, = app.history["rows"]
+        app.removeHistory(row["key"], row["historySeries"], False)
+        app.journal.flush()
+        self.assertFalse(app.history["rows"])
+        self.assertEqual(self.progress_row(path)[1], 11)
+
     def test_ledger_counts_sessions_from_mpv_and_splits_midnight(self):
         app = self.app
         today = date.today()
