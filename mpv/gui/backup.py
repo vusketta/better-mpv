@@ -99,7 +99,9 @@ def snapshot(db):
     options = {name: value for name, value in options.items()
                if name in _BACKUP_OPTIONS or name.startswith("tracks/")}
     return {"format": "better-mpv-backup", "version": 1, "created_at": int(time.time()),
-            "options": options, "progress": progress, "sessions": sessions, "manual": manual}
+            "options": options, "progress": progress, "sessions": sessions, "manual": manual,
+            "links": [list(row) for row in db.execute("SELECT * FROM manual_links ORDER BY entry")],
+            "rejected": [list(row) for row in db.execute("SELECT * FROM rejected_links ORDER BY entry,target")]}
 
 def validate_backup(payload):
     """Validate a v1 file and prepare rows before taking the SQLite write lock."""
@@ -207,6 +209,26 @@ def validate_backup(payload):
             raise ValueError("Повреждённая отметка записи")
         seen_manual.add(entry_id)
         manual.append((entry_id, kind, title.strip(), url.strip(), added, int(watched), watched_at))
+    owners, targets, pairs = set(), set(), set()
+    for name, length in (("links", 6), ("rejected", 2)):
+        rows = payload.get(name, [])
+        if not isinstance(rows, list) or len(rows) > MAX_RECORDS:
+            raise ValueError("Invalid manual links")
+        for row in rows:
+            if (not isinstance(row, list) or len(row) != length or not isinstance(row[0], str)
+                    or row[0] not in seen_manual or not isinstance(row[1], str)
+                    or not re.fullmatch("[0-9a-f]{12}", row[1]) or tuple(row[:2]) in pairs):
+                raise ValueError("Invalid manual link")
+            pairs.add(tuple(row[:2]))
+            if name == "links":
+                entry, target, method, stamp, anchor, digest = row
+                if (entry in owners or target in targets or method not in ("manual", "tmdb", "title")
+                        or type(stamp) not in (int, float) or not epoch_seconds(stamp, None)
+                        or not isinstance(anchor, str) or not 0 < len(anchor) <= 32768
+                        or not isinstance(digest, str) or not re.fullmatch("(?:[0-9a-f]{64})?", digest)):
+                    raise ValueError("Invalid manual link data")
+                owners.add(entry)
+                targets.add(target)
     return options, progress, sessions, manual
 
 

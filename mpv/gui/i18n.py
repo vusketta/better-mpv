@@ -45,6 +45,13 @@ def tr(source: str) -> str:
 
 
 ENGLISH = {
+    "Связано с файлами библиотеки": "Linked to library files",
+    "Доступные серии": "Available episodes",
+    "Связать с файлом": "Link to file",
+    "Отменить связывание": "Unlink",
+    "Нет доступных файлов этой категории": "No available files in this category",
+    "Ручная запись": "Manual entry",
+    "Связанный файл недоступен": "Linked file unavailable",
     "Серии и продолжение просмотра": "Episodes and resume playback",
     "Тёплая бумага, синяя типографская краска и крупный Oswald в духе киноплаката": "Warm paper, blue ink and bold Oswald lettering inspired by movie posters",
     "Нейтральные поверхности и индиго-акцент в духе VSCode, Discord и IntelliJ": "Neutral surfaces with indigo accents inspired by VS Code, Discord and IntelliJ",

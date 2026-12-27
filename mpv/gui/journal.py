@@ -93,6 +93,11 @@ class Journal:
                 CREATE INDEX IF NOT EXISTS calendar ON sessions(day);
                 CREATE TABLE IF NOT EXISTS ledger_state (path TEXT PRIMARY KEY, offset INTEGER,
                     size INTEGER, mtime REAL, ino INTEGER, tail BLOB);
+                CREATE TABLE IF NOT EXISTS manual_links (
+                    entry TEXT PRIMARY KEY, target TEXT UNIQUE NOT NULL, method TEXT NOT NULL,
+                    linked REAL NOT NULL, anchor TEXT NOT NULL, digest TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS rejected_links (
+                    entry TEXT, target TEXT, PRIMARY KEY(entry, target));
                 CREATE TABLE IF NOT EXISTS manual (id TEXT PRIMARY KEY, kind TEXT NOT NULL,
                     title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', added REAL NOT NULL,
                     watched INT NOT NULL DEFAULT 0, watched_at REAL NOT NULL DEFAULT 0);
@@ -235,11 +240,79 @@ class Journal:
                        (int(bool(watched)), watched_at, entry_id))
         return True
 
+    def attach_manual(self, pairs, shows):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for entry, (target, method) in pairs.items():
+                source, show = shows[entry], shows[target]
+                row = db.execute("SELECT kind,title FROM manual WHERE id=?", (entry,)).fetchone()
+                if row != (show["kind"], source["folder"]):
+                    raise ValueError("Stale manual entry")
+                path = normalize_key(next(e["path"] for e in show["episodes"] if not e.get("missing")))
+                sample = db.execute("SELECT digest FROM fingerprints WHERE path=?", (path,)).fetchone()
+                db.execute("INSERT INTO manual_links VALUES (?,?,?,?,?,?)",
+                           (entry, target, method, time.time(), path, sample[0] if sample else ""))
+                db.execute("DELETE FROM rejected_links WHERE entry=? AND target=?", (entry, target))
+
+    def detach_manual(self, entry):
+        with self.db() as db:
+            db.execute("INSERT OR IGNORE INTO rejected_links SELECT entry,target FROM manual_links WHERE entry=?",
+                       (entry,))
+            db.execute("DELETE FROM manual_links WHERE entry=?", (entry,))
+
+    def linked_entries(self, entries, catalog, aliases, progress):
+        """Project saved marks into this snapshot only. Never write artificial playback."""
+        if not entries:
+            return {}
+        by_id = {e["id"]: e for e in entries}
+        shows = {s["id"]: s for s in catalog}
+        linked = {}
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for entry, target in db.execute("SELECT entry,target FROM rejected_links"):
+                if entry in by_id:
+                    by_id[entry].setdefault("rejected", []).append(target)
+            rows = db.execute("SELECT entry,target,anchor,digest FROM manual_links").fetchall()
+            destinations = set(aliases.values())
+            moved = {normalize_key(ep["path"]): s for s in catalog for ep in s["episodes"]
+                     if not ep.get("missing") and normalize_key(ep["path"]) in destinations} if destinations and rows else {}
+            occupied = {row[1] for row in rows}
+            for entry, target, anchor, digest in rows:
+                item = by_id.get(entry)
+                if not item:
+                    continue
+                item["pending_link"] = target
+                path = aliases.get(anchor, anchor)
+                show = shows.get(target)
+                if path != anchor and path in moved and (not show or show.get("missing") or item["kind"] == "movie"):
+                    show = moved[path]
+                if not show or show["kind"] != item["kind"]:
+                    continue
+                if show["id"] != target and (show["id"] in occupied or show["id"] in item.get("rejected", ())):
+                    continue
+                sample = db.execute("SELECT digest FROM fingerprints WHERE path=?", (path,)).fetchone()
+                if digest and sample != (digest,):
+                    continue
+                if item["kind"] == "movie":
+                    if path != normalize_key(show["episodes"][0]["path"]):
+                        continue
+                    if item["watched"] and not show.get("missing") and not show.get("offline"):
+                        if not db.execute("SELECT 1 FROM progress WHERE path=?", (path,)).fetchone():
+                            progress.setdefault(path, dict(position=0, duration=0, finished=True,
+                                                           updated=item["watched_at"]))
+                if show["id"] != target:
+                    db.execute("UPDATE manual_links SET target=?,anchor=? WHERE entry=?", (show["id"], path, entry))
+                    occupied.add(show["id"])
+                linked[show["id"]] = item
+        return linked
+
     def delete_manual(self, entry_id):
         entry_id = str(entry_id or "")
         if not entry_id:
             return False
         with self.db() as db:
+            db.execute("DELETE FROM manual_links WHERE entry=?", (entry_id,))
+            db.execute("DELETE FROM rejected_links WHERE entry=?", (entry_id,))
             cursor = db.execute("DELETE FROM manual WHERE id = ?", (entry_id,))
             if not cursor.rowcount:
                 return False
@@ -707,6 +780,10 @@ class Journal:
             db.execute("DELETE FROM progress")
             db.execute("DELETE FROM sessions")
             db.execute("DELETE FROM manual")
+            db.execute("DELETE FROM manual_links")
+            db.execute("DELETE FROM rejected_links")
+            db.executemany("INSERT INTO manual_links VALUES (?,?,?,?,?,?)", payload.get("links", []))
+            db.executemany("INSERT INTO rejected_links VALUES (?,?)", payload.get("rejected", []))
             db.executemany(
                 "INSERT INTO options(name, value) VALUES (?, ?)",
                 [(name, json.dumps(value, ensure_ascii=False)) for name, value in options.items()],

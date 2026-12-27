@@ -1085,6 +1085,8 @@ class MediaLibrary:
         )
         if getattr(self, "journal", None):
             self.journal.merge(resolved_map, self._index[0], self._aliases)
+        entries = self.journal.manual_entries() if getattr(self, "journal", None) else []
+        linked = self.journal.linked_entries(entries, self._catalog, self._aliases, resolved_map) if entries else {}
         threshold = end_threshold(self.settings)
         groups: dict[str, dict] = {}
         for path, entry in resolved_map.items():
@@ -1100,10 +1102,19 @@ class MediaLibrary:
                 self._per_show[key] = (group, threshold, show)
             else:
                 show = old[2]
+            if key in linked:
+                item = linked[key]
+                show = dict(show, linked_id=item["id"], manual_url=item["url"], manual_title=item["title"],
+                            manual_watched=item["watched"], manual_watched_at=item["watched_at"],
+                            added=item["added"])
             shows.append(show)
-        if getattr(self, "journal", None):
-            for entry in self.journal.manual_entries():
+        if entries:
+            hidden = {item["id"] for item in linked.values()}
+            for entry in entries:
+                if entry["id"] in hidden:
+                    continue
                 shows.append({
+                    "pending_link": entry.get("pending_link", ""), "rejected": entry.get("rejected", []),
                     "id": entry["id"], "folder": entry["title"], "added": entry["added"],
                     "show_dir": "", "root": "", "kind": entry["kind"], "episode_count": 1,
                     "seasons": [], "episodes": [], "watched_count": 1 if entry["watched"] else 0,

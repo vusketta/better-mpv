@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import bridge
+import matching
 import media
 import viewmodel as vm
 from config import load_settings, save_library_folders
@@ -346,6 +347,115 @@ class LibraryTests(unittest.TestCase):
         moved.rename(first)
         cold._reload_library(True)
         self.assertEqual(cold._resume_target(str(first))[0], 42)
+
+    def test_manual_link_matching_rules(self):
+        manual = dict(id="saved", manual=True, kind="anime", folder="Пример")
+        disk = dict(id="disk", kind="anime", folder="Example S01", episodes=[{}])
+        meta = {"saved": dict(tmdb_id=42), "disk": dict(tmdb_id="42")}
+        def match(*extra):
+            return matching.matches([manual, disk, *extra], lambda s: meta.get(s["id"]))
+
+        self.assertEqual(match(), {"saved": ("disk", "tmdb")})
+        meta["other"] = meta["disk"]
+        self.assertTrue(match(dict(disk, id="other", missing=True)))
+        self.assertFalse(match(dict(disk, id="other")))
+        meta["duplicate"] = meta["saved"]
+        self.assertFalse(match(dict(manual, id="duplicate")))
+        meta["saved"].update(original_title="Example", year=2021)
+        meta["disk"].update(tmdb_id=43, year=2021)
+        self.assertFalse(match())
+        meta["disk"].pop("tmdb_id")
+        self.assertEqual(match(), {"saved": ("disk", "title")})
+        meta["other"] = meta["disk"]
+        self.assertFalse(match(dict(disk, id="other")))
+        self.assertTrue(match(dict(disk, id="other", kind="movie")))
+        meta["disk"]["year"] = 2020
+        self.assertFalse(match())
+        meta.clear()
+        manual["folder"] = "Example"
+        self.assertFalse(match())
+
+    def test_manual_link_movie_lifecycle(self):
+        app = self.app
+        video = self.add(name="Solaris.1972.1080p.mkv")
+        video.write_bytes(b"synthetic film")
+        entry = app.saveManualEntry("", "movie", "Solaris (1972)", "https://example.org", True)
+        app.journal.save("collections", {"Films": [entry]})
+        self.assertEqual(app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")]), "")
+        key = media.show_id_for(video)
+        self.assertEqual(list(app._by_id), [key])
+        self.assertEqual(app.collections["Films"], [key])
+        self.assertEqual(app._by_id[key]["linkedId"], entry)
+        self.assertEqual(app._by_id[key]["watchedCount"], 1)
+        backup = app.journal.backup_data()
+        self.assertFalse(backup["sessions"] or backup["progress"])
+        app.journal.restore(backup, before_replace=lambda _: None)
+        app.markProgress(key, "", -1, False)
+        self.assertEqual(app._by_id[key]["watchedCount"], 0)
+        moved = video.rename(video.with_name("Other.mkv"))
+        app._reload_library(True)
+        target = media.show_id_for(moved)
+        self.assertEqual(app._by_id[target]["linkedId"], entry)
+        moved.write_bytes(b"replacement film")
+        app._reload_library(True)
+        self.assertIn(entry, app._by_id)
+        self.assertFalse(app._by_id[target]["linkedId"])
+        self.assertTrue(app.unlinkManual(entry))
+        self.assertEqual(app.collections["Films"], [entry])
+
+    def test_manual_link_missing_movie_and_reused_source(self):
+        app = self.app
+        video = self.add(name="Film.2014.mkv")
+        video.write_bytes(b"first movie")
+        entry = app.saveManualEntry("", "movie", "Film 2014", "", True)
+        app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")])
+        original = media.show_id_for(video)
+        video.unlink()
+        app._reload_library(True)
+        self.assertEqual(app.journal.manual_entry(entry)["title"], "Film 2014")
+        video.write_bytes(b"first movie")
+        app._reload_library(True)
+        self.assertEqual(app._by_id[original]["linkedId"], entry)
+        moved = video.rename(video.with_name("Moved.mkv"))
+        video.write_bytes(b"another movie")
+        app._reload_library(True)
+        self.assertFalse(app._by_id[original]["linkedId"])
+        self.assertEqual(app._by_id[media.show_id_for(moved)]["linkedId"], entry)
+
+    def test_manual_link_resume_and_rejection(self):
+        app = self.app
+        video = self.add(name="Film.2014.WEB-DL.mkv")
+        self.progress(video, 42, 900)
+        entry = app.saveManualEntry("", "movie", "Film 2014", "", True)
+        app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")])
+        self.assertNotIn(entry, app._by_id)
+        self.assertEqual(app._resume_target(str(video))[0], 42)
+        self.assertTrue(app.unlinkManual(entry))
+        app._reload_library(True)
+        self.assertIn(entry, app._by_id)
+        snapshot = app.journal.backup_data()
+        self.assertTrue(snapshot["rejected"])
+        snapshot["links"] = [[entry, "bad"]]
+        with self.assertRaises(ValueError):
+            app.journal.validate_backup(snapshot)
+        del snapshot["links"], snapshot["rejected"]
+        app.journal.validate_backup(snapshot)
+
+    def test_manual_link_series_keeps_individual_marks(self):
+        self.add("Example.2020.S01")
+        missing = self.add("Example.2020.S01", "S01E02.mkv")
+        app = self.app
+        entry = app.saveManualEntry("", "series", "Example 2020", "", True)
+        app._reload_library(True)
+        self.assertNotIn(entry, app._by_id)
+        view, = app._by_id.values()
+        self.assertTrue(view["manualWatched"])
+        self.assertEqual(view["watchedCount"], 0)
+        missing.unlink()
+        app._reload_library(True)
+        app.markProgress(view["id"], "", -1, True)
+        self.assertTrue(app._by_id[view["id"]]["availableWatched"])
+        self.assertEqual(len(app.journal.backup_data()["progress"]), 1)
 
     def test_movie_fingerprint_rejects_reused_source_and_preserves_newer_progress(self):
         video = self.add()

@@ -23,6 +23,7 @@ from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
 from backup import BackupStore, write_atomic
 import links
 import storage_delete
+import matching
 import viewmodel as vm
 from i18n import tr
 from library_model import LibraryIndex, LibraryRows, card_at
@@ -841,6 +842,8 @@ class ControlBridge(PersonalBridge):
             self.loadingChanged.emit()
             self._update_header(force=True)
         self._finish_refresh(reasons, bool(error))
+        if not error and not self._scan_pending:
+            self._sync_manual_entries()
         self._scan_active = False
         if self._scan_pending:
             self._start_pending_scan()
@@ -881,6 +884,7 @@ class ControlBridge(PersonalBridge):
         self._request_current_episode_ratings(self._player_raw)
         self._prefetch_metadata(built)
         self._finish_library_reload(initial)
+        self._sync_manual_entries()
 
     def _prefetch_metadata(self, built: dict[str, Any]) -> None:
         self._progress_mtime = self._file_mtime()
@@ -959,6 +963,10 @@ class ControlBridge(PersonalBridge):
             self._facets = facets
             self.filtersChanged.emit()
         self._by_id = {view["id"]: view for view in views}
+        aliases = {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
+        if aliases != getattr(self, "_linked_ids", {}):
+            self._linked_ids = aliases
+            self.optionsChanged.emit()
         if storage_dirty:
             self.storageChanged.emit()
         if refresh_history:
@@ -993,6 +1001,65 @@ class ControlBridge(PersonalBridge):
 
         self._recompute_library_views()
         self._update_header()
+
+    def _sync_manual_entries(self):
+        if self.tmdb.is_fetching():
+            return
+        pairs = matching.matches(self._built_by_id.values(), self._link_metadata)
+        if pairs:
+            self._attach_entries(pairs)
+
+    def _link_metadata(self, show):
+        meta = self.tmdb.cached(show) or {}
+        override = self.tmdb.override_info(show)["tmdbId"]
+        if override:
+            return dict(meta, tmdb_id=override)
+        return meta
+
+    def _attach_entries(self, pairs):
+        try:
+            self.journal.attach_manual(pairs, self._built_by_id)
+        except (sqlite3.Error, ValueError):
+            self.toast.emit(tr("Не удалось сохранить запись"), "error")
+            return False
+        if self._selected_id in pairs:
+            self._selected_id = pairs[self._selected_id][0]
+        self._reload_library()
+        self.toast.emit(tr("Связано с файлами библиотеки") + f": {len(pairs)}", "success")
+        return True
+
+    @Slot(str, result="QVariantList")
+    def linkCandidates(self, entry):
+        source = self._built_by_id.get(entry, {})
+        if not source.get("manual") or source.get("pending_link"):
+            return []
+        reserved = {s.get("pending_link") for s in self._built_by_id.values()}
+        return [dict(key=s["id"], title=self._by_id[s["id"]]["displayTitle"], path=s["show_dir"])
+                for s in self._built_by_id.values()
+                if s["kind"] == source["kind"] and not s.get("manual") and not s.get("linked_id")
+                and s["id"] not in reserved
+                and not s.get("missing") and not s.get("offline")
+                and any(not e.get("missing") for e in s["episodes"])]
+
+    @Slot(str, str, result=bool)
+    def linkManual(self, entry, target):
+        if self._scan_active or not any(c["key"] == target for c in self.linkCandidates(entry)):
+            self.toast.emit(tr("Обновите библиотеку и повторите попытку"), "error")
+            return False
+        return self._attach_entries({entry: (target, "manual")})
+
+    @Slot(str, result=bool)
+    def unlinkManual(self, entry):
+        if self._scan_active:
+            return False
+        try:
+            self.journal.detach_manual(entry)
+        except sqlite3.Error:
+            self.toast.emit(tr("Не удалось сохранить запись"), "error")
+            return False
+        self._selected_id = entry
+        self._reload_library()
+        return True
 
     def _recompute_library_views(self) -> None:
         views = self._library_index.select(self._all_views, self._page, self._search)
@@ -1219,6 +1286,8 @@ class ControlBridge(PersonalBridge):
             changed = True
         if changed and self._built is not None:
             self._rebuild_views_only()
+            if not self._scan_active:
+                self._sync_manual_entries()
             self._refresh_player_view()
             if self._page == "status":
                 self._refresh_status()
