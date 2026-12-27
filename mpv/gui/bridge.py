@@ -778,7 +778,10 @@ class ControlBridge(PlaybackBridge):
             mtime = self._file_mtime()
             if "folders" in reasons:
                 self.library.expire_scan()
-            built = self.library.build(force_scan=bool(reasons & {"initial", "rescan", "deletion", "language"}))
+            if reasons == {"progress"}:
+                built = self.library.build(reuse_scan=True)
+            else:
+                built = self.library.build(force_scan=bool(reasons & {"initial", "rescan", "deletion", "language"}))
             if not self._closing and self.features["online"]:
                 shows = built.get("shows") or []
                 if reasons == {"folders"}:
@@ -861,6 +864,7 @@ class ControlBridge(PlaybackBridge):
         self._finish_synchronous_scan(built, initial)
 
     def _install_library(self, built: dict[str, Any]) -> None:
+        self._last_scan = max(self._last_scan, self.library.last_scan_finished)
         self._built = built
         self._library_snapshot = built.get("catalog_revision")
         self._views_pending = True

@@ -548,6 +548,22 @@ class WindowTests(WindowTests):
         self.click(self.find("text", "Автопереход"))
         self.assertFalse(app.autoplay)
 
+    def test_progress_reuses_scan_without_postponing_folder_checks(self):
+        app = self.app
+        app.enable_async_scans()
+        app._last_scan -= 31
+        app.rescan()
+        self.wait_for(lambda: not app.scanActive)
+        last_scan = app._last_scan
+        app._tick()
+        self.assertFalse(app.scanActive)
+        app.library._raw_time -= 10
+        (Path(self.first).parent / "S01E02.mkv").touch()
+        app._request_scan("progress")
+        self.wait_for(lambda: not app.scanActive)
+        self.assertEqual(app._last_scan, last_scan)
+        self.assertEqual(app.libraryCard(0)["episodeCount"], 2)
+
     def test_auto_discovery_and_history(self):
         app = self.app
         app.enable_async_scans()

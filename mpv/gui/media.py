@@ -1007,6 +1007,7 @@ class MediaLibrary:
         self._known_paths = set()
         self._cutoffs = {}
         self._raw_time = 0.0
+        self.last_scan_finished = 0.0
         self._last_built: dict[str, Any] | None = None
 
     def invalidate(self) -> None:
@@ -1045,11 +1046,15 @@ class MediaLibrary:
             if flags.get("recent", True) and getattr(self, "journal", None) and self._indexed_shows is not self._raw["shows"]:
                 self.journal.discover([show for show in self._raw["shows"] if not show.get("offline")])
             self._raw_time = time.time()
+            self.last_scan_finished = time.monotonic()
             return self._raw
 
-    def build(self, force_scan: bool = False) -> dict[str, Any]:
+    def build(self, force_scan: bool = False, *, reuse_scan: bool = False) -> dict[str, Any]:
         with self._lock:
-            return self._build_snapshot(force_scan)
+            raw = self._raw if reuse_scan and not force_scan else None
+            if raw is None:
+                raw = self._raw_scan(force=force_scan)
+            return self._build_snapshot(raw, force_scan)
 
     def _catalog_with_retained_titles(self, raw: dict[str, Any]) -> list[dict[str, Any]]:
         # Keep the disk scan and its file counts independent of retained cards.
@@ -1068,10 +1073,9 @@ class MediaLibrary:
             shows.append(movie)
         return shows
 
-    def _build_snapshot(self, force_scan: bool) -> dict[str, Any]:
+    def _build_snapshot(self, raw: dict[str, Any], force_scan: bool) -> dict[str, Any]:
         # Снимки доступны только для чтения. После нового обхода каталогов
         # ссылки на старые серии и их индексы не используются.
-        raw = self._raw_scan(force=force_scan)
         if self._indexed_shows is not raw["shows"] or force_scan:
             self._catalog = self._catalog_with_retained_titles(raw)
             self._catalog_revision += 1
