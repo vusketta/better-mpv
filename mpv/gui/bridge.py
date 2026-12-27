@@ -210,6 +210,7 @@ class ControlBridge(PersonalBridge):
         self._async_scans = False
         self._scan_active = False
         self._scan_pending: set[str] = set()
+        self._last_release_check = time.monotonic()
         self._scan_epoch = self.tmdb.cache_epoch
         self._scanFinished.connect(self._on_scan_finished)
         self._moviesChecked.connect(self._finish_movie_removal)
@@ -793,6 +794,8 @@ class ControlBridge(PersonalBridge):
                 shows = built.get("shows") or []
                 if reasons == {"folders"}:
                     shows = [s for s in shows if s["id"] not in self._built_by_id]
+                elif reasons == {"releases"}:
+                    shows = [s for s in shows if self._by_id.get(s["id"], {}).get("ongoing")]
                 if shows or reasons != {"folders"}:
                     self.tmdb.prefetch(shows, expected_epoch=epoch)
             generation = self.tmdb.generation
@@ -971,8 +974,7 @@ class ControlBridge(PersonalBridge):
             self.storageChanged.emit()
         if refresh_history:
             self.activityChanged.emit()
-        self._continue_views = [view for view in views if not view.get("missing") and view.get("hasProgress")
-                                and view["watchedCount"] < view["episodeCount"]]
+        self._continue_views = [view for view in views if view["canContinue"]]
         self.continueShowsChanged.emit()
 
         series_count = sum(1 for view in views if view.get("kind") == "series")
@@ -1262,6 +1264,11 @@ class ControlBridge(PersonalBridge):
         self._sync_player()
         self._probe_external_mpv()
         self._observe_playback()
+        if (self._async_scans and self.features["online"] and not self._scan_active
+                and time.monotonic() - self._last_release_check >= 3600):
+            self._last_release_check = time.monotonic()
+            if any(view.get("ongoing") for view in self._all_views):
+                self._request_scan("releases")
         if (self._async_scans and self.features["autoScan"] and not self._scan_active and self.settings["library_roots"]
                 and time.monotonic() - self._last_scan >= 30):
             self._last_scan = time.monotonic()

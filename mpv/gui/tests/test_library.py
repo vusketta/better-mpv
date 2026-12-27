@@ -451,6 +451,8 @@ class LibraryTests(unittest.TestCase):
         view, = app._by_id.values()
         self.assertTrue(view["manualWatched"])
         self.assertEqual(view["watchedCount"], 0)
+        self.assertEqual(app.latestCard["id"], view["id"])
+        self.assertFalse(view["completed"])
         missing.unlink()
         app._reload_library(True)
         app.markProgress(view["id"], "", -1, True)

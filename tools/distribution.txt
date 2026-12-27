@@ -82,6 +82,7 @@ mpv/gui/qml/media/oswald.ttf
 mpv/gui/qml/theme.js
 mpv/gui/relink.py
 mpv/gui/requirements.txt
+mpv/gui/series_status.py
 mpv/gui/start.bat
 mpv/gui/storage_delete.py
 mpv/gui/theme.py

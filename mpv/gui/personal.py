@@ -511,7 +511,7 @@ class PersonalBridge(QObject):
             return views
         group = set(self.collections.get(f.get("collection"), []))
         def matches(v):
-            status = tr("Просмотрено") if v["watchedCount"] == v["episodeCount"] else (
+            status = tr("Просмотрено") if v["completed"] else (
                 tr("В процессе") if v["hasProgress"] else tr("Не начато"))
             return (("collection" not in f or v["id"] in group)
                     and ("status" not in f or f["status"] == status)

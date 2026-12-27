@@ -406,6 +406,60 @@ class PersonalTests(WindowTests):
         QTest.qWait(60)
         self.find("text", "8.7")
 
+    def test_ongoing_periodic_refresh(self):
+        app = self.app
+        app.features.update(online=True, autoScan=False)
+        app.enable_async_scans()
+        key = app.latestCard["id"]
+        cache = app.tmdb
+        cache._meta["shows"][cache.cache_key(app._built_by_id[key])] = dict(status="Returning Series")
+        cache.generation += 1
+        app._tick()
+        with patch.object(cache, "prefetch") as prefetch:
+            app._last_release_check -= 3601
+            app._tick()
+            self.wait_for(lambda: not app.scanActive)
+            self.assertEqual([s["id"] for s in prefetch.call_args.args[0]], [key])
+            app._tick()
+            self.assertEqual(prefetch.call_count, 1)
+
+    def test_ongoing_filter_and_next_release(self):
+        app = self.app
+        key = app.latestCard["id"]
+        app.navigate("series")
+        app.markProgress(key, "", -1, True)
+        app.setFilter("status", "Просмотрено")
+        self.assertEqual(app.librarySize, 1)
+        cache = app.tmdb
+        name = cache.cache_key(app._built_by_id[key])
+        meta = dict(title="Длинное русское название сериала " * 4, episodes=8, status="Returning Series",
+                    next_season=2, next_episode=2, next_air_date="2099-12-20")
+        cache._meta["shows"][name] = meta
+        cache.generation += 1
+        app._tick()
+        self.assertEqual(app.librarySize, 0)
+        self.assertEqual(app.counts["continue"], 0)
+        app.setFilter("status", "В процессе")
+        self.assertEqual(app.librarySize, 1)
+        app.openShow(key)
+        for width, height in ((1020, 700), (1400, 900)):
+            self.window.resize(width, height)
+            QTest.qWait(80)
+            self.assertFalse(self.find("text", "2/8").property("truncated"))
+            self.assertFalse(self.find("text", "Следующая серия · 20.12.2099").property("truncated"))
+            self.assertEqual(app.selectedOverview["watchedCount"], 2)
+        meta.update(status="Ended", episodes=2)
+        cache.generation += 1
+        app._tick()
+        self.assertTrue(app.selectedOverview["completed"])
+        self.assertEqual(app.selectedOverview["watchedCount"], 2)
+        meta.update(status="Returning Series", episodes=8)
+        Path(self.second).with_name("S02E02.mkv").touch()
+        app._reload_library(True)
+        self.assertEqual(app.latestCard["id"], key)
+        self.assertEqual(app.latestCard["progress"]["resumeKind"], "next")
+        self.assertEqual(app.latestCard["progress"]["percentBar"], 25)
+
     def test_manual_link_background_scan(self):
         app = self.app
         app.features["online"] = False

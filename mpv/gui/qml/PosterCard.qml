@@ -22,7 +22,7 @@ Item {
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
     readonly property string artPath: show ? String(show.posterUrl || '') : ''
     readonly property bool isAnime: show ? show.kind === 'anime' : false
-    readonly property bool isFinished: !!show && show.episodeCount > 0 && show.watchedCount === show.episodeCount
+    readonly property bool isFinished: !!show && !!show.completed
     readonly property string topRightText: isAnime ? (app.translations['Аниме'] || 'Аниме') : (isFinished ? (app.translations['Просмотрено'] || 'Просмотрено') : '')
     readonly property color topRightInk: isAnime ? app.theme.colors.ink : app.theme.colors.green
 
@@ -77,6 +77,7 @@ Item {
             anchors.rightMargin: 1
             anchors.bottomMargin: 1
             implicitHeight: 4
+            visible: !!card.pr && !!card.pr.remainingLabel
             fraction: card.pr ? Number(card.pr.percentBar || 0) / 100.0 : 0
             fillColor: card.pr && card.pr.barGreen ? app.theme.colors.green : app.theme.colors.accent
         }
