@@ -13,6 +13,7 @@ import time
 import uuid
 
 import backup
+import relink
 from journal_values import SESSION_ID, epoch_seconds, finite_number, parse_day
 from media import normalize_key
 
@@ -73,6 +74,10 @@ class Journal:
         with self.db() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS discovered (path TEXT PRIMARY KEY, added REAL);
+                CREATE TABLE IF NOT EXISTS fingerprints (
+                    path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, digest TEXT, kind TEXT, root TEXT);
+                CREATE TABLE IF NOT EXISTS moved_paths (path TEXT PRIMARY KEY, target TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS reused_paths (path TEXT PRIMARY KEY, cutoff REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS retained_movies (
                     id TEXT PRIMARY KEY, path TEXT NOT NULL, root TEXT NOT NULL, added REAL);
                 CREATE TABLE IF NOT EXISTS cleared_movies (id TEXT PRIMARY KEY, cleared REAL NOT NULL);
@@ -281,15 +286,28 @@ class Journal:
                            [(normalize_key(e["path"]), now + i / 1000000, watched)
                             for i, e in enumerate(episodes)])
 
-    def merge(self, entries, index):
+    def identify(self, raw):
+        return relink.identify(self, raw)
+
+    def merge(self, entries, index, aliases=None):
         with self.db() as db:
+            pending = set(aliases.values()) & entries.keys() if aliases else set()
             for path, stamp, pos, dur, done in db.execute("SELECT * FROM progress"):
                 if path not in index or entries.get(path, {}).get("updated", 0) > stamp:
                     continue
+                pending.discard(path)
                 if not done and not pos:
                     entries.pop(path, None)
                 else:
                     entries[path] = dict(position=pos, duration=dur, finished=bool(done), updated=stamp)
+            # Keep the matched resume point even if mpv later prunes its JSON history.
+            for path in pending:
+                p = entries[path]
+                db.execute("""INSERT INTO progress VALUES (?,?,?,?,?)
+                              ON CONFLICT(path) DO UPDATE SET updated=excluded.updated,
+                              position=excluded.position, duration=excluded.duration, finished=excluded.finished
+                              WHERE progress.updated < excluded.updated""",
+                           (path, p["updated"], p["position"], p["duration"], p["finished"]))
 
     def sample(self, raw, hit, title, now=None):
         """Credit wall time only for consecutive moving, unpaused samples."""
