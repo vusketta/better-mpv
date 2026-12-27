@@ -316,6 +316,125 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(video.is_file())
         self.assertEqual(self.history.read_bytes(), original)
 
+    def test_fingerprint_rename_survives_restart_and_round_trip(self):
+        first = self.add()
+        second = self.add(name="S01E02.mkv")
+        first.write_bytes(b"episode one")
+        second.write_bytes(b"episode two")
+        self.progress(first, 42, 900)
+        original = self.history.read_bytes()
+        app = self.app
+        app._reload_library(True, True)
+        app.journal.mark([dict(path=str(second))], True)
+        folder = first.parent.rename(self.series / "Renamed")
+        moved = (folder / first.name).rename(folder / "New.S01E01.mkv")
+        app._reload_library(True)
+        self.assertEqual(app.counts["all"], 1)
+        self.assertEqual(app._resume_target(str(moved))[0], 42)
+        self.assertIsNone(app._resume_target(str(first))[1])
+        self.assertEqual(app.libraryCard(0)["watchedCount"], 1)
+        self.assertEqual(self.history.read_bytes(), original)
+        self.history.write_text('{"entries": {}}', encoding="utf-8")
+        cold = bridge.ControlBridge(str(self.root), str(self.root), logger=logging.getLogger("test"))
+        self.addCleanup(cold.shutdown)
+        cold.settings["library_roots"] = [str(self.series)]
+        cold.tmdb.prefetch = lambda shows: False
+        with patch("relink.open", side_effect=AssertionError("unchanged video reread")):
+            cold._reload_library(True, True)
+        self.assertEqual(cold._resume_target(str(moved))[0], 42)
+        first.parent.mkdir()
+        moved.rename(first)
+        cold._reload_library(True)
+        self.assertEqual(cold._resume_target(str(first))[0], 42)
+
+    def test_movie_fingerprint_rejects_reused_source_and_preserves_newer_progress(self):
+        video = self.add()
+        video.write_bytes(b"one movie")
+        other = self.root / "Films"
+        other.mkdir()
+        self.progress(video, 42, 900)
+        app = self.app
+        self.assertEqual(app.saveLibraryFolders([dict(path=str(p), kind="movie")
+                                                 for p in (video.parent, other)]), "")
+        moved = video.rename(other / "New.mkv")
+        app._reload_library(True)
+        self.assertEqual(app._resume_target(str(moved))[0], 42)
+        app.journal.mark([dict(path=str(moved))], True)
+        video.write_bytes(b"different movie")
+        app._reload_library(True)
+        self.assertFalse(app._resume_target(str(video))[1]["episode"]["progress"])
+        self.assertTrue(app._resume_target(str(moved))[1]["episode"]["progress"]["finished"])
+
+    def test_moving_another_episode_to_vacated_path_ignores_old_mpv_position(self):
+        first = self.add()
+        second = self.add(name="S01E02.mkv")
+        first.write_bytes(b"first")
+        second.write_bytes(b"second")
+        self.progress(first, 42, 900)
+        lib = self.app.library
+        lib.build(True)
+        moved = first.rename(first.with_name("Renamed.mkv"))
+        lib.build(True)
+        second.rename(first)
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(first)), 0)
+        self.assertEqual(lib.resume_position_for(str(moved)), 42)
+        data = json.loads(self.history.read_text(encoding="utf-8"))
+        data["entries"]["b"] = dict(path=str(second), position=17, duration=900, updated=4)
+        self.history.write_text(json.dumps(data), encoding="utf-8")
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(first)), 17)
+        self.assertEqual(lib.resume_position_for(str(moved)), 42)
+
+    def test_fingerprint_requires_unique_source_and_target(self):
+        original = self.add()
+        original.write_bytes(b"same")
+        self.progress(original)
+        lib = self.app.library
+        lib.build(True)
+        original.unlink()
+        for folder in ("Copy", "Another"):
+            self.add(folder).write_bytes(b"same")
+        lib.build(True)
+        for folder in ("Copy", "Another"):
+            path = self.series / folder / original.name
+            self.assertEqual(lib.resume_position_for(str(path)), 0)
+            path.unlink()
+        target = self.add("New")
+        target.write_bytes(b"same")
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(target)), 0)
+
+    def test_fingerprint_overrides_name_guess_across_roots(self):
+        original = self.add()
+        original.write_bytes(b"first")
+        self.progress(original)
+        lib = self.app.library
+        lib.build(True)
+        original.unlink()
+        self.series = self.root / "Other"
+        different = self.add()
+        different.write_bytes(b"other")
+        self.app.settings["library_roots"] = [str(self.series)]
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(different)), 0)
+
+    def test_fingerprint_waits_for_complete_scan_before_moving(self):
+        source = self.add()
+        source.write_bytes(b"synthetic anime")
+        self.progress(source)
+        lib = self.app.library
+        lib.settings["library_kinds"] = {str(self.series): "anime"}
+        lib.build(True)
+        target = source.rename(source.with_name("Renamed.mkv"))
+        offline = self.root / "Unavailable"
+        lib.settings["library_roots"].append(str(offline))
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(target)), 0)
+        offline.mkdir()
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(target)), 25)
+
     def test_single_episode_with_same_name_in_another_show_keeps_progress_unresolved(self):
         self.add("Beta")
         self.progress(self.root / "old" / "Alpha" / "S01E01.mkv")

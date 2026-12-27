@@ -637,6 +637,7 @@ def _resolve_all_progress(
     *,
     index: tuple[dict, dict] | None = None,
     snapshots: dict[str, Any] | None = None,
+    aliases=None, known=(), cutoffs=None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     progress = load_progress_entries(settings, snapshots=snapshots)
     threshold = end_threshold(settings)
@@ -646,8 +647,11 @@ def _resolve_all_progress(
     for entry in progress["entries"]:
         source_path = entry["path"]
         key = normalize_key(source_path)
-        actual = source_path if key in by_norm else None
-        if actual is None:
+        if cutoffs and key in cutoffs and entry["updated"] <= cutoffs[key]:
+            continue
+        target_key = (aliases or {}).get(key, key)
+        actual = by_norm.get(target_key, {}).get("path")
+        if actual is None and key == target_key and key not in known:
             actual = _resolve_missing_path(source_path, roots, by_norm, by_basename)
         if actual is None or normalize_key(actual) not in by_norm:
             unresolved += 1
@@ -870,7 +874,7 @@ class LibrarySnapshot:
                 except OSError:
                     pass
 
-    def update(self, raw, configured=()):
+    def update(self, raw, configured=(), moved=()):
         self.retained = {}
         root_keys = {normalize_key(norm_path(r)) for r in configured}
         if not self.entries:
@@ -892,6 +896,9 @@ class LibrarySnapshot:
                 current[key] = names
                 saved = self.entries.get(key, [])
                 if isinstance(saved, list) and saved != names:
+                    if moved:
+                        saved = [name for name in saved if isinstance(name, str)
+                                 and normalize_key(os.path.join(root, name)) not in moved]
                     self._retain_series(root, kind, saved, names, root_keys, failed, disconnected)
                 continue
             if disconnected:
@@ -994,6 +1001,9 @@ class MediaLibrary:
         self._per_show: dict[str, tuple[dict, float, dict]] = {}
         self._raw: dict[str, Any] | None = None
         self._last_scan = LibrarySnapshot(settings.get("control_dir"))
+        self._aliases = {}
+        self._known_paths = set()
+        self._cutoffs = {}
         self._raw_time = 0.0
         self._last_built: dict[str, Any] | None = None
 
@@ -1026,7 +1036,9 @@ class MediaLibrary:
                                      kinds=self.settings.get("library_kinds"), sizes=flags.get("storage", True),
                                      dates=flags.get("recent", True), excluded=self.settings.get("library_roots") or ())
             if force or self._raw["shows"] is not self._indexed_shows or any(not r["exists"] for r in self._raw["roots"]):
-                self._last_scan.update(self._raw, self.settings.get("library_roots") or ())
+                if getattr(self, "journal", None):
+                    self._aliases, self._known_paths, self._cutoffs = self.journal.identify(self._raw)
+                self._last_scan.update(self._raw, self.settings.get("library_roots") or (), self._aliases)
             if flags.get("recent", True) and getattr(self, "journal", None) and self._indexed_shows is not self._raw["shows"]:
                 self.journal.discover([show for show in self._raw["shows"] if not show.get("offline")])
             self._raw_time = time.time()
@@ -1045,7 +1057,7 @@ class MediaLibrary:
         shows = list(catalog)
         present = {s["id"] for s in shows}
         for path, root, added in self.journal.retained_movies():
-            if normalize_key(root) not in roots or show_id_for(path) in present:
+            if normalize_key(root) not in roots or show_id_for(path) in present or normalize_key(path) in self._aliases:
                 continue
             movie = _movie(path, root, (None, None), None)
             movie.update(missing=True, added=added)
@@ -1066,9 +1078,10 @@ class MediaLibrary:
         roots = list(self.settings.get("library_roots") or [])
         resolved_map, progress_summary = _resolve_all_progress(
             self.settings, self._catalog, roots, index=self._index, snapshots=self._snapshots,
+            aliases=self._aliases, known=self._known_paths, cutoffs=self._cutoffs,
         )
         if getattr(self, "journal", None):
-            self.journal.merge(resolved_map, self._index[0])
+            self.journal.merge(resolved_map, self._index[0], self._aliases)
         threshold = end_threshold(self.settings)
         groups: dict[str, dict] = {}
         for path, entry in resolved_map.items():
