@@ -75,9 +75,11 @@ class Journal:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS discovered (path TEXT PRIMARY KEY, added REAL);
                 CREATE TABLE IF NOT EXISTS fingerprints (
-                    path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, digest TEXT, kind TEXT, root TEXT);
+                    path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, digest TEXT, kind TEXT, root TEXT,
+                    file_id TEXT);
                 CREATE TABLE IF NOT EXISTS moved_paths (path TEXT PRIMARY KEY, target TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS reused_paths (path TEXT PRIMARY KEY, cutoff REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS replaced_progress (path TEXT PRIMARY KEY, cutoff REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS retained_movies (
                     id TEXT PRIMARY KEY, path TEXT NOT NULL, root TEXT NOT NULL, added REAL);
                 CREATE TABLE IF NOT EXISTS cleared_movies (id TEXT PRIMARY KEY, cleared REAL NOT NULL);
@@ -95,6 +97,8 @@ class Journal:
                     title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', added REAL NOT NULL,
                     watched INT NOT NULL DEFAULT 0, watched_at REAL NOT NULL DEFAULT 0);
             """)
+            if "file_id" not in {row[1] for row in db.execute("PRAGMA table_info(fingerprints)")}:
+                db.execute("ALTER TABLE fingerprints ADD COLUMN file_id TEXT")
             columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
             if "source_id" not in columns:
                 db.execute("ALTER TABLE sessions ADD COLUMN source_id TEXT")
@@ -286,13 +290,15 @@ class Journal:
                            [(normalize_key(e["path"]), now + i / 1000000, watched)
                             for i, e in enumerate(episodes)])
 
-    def identify(self, raw):
-        return relink.identify(self, raw)
+    def identify(self, raw, read_progress):
+        return relink.identify(self, raw, read_progress)
 
     def merge(self, entries, index, aliases=None):
         with self.db() as db:
             pending = set(aliases.values()) & entries.keys() if aliases else set()
-            for path, stamp, pos, dur, done in db.execute("SELECT * FROM progress"):
+            for path, stamp, pos, dur, done in db.execute("""
+                    SELECT p.* FROM progress p LEFT JOIN replaced_progress r USING(path)
+                    WHERE r.cutoff IS NULL OR p.updated > r.cutoff"""):
                 if path not in index or entries.get(path, {}).get("updated", 0) > stamp:
                     continue
                 pending.discard(path)

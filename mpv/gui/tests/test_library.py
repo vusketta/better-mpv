@@ -386,6 +386,79 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(lib.resume_position_for(str(first)), 17)
         self.assertEqual(lib.resume_position_for(str(moved)), 42)
 
+    def test_move_and_reuse_before_one_scan_keeps_original_position(self):
+        source = self.add()
+        source.write_bytes(b"first")
+        self.progress(source, 42, 900)
+        original = self.history.read_bytes()
+        lib = self.app.library
+        lib.build(True)
+        moved = source.rename(source.with_name("Moved.mkv"))
+        source.write_bytes(b"other")
+        for _ in range(2):
+            lib.build(True)
+            self.assertEqual(lib.resume_position_for(str(source)), 0)
+            self.assertEqual(lib.resume_position_for(str(moved)), 42)
+        self.assertEqual(self.history.read_bytes(), original)
+        self.app.journal.mark([dict(path=str(source))], True)
+        self.assertTrue(lib.find_episode_by_path(str(source))["episode"]["progress"]["finished"])
+        self.assertEqual(lib.resume_position_for(str(moved)), 42)
+
+    def test_move_to_vacated_path_keeps_earlier_manual_mark(self):
+        first = self.add()
+        second = self.add(name="S01E02.mkv")
+        first.write_bytes(b"first")
+        second.write_bytes(b"second")
+        self.progress(first, 42, 900)
+        lib = self.app.library
+        lib.build(True)
+        self.app.journal.mark([dict(path=str(second))], True)
+        first.rename(first.with_name("Moved.mkv"))
+        lib.build(True)
+        second.rename(first)
+        lib.build(True)
+        self.assertTrue(lib.find_episode_by_path(str(first))["episode"]["progress"]["finished"])
+
+    def test_replacing_move_target_disconnects_cached_and_external_progress(self):
+        source = self.add()
+        source.write_bytes(b"first")
+        self.progress(source, 42, 900)
+        lib = self.app.library
+        lib.build(True)
+        moved = source.rename(source.with_name("Moved.mkv"))
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(moved)), 42)
+        stamp = moved.stat().st_mtime_ns + 2_000_000_000
+        moved.write_bytes(b"other")
+        os.utime(moved, ns=(stamp, stamp))
+        lib.expire_scan()
+        self.assertEqual(lib.resume_position_for(str(moved)), 0)
+        cold = bridge.ControlBridge(str(self.root), str(self.root), logger=logging.getLogger("test"))
+        self.addCleanup(cold.shutdown)
+        cold.settings["library_roots"] = [str(self.series)]
+        self.assertEqual(cold.library.resume_position_for(str(moved)), 0)
+        again = moved.rename(moved.with_name("Again.mkv"))
+        cold.library.build(True)
+        self.assertEqual(cold.library.resume_position_for(str(again)), 0)
+
+    def test_same_size_replacement_with_preserved_mtime_invalidates_fingerprint(self):
+        source = self.add()
+        source.write_bytes(b"first")
+        self.progress(source, 42, 900)
+        lib = self.app.library
+        lib.build(True)
+        moved = source.rename(source.with_name("Moved.mkv"))
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(moved)), 42)
+        stamp = moved.stat().st_mtime_ns
+        replacement = moved.with_suffix(".tmp")
+        replacement.write_bytes(b"other")
+        os.utime(replacement, ns=(stamp, stamp))
+        replacement.replace(moved)
+        self.assertEqual(moved.stat().st_mtime_ns, stamp)
+        lib.build(True)
+        self.assertEqual(lib.resume_position_for(str(moved)), 0)
+
     def test_fingerprint_requires_unique_source_and_target(self):
         original = self.add()
         original.write_bytes(b"same")
