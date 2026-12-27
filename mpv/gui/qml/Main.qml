@@ -26,7 +26,19 @@ ApplicationWindow {
     property bool restoreMaximized: false
     property bool controlsShown: true
     property bool tracksOpen: false
-    readonly property Item videoOverlay: tracksOpen && cinema ? trackPicker : null
+    property bool episodesOpen: false
+    readonly property var playing: app.playerPanel.current || ({})
+    readonly property bool canPickEpisode: cinema && live && !app.playerBusy && playing.inLibrary === true && playing.kind !== 'movie'
+    readonly property Item videoOverlay: !cinema ? null : episodesOpen ? episodePicker : tracksOpen ? trackPicker : null
+    onCanPickEpisodeChanged: if (!canPickEpisode) episodesOpen = false
+    onEpisodesOpenChanged: {
+        if (episodesOpen) tracksOpen = false
+        else if (cinema) cinemaInput.forceActiveFocus()
+    }
+    onTracksOpenChanged: {
+        if (tracksOpen) episodesOpen = false
+        else if (cinema && !episodesOpen) cinemaInput.forceActiveFocus()
+    }
     readonly property bool live: app.page === 'player' && app.embeddedVideo
     readonly property Item videoTarget: !live || app.playerBusy || folders.visible ||
         !pages.item || pages.item.videoBlocked ? null : cinema ? stage : (pages.item.videoSlot ?? null)
@@ -53,18 +65,19 @@ ApplicationWindow {
     Timer {
         id: leaveCinema
         interval: 600
-        onTriggered: if (!win.live && !app.countdown.seconds) win.setCinema(false)
+        onTriggered: if (!win.live && !app.playerBusy && !app.countdown.seconds) win.setCinema(false)
     }
     function syncCinema() {
         if (!cinema) return
         if (app.page !== 'player') setCinema(false)
-        else if (live || app.countdown.seconds) leaveCinema.stop()
-        else leaveCinema.restart()
+        else if (live || app.playerBusy || app.countdown.seconds) leaveCinema.stop()
+        else if (!leaveCinema.running) leaveCinema.start()
     }
     onLiveChanged: syncCinema()
     Connections {
         target: app
         function onCountdownChanged() { win.syncCinema() }
+        function onBusyChanged() { win.syncCinema() }
     }
 
     readonly property bool compactSidebar: width < 1140
@@ -109,9 +122,16 @@ ApplicationWindow {
         sequence: 'Esc'
         enabled: win.cinema && !app.countdown.seconds
         onActivated: {
-            if (win.tracksOpen) win.tracksOpen = false
+            if (win.episodesOpen) win.episodesOpen = false
+            else if (win.tracksOpen) win.tracksOpen = false
             else win.setCinema(false)
         }
+    }
+    Shortcut {
+        sequence: 'Ctrl+E'
+        enabled: win.canPickEpisode
+        autoRepeat: false
+        onActivated: win.episodesOpen = !win.episodesOpen
     }
     Shortcut {
         sequences: ['F11', 'F', 'А']
@@ -194,8 +214,18 @@ ApplicationWindow {
         VideoGestures { id: cinemaInput; anchors.fill: parent }
         MouseArea {
             anchors.fill: parent
-            visible: win.tracksOpen
-            onClicked: win.tracksOpen = false
+            visible: !!win.videoOverlay
+            onClicked: { win.tracksOpen = false; win.episodesOpen = false }
+        }
+        EpisodePicker {
+            id: episodePicker
+            anchors.right: parent.right
+            anchors.bottom: bottomBar.top
+            anchors.rightMargin: 18
+            anchors.bottomMargin: 8
+            current: win.playing
+            visible: win.episodesOpen
+            onDismiss: win.episodesOpen = false
         }
         TrackPicker {
             id: trackPicker
@@ -212,7 +242,7 @@ ApplicationWindow {
             width: parent.width
             height: dock.implicitHeight + 12
             color: app.theme.colors.panel
-            visible: win.controlsShown || win.tracksOpen
+            visible: win.controlsShown || !!win.videoOverlay
             MouseArea { anchors.fill: parent }
             ColumnLayout {
                 id: dock

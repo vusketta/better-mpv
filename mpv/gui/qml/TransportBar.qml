@@ -169,6 +169,14 @@ RowLayout {
         text: volumeSlider.pressed ? Math.round(volumeSlider.value) + '%' : (bar.panel.volumeText || '0%')
     }
     TransportButton {
+        objectName: 'video-episodes'
+        visible: bar.expanded && bar.host.canPickEpisode
+        glyph: 'playlist_play'
+        hint: bar.tr('Выбрать серию') + ' (Ctrl+E)'
+        ink: bar.host && bar.host.episodesOpen ? app.theme.colors.accent : app.theme.colors.ink
+        onClicked: bar.host.episodesOpen = !bar.host.episodesOpen
+    }
+    TransportButton {
         objectName: 'video-tracks'
         visible: app.embeddedVideo
         glyph: 'subtitles'
