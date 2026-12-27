@@ -2201,6 +2201,16 @@ class ControlBridge(PersonalBridge):
         if self._page == "status":
             self._refresh_status()
 
+    @Slot(result="QVariantList")
+    def playbackEpisodes(self):
+        current = self._player_view.get("current") or {}
+        show = self._by_id.get(current.get("showId"))
+        if not show or show["kind"] == "movie":
+            return []
+        return [{key: ep.get(key) for key in ("path", "label", "episodeTitle", "filename",
+                                              "finished", "missing", "offline")}
+                for season in show["seasons"] for ep in season["episodes"]]
+
     @Slot(str)
     def playShow(self, show_id: str) -> None:
         if self._player_busy:

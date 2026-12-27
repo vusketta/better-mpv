@@ -33,6 +33,9 @@ class Live(WindowTests):
         manager = PlayerManager({"control_dir": str(self.root)}, exe, args)
         manager.video_handle = host.handle
         app = self.app
+        # The generic UI fixture resumes at 60 s, beyond these 20 s clips.
+        Path(app.settings["resume_state_file"]).write_text('{"entries": {}}', encoding="utf-8")
+        app._reload_library(True)
         app.player_manager = manager
         app.enable_async_commands()
         app.navigate("player")
@@ -87,6 +90,22 @@ class Live(WindowTests):
                 wait(lambda: self.window.property("cinema"), "F")
                 key(Qt.Key_Escape)
                 wait(lambda: self.window.visibility() == self.window.Visibility.Maximized, "restore maximized")
+                key(Qt.Key_F11)
+                self.click(self.find("objectName", "video-episodes"))
+                wait(lambda: self.window.property("episodesOpen"), "episode picker")
+                self.click(self.find("objectName", "cinema-episode-1"))
+                wait(lambda: get("path") == self.second and not app.playerBusy and app.embeddedVideo,
+                     "switch to season two")
+                self.assertTrue(self.window.property("cinema"))
+                QTest.keyClick(self.window, Qt.Key_E, Qt.ControlModifier)
+                wait(lambda: self.window.property("episodesOpen"), "Ctrl+E")
+                key(Qt.Key_Up)
+                key(Qt.Key_Return)
+                wait(lambda: get("path") == self.first and app._plan and app._plan["path"] == self.second,
+                     "switch back to season one")
+                self.assertTrue(self.window.property("cinema"))
+                key(Qt.Key_Escape)
+                wait(lambda: self.window.visibility() == self.window.Visibility.Maximized, "restore after switch")
                 for action in (Qt.Key_Escape, Qt.Key_Return, None):
                     if action is None:
                         key(Qt.Key_F11)

@@ -32,7 +32,7 @@ class VideoHost(QObject):
         window.afterAnimating.connect(self.sync)
 
     def _hide_controls(self):
-        if self.window.property("cinema") and not self.window.property("tracksOpen"):
+        if self.window.property("cinema") and not self.window.property("videoOverlay"):
             if QGuiApplication.mouseButtons() & Qt.LeftButton:
                 self._hide.start()
                 return
@@ -52,7 +52,7 @@ class VideoHost(QObject):
         # Runs on the GUI thread after layout/scroll updates. Never call mpv
         # synchronously here: its child window needs this thread to pump events.
         win = self.window
-        if win.property("cinema") and win.property("controlsShown") and not win.property("tracksOpen"):
+        if win.property("cinema") and win.property("controlsShown") and not win.property("videoOverlay"):
             if not self._hide.isActive():
                 self._hide.start()
         else:

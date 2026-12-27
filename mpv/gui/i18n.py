@@ -472,6 +472,7 @@ ENGLISH = {
     "Выключить звук": "Mute",
     "Громкость": "Volume",
     "Аудио и субтитры": "Audio and subtitles",
+    "Выбрать серию": "Choose episode",
     "Выйти из полноэкранного режима (Esc)": "Exit fullscreen (Esc)",
     "На весь экран (F)": "Fullscreen (F)",
     "Загрузка библиотеки…": "Loading library…",
