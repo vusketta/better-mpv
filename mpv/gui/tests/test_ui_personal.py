@@ -537,6 +537,32 @@ class PersonalTests(WindowTests):
         self.find("text", "Воспроизведение")
         self.assertEqual(i18n.read_preference(app.settings["control_dir"]), "ru")
 
+    def test_remove_history_outside_library_and_reset_confirmation(self):
+        app = self.app
+        with app.journal.db() as db:
+            db.executemany("""INSERT INTO sessions
+                (path,series,title,label,started,seconds,day,finished)
+                VALUES(?,?,?,'S01E01',1714900000,15,?,0)""", [
+                ("gone.mkv", "old", "Сериал вне библиотеки", "2024-05-05"),
+                ("gone.mkv", "old", "Сериал вне библиотеки", "2024-05-04"),
+                ("other.mkv", "other", "Другой сериал", "2024-05-03"),
+            ])
+        app.navigate("history")
+        QTest.qWait(70)
+        self.click(self.find("objectName", "history-remove-0"))
+        self.click(self.find("objectName", "history-all"))
+        self.click(self.find("objectName", "history-cancel"))
+        self.assertEqual(len(app.history["rows"]), 3)
+        self.click(self.find("objectName", "history-remove-0"))
+        self.assertFalse(self.find("objectName", "history-all").property("checked"))
+        self.click(self.find("objectName", "history-confirm"))
+        self.assertEqual(len(app.history["rows"]), 2)
+        self.click(self.find("objectName", "history-remove-0"))
+        self.click(self.find("objectName", "history-all"))
+        self.click(self.find("objectName", "history-confirm"))
+        row, = app.history["rows"]
+        self.assertEqual(row["historySeries"], "other")
+
     def test_daily_history_expands_and_keeps_the_same_file_open(self):
         from datetime import datetime
         import i18n

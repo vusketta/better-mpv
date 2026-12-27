@@ -165,7 +165,13 @@ def validate_backup(payload):
         if not isinstance(finished, bool):
             raise ValueError("Повреждённая отметка истории")
         source_id = item.get("source_id")
-        source_id = str(source_id) if isinstance(source_id, str) and SESSION_ID.match(source_id) else None
+        # Lua sources identify a daily segment, not just the raw session id.
+        if isinstance(source_id, str) and source_id.startswith("lua:"):
+            session_id, _, segment_day = source_id[4:].partition("|")
+            if segment_day != day or not SESSION_ID.fullmatch(session_id):
+                source_id = None
+        elif not isinstance(source_id, str) or not SESSION_ID.fullmatch(source_id):
+            source_id = None
         if source_id in seen_sources:
             source_id = None
         if source_id:

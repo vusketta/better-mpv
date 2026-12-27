@@ -82,6 +82,7 @@ class Journal:
                 CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, path TEXT, series TEXT,
                     title TEXT, label TEXT, started REAL, seconds REAL, day TEXT, finished INT,
                     source_id TEXT);
+                CREATE TABLE IF NOT EXISTS removed_sessions (source_id TEXT PRIMARY KEY);
                 CREATE INDEX IF NOT EXISTS calendar ON sessions(day);
                 CREATE TABLE IF NOT EXISTS ledger_state (path TEXT PRIMARY KEY, offset INTEGER,
                     size INTEGER, mtime REAL, ino INTEGER, tail BLOB);
@@ -330,7 +331,7 @@ class Journal:
         with self.db() as db:
             flags = self.options.get("features", {})
             session_id = s["id"]
-            if flags.get("record", True):
+            if flags.get("record", True) and not s.get("removed"):
                 row = db.execute("""INSERT OR REPLACE INTO sessions
                     (id, path, series, title, label, started, seconds, day, finished)
                     VALUES (:id,:path,:series,:title,:label,:started,:seconds,:day,:finished)""", s)
@@ -448,6 +449,8 @@ class Journal:
                 start_day = datetime.fromtimestamp(started).date().isoformat()
                 for day_text, seconds in clean_days.items():
                     source_id = f"lua:{session_id}|{day_text}"
+                    if db.execute("SELECT 1 FROM removed_sessions WHERE source_id=?", (source_id,)).fetchone():
+                        continue
                     if day_text == start_day:
                         seg_started = started
                     else:
@@ -509,6 +512,36 @@ class Journal:
             start, end = end, start
         return start, end
 
+    def remove_history(self, key, series, all_days):
+        """Remove a file/day or its recorded title without changing resume points."""
+        day, _, path = key.partition("|")
+        if not path or not parse_day(day):
+            return False
+        with self.db() as db:
+            db.create_function("file_key", 1, normalize_key)
+            db.execute("BEGIN IMMEDIATE")
+            # Verify the original identity even when a different card now owns this path.
+            if not db.execute("""SELECT 1 FROM sessions WHERE day=? AND file_key(path)=?
+                                 AND coalesce(series, '')=?""", (day, path, series)).fetchone():
+                return False
+            if all_days and series:
+                where, args = "series=?", (series,)
+            elif all_days:
+                where, args = "file_key(path)=? AND coalesce(series, '')=''", (path,)
+            else:
+                where, args = "day=? AND file_key(path)=?", (day, path)
+            # A cumulative Lua event can be imported again after ledger rotation.
+            db.execute(f"""INSERT OR IGNORE INTO removed_sessions
+                           SELECT source_id FROM sessions WHERE {where} AND source_id LIKE 'lua:%'""", args)
+            active_id = self.current and self.current["id"]
+            active_removed = active_id and db.execute(
+                f"SELECT 1 FROM sessions WHERE id=? AND {where}", (active_id, *args)).fetchone()
+            db.execute(f"DELETE FROM sessions WHERE {where}", args)
+        if active_removed:
+            # Keep saving progress, but never overwrite a newly reused SQLite row id.
+            self.current.update(removed=True, id=None)
+        return True
+
     def history(self, views, limit, date_from=None, date_to=None, kind="all"):
         """One card per file and recorded local day, newest activity first."""
         views = views or {}
@@ -549,7 +582,8 @@ class Journal:
                     last_day = day
                     fallback = views.get(series, {})
                     selected_view, selected_ep = (view, ep) if view else (fallback, {})
-                    if selected_view.get("kind") == "movie" or label in ("Фильм", ENGLISH["Фильм"]):
+                    movie = selected_view.get("kind") == "movie" or label in ("Фильм", ENGLISH["Фильм"])
+                    if movie:
                         label = tr("Фильм")
                     else:
                         label = selected_ep.get("label") or label or ""
@@ -558,6 +592,7 @@ class Journal:
                         label = f"{label} · {episode_title}" if label else episode_title
                     groups[key] = dict(
                         key=f"{day}|{file_key}", series=selected_view.get("id", series),
+                        historySeries=series or "", movie=movie,
                         title=selected_view.get("displayTitle") or title, label=label,
                         day=parsed_day.strftime("%d.%m.%Y"), poster=selected_view.get("posterUrl", ""),
                         available=bool(selected_view), seconds=0., finished=False, sessions=[],
@@ -661,6 +696,8 @@ class Journal:
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 sessions,
             )
+            # An explicitly restored segment can receive later playback updates again.
+            db.execute("DELETE FROM removed_sessions WHERE source_id IN (SELECT source_id FROM sessions)")
             db.executemany(
                 "INSERT INTO manual(id, kind, title, url, added, watched, watched_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
