@@ -433,8 +433,10 @@ class PersonalBridge(QObject):
             self._reload_library()
             self.toast.emit(tr('Отмечено как просмотренное') if watched else tr('Не просмотрено'), "success")
             return
+        available_only = show.get("linked_id") and show["kind"] != "movie" and not path and season < 0
         episodes = [e for e in show["episodes"] if (not path or path == e["path"])
-                    and (season < 0 or season == e["season"])]
+                    and (season < 0 or season == e["season"])
+                    and not (available_only and e.get("missing"))]
         if not episodes:
             return
         try:
@@ -447,11 +449,13 @@ class PersonalBridge(QObject):
 
     @Property("QVariantMap", notify=optionsChanged)
     def collections(self):
-        return self.journal.options.get("collections", {})
+        aliases = getattr(self, "_linked_ids", {})
+        return {name: list(dict.fromkeys(aliases.get(key, key) for key in members))
+                for name, members in self.journal.options.get("collections", {}).items()}
 
     @Slot(str, str, str, result=bool)
     def editCollection(self, operation, name, value):
-        groups = dict(self.collections)
+        groups = dict(self.journal.options.get("collections", {}))
         value = value.strip()
         if operation in ("create", "rename"):
             if not value or len(value) > 60 or any(k.casefold() == value.casefold()
@@ -465,7 +469,9 @@ class PersonalBridge(QObject):
             del groups[name]
         elif operation == "toggle" and name in groups and value in self._by_id:
             members = groups[name]
-            groups[name] = [s for s in members if s != value] if value in members else members + [value]
+            aliases = getattr(self, "_linked_ids", {})
+            remaining = [s for s in members if aliases.get(s, s) != value]
+            groups[name] = remaining if remaining != members else members + [value]
         else:
             return False
         if not self._save("collections", groups):

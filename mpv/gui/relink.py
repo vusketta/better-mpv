@@ -58,6 +58,12 @@ def _move(db, old, new, show_id):
     db.execute("DELETE FROM replaced_progress WHERE path IN (?,?)", (old, new))
     db.execute("UPDATE sessions SET path=?, series=? WHERE path=?", (new, show_id, old))
     db.execute("UPDATE OR IGNORE discovered SET path=? WHERE path=?", (new, old))
+    # Move the link even when another movie immediately occupies the original path.
+    db.execute("""UPDATE OR IGNORE manual_links SET target=?, anchor=?
+                  WHERE anchor=? AND digest=(SELECT digest FROM fingerprints WHERE path=? AND kind='movie')
+                  AND NOT EXISTS (SELECT 1 FROM rejected_links r
+                                  WHERE r.entry=manual_links.entry AND r.target=?)""",
+               (show_id, new, old, old, show_id))
     db.execute("DELETE FROM fingerprints WHERE path=?", (old,))
     db.execute("DELETE FROM moved_paths WHERE path=?", (new,))
     db.execute("UPDATE moved_paths SET target=? WHERE target=?", (new, old))

@@ -406,6 +406,44 @@ class PersonalTests(WindowTests):
         QTest.qWait(60)
         self.find("text", "8.7")
 
+    def test_manual_link_background_scan(self):
+        app = self.app
+        app.features["online"] = False
+        entry = app.saveManualEntry("", "series", "Ручной сериал", "", True)
+        app.openShow(entry)
+        app.tmdb._meta["shows"]["ручной сериал"] = dict(tmdb_id=123)
+        app.tmdb._meta["shows"]["sample 00"] = dict(tmdb_id=123)
+        app.enable_async_scans()
+        app.rescan()
+        self.wait_for(lambda: not app.scanActive)
+        self.assertEqual(app.selectedOverview["linkedId"], entry)
+        self.assertNotIn(entry, app._by_id)
+        self.assertEqual(app.counts["all"], 18)
+        self.assertEqual(app._resume_target(self.first)[0], 60)
+
+    def test_manual_link_picker(self):
+        app = self.app
+        for width, height, kind in ((1020, 700, "movie"), (1400, 900, "series"), (1020, 700, "series")):
+            self.window.resize(width, height)
+            entry = app.saveManualEntry("", kind, "Очень длинное русское название " * 5, "", True)
+            app.openShow(entry)
+            QTest.qWait(80)
+            self.click(self.find("objectName", "manual-link"))
+            if kind == "movie":
+                self.find("text", "Нет доступных файлов этой категории")
+                QTest.keyClick(self.window, Qt.Key_Escape)
+                QTest.qWait(50)
+                continue
+            listing = self.find("objectName", "manual-link-list")
+            self.assertTrue(listing.hasActiveFocus())
+            QTest.keyClick(self.window, Qt.Key_Down)
+            self.assertEqual(listing.property("currentIndex"), 1)
+            QTest.keyClick(self.window, Qt.Key_Return)
+            self.wait_for(lambda: app.selectedOverview.get("linkedId") == entry)
+            QTest.qWait(70)
+            self.click(self.find("text", "Отменить связывание"))
+            self.assertEqual(app.selectedOverview["id"], entry)
+
     def test_manual_library_entries_ui(self):
         app = self.app
         app.navigate("library")

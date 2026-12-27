@@ -579,6 +579,11 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "restartLabel": restart_label,
         "restartPath": restart_path,
         "manual": manual,
+        "linkedId": show.get("linked_id", ""),
+        "availableWatched": bool(show.get("linked_id")) and all(
+            (ep.get("progress") or {}).get("finished") for ep in show["episodes"] if not ep.get("missing")),
+        "manualTitle": show.get("manual_title", ""),
+        "pendingLink": show.get("pending_link", ""),
         "manualUrl": manual_url,
         "manualWatched": manual_watched,
         "manualStatus": tr('Просмотрено') if manual_watched else tr('Не просмотрено'),

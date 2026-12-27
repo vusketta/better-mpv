@@ -136,8 +136,10 @@ ListView {
             Item { Layout.fillWidth: true }
             MarkButton {
                 visible: app.features.marks && !(page.show && page.show.manual)
-                title: page.movie ? page.tr('Прогресс') : page.tr('Весь сериал'); showKey: page.show.id || ''
-                done: page.show.watchedCount === page.show.episodeCount
+                readonly property bool availableOnly: !page.movie && !!page.show.linkedId
+                title: page.movie ? page.tr('Прогресс') : availableOnly ? page.tr('Доступные серии') : page.tr('Весь сериал')
+                showKey: page.show.id || ''
+                done: availableOnly ? !!page.show.availableWatched : page.show.watchedCount === page.show.episodeCount
             }
             MarkButton {
                 visible: app.features.marks && !page.movie && !(page.show && page.show.manual)
@@ -161,6 +163,39 @@ ListView {
                 onClicked: removal.ask([{ id: page.show.id, title: page.show.displayTitle || page.show.title || '' }])
             }
             RemoveMovies { id: removal }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: page.hasShow && (!!page.show.manual || !!page.show.linkedId)
+            UiButton {
+                objectName: "manual-link"
+                enabled: !app.scanActive
+                readonly property bool detach: !!page.show.linkedId || !!page.show.pendingLink
+                text: detach ? page.tr('Отменить связывание') : page.tr('Связать с файлом')
+                onClicked: {
+                    if (detach) app.unlinkManual(page.show.linkedId || page.show.id)
+                    else picker.choose(page.show.id)
+                }
+            }
+            UiButton {
+                visible: !!page.show.linkedId && !!page.show.manualUrl
+                glyph: 'open_in_new'
+                text: page.tr('Открыть ссылку')
+                onClicked: app.openManualUrl(page.show.linkedId)
+            }
+            Text {
+                Layout.fillWidth: true
+                color: app.theme.colors.ink2
+                font.family: T.family
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                text: page.show.pendingLink ? page.tr('Связанный файл недоступен')
+                    : page.show.linkedId ? page.tr('Ручная запись')
+                      + (page.show.manualWatched ? ' · ' + page.tr('Просмотрено') : '')
+                      + ' · ' + page.show.manualTitle : ''
+            }
+            ManualLinkDialog { id: picker }
         }
 
         Flow {

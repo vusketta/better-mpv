@@ -24,6 +24,7 @@ mpv/gui/journal_values.py
 mpv/gui/library_model.py
 mpv/gui/links.py
 mpv/gui/main.py
+mpv/gui/matching.py
 mpv/gui/media.py
 mpv/gui/night_next.lua
 mpv/gui/personal.py
@@ -45,6 +46,7 @@ mpv/gui/qml/LibraryFolders.qml
 mpv/gui/qml/LibraryPage.qml
 mpv/gui/qml/Main.qml
 mpv/gui/qml/ManualEntryDialog.qml
+mpv/gui/qml/ManualLinkDialog.qml
 mpv/gui/qml/MarkButton.qml
 mpv/gui/qml/MetadataDialog.qml
 mpv/gui/qml/NightSky.qml
