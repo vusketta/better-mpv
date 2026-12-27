@@ -23,7 +23,10 @@ Rectangle {
     readonly property bool partial: !!ep.partial && !isCurrent
     readonly property bool finished: !!ep.finished && !isCurrent
 
-    readonly property string stateText: isCurrent
+    enabled: !ep.missing
+    readonly property string stateText: ep.offline ? (app.translations['Папка недоступна'] || 'Папка недоступна')
+        : ep.missing ? (app.translations['Нет на диске'] || 'Нет на диске')
+        : isCurrent
         ? (paused ? (app.translations['На паузе'] || 'На паузе') : (app.translations['Сейчас в плеере'] || 'Сейчас в плеере'))
         : (finished ? (app.translations['Просмотрено'] || 'Просмотрено') : (partial ? String(ep.stateLabel || '') : (app.translations['Не начато'] || 'Не начато')))
     readonly property color stateInk: isCurrent || finished ? app.theme.colors.green : (partial ? app.theme.colors.accent : app.theme.colors.muted)
