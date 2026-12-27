@@ -2,7 +2,7 @@
 
 BetterMPV собирает фильмы, сериалы и аниме из ваших папок в одну библиотеку на Windows. Выберите фильм или серию, чтобы начать просмотр в mpv. Плеер запомнит, где вы остановились, и сможет автоматически включить следующую серию.
 
-[**Скачать BetterMPV v1.1.1 для Windows (ZIP)**](https://github.com/vusketta/better-mpv/releases/download/v1.1.1/BetterMPV-v1.1.1-3d6aec82d41c-windows.zip) · [Что нового](CHANGELOG.md)
+[**Скачать BetterMPV v1.2.0 для Windows (ZIP)**](https://github.com/vusketta/better-mpv/releases/download/v1.2.0/BetterMPV-v1.2.0-eee111bfd39d-windows.zip) · [Стабильный релиз](https://github.com/vusketta/better-mpv/releases/tag/v1.2.0) · [Что нового](CHANGELOG.md)
 
 ## Установка
 
