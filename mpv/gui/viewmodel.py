@@ -204,6 +204,13 @@ def build_progress_model(show: dict[str, Any]) -> dict[str, Any] | None:
         restart_label = tr('Начать сначала')
         restart_path = active_path
         card_status = f"{active_label} · {percent_int}%" if position > 0 else tr('{} · не начато').format(active_label)
+    elif resume_kind == "unavailable":
+        primary_label = tr('Смотреть · {}').format(next_label) if next_label else tr('Смотреть')
+        primary_path = resume_path
+        active = _episode_by_path(show, active_path)
+        reason = tr('Папка недоступна') if active and active.get("offline") else tr('Нет на диске')
+        card_status = status_line = caption = f"{active_label} · {reason}"
+        percent_bar = percent_int
     elif resume_kind == "next":
         primary_kind = "next"
         short_primary = tr('Следующая серия')
@@ -445,6 +452,7 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
     episode_views: list[dict[str, Any]] = []
     for idx, ep in enumerate(show.get("episodes") or []):
         view = build_episode_view(ep, idx)
+        view.update(missing=bool(ep.get("missing")), offline=bool(ep.get("offline")))
         view.update(_episode_rating_fields(tmdb, show, view["season"], view["episode"]))
         view["stillUrl"] = _episode_still_url(tmdb, show, view["season"], view["episode"])
         if not is_movie:
@@ -468,11 +476,7 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         })
 
     progress = build_progress_model(show)
-    first_ep = episode_views[0] if episode_views else None
-    for season in seasons:
-        if season["episodes"]:
-            first_ep = season["episodes"][0]
-            break
+    first_ep = next((ep for season in seasons for ep in season["episodes"] if not ep["missing"]), None)
 
     if progress:
         primary_label = progress["primaryLabel"]
@@ -1021,6 +1025,8 @@ def storage_report(shows, views):
         by_season = {}
         size = count = 0
         for ep in show["episodes"]:
+            if ep.get("missing"):
+                continue
             path = ep["path"].replace(chr(92), "/").casefold()
             if path in seen:
                 continue

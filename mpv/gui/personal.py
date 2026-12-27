@@ -267,7 +267,7 @@ class PersonalBridge(QObject):
         if target:
             here = hit["episode"]
             if (here["season"] == target["season"] and here["episode"] and target["episode"]
-                    and target["episode"] != here["episode"] + 1):
+                    and target["episode"] != here["episode"] + 1 and not hit.get("known_gap")):
                 target = None
         target = target or {}
         dest = target.get("path", "")

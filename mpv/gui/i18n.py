@@ -419,6 +419,7 @@ ENGLISH = {
     "Также удалить историю просмотра и прогресс": "Also erase watch history and progress",
     "История и прогресс будут удалены безвозвратно.": "Watch history and progress will be permanently erased.",
     "Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.": "The movie will stay in your library with its progress and watch history.",
+    "Карточка останется в библиотеке. Прогресс и история просмотра сохранятся.": "The card will stay in your library with its progress and watch history.",
     "   ·   Размер неизвестен: ": "   ·   Size unknown: ",
     "По разделам": "By category",
     "По разрешению": "By resolution",

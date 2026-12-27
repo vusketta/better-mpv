@@ -16,6 +16,25 @@ from player import default_state
 
 
 class PersonalTests(WindowTests):
+    def test_missing_episode_row_is_disabled_until_return(self):
+        app = self.app
+        self.raw.update(default_state())
+        app._sync_player()
+        key = app.latestCard["id"]
+        Path(self.first).unlink()
+        app._reload_library(True)
+        app.openShow(key)
+        for width, height in ((1020, 700), (1400, 900)):
+            self.window.resize(width, height)
+            QTest.qWait(70)
+            row = self.find("stateText", "Нет на диске")
+            self.assertFalse(row.isEnabled())
+            self.assertEqual(app.selectedShow["primaryPath"], self.second)
+        Path(self.first).touch()
+        app._reload_library(True)
+        self.assertEqual(app.selectedShow["primaryPath"], self.first)
+        self.assertEqual(app.selectedShow["progress"]["resumePosition"], 60)
+
     def test_manual_refresh_during_initial_scan(self):
         self.app.enable_async_scans()
         build = self.app.library.build
@@ -578,7 +597,8 @@ class PersonalTests(WindowTests):
         self.assertFalse(any(path.exists() for path in paths))
         self.assertTrue(sidecar.exists())
         self.assertTrue(other.exists())
-        self.assertNotIn(key, app._built_by_id)
+        self.assertTrue(app._built_by_id[key]["missing"])
+        self.assertNotIn(key, {row["key"] for row in app.storage["rows"]})
 
     def test_movie_cleanup_checks_disk_off_gui_and_rejects_reconnected_file(self):
         import storage_delete

@@ -328,17 +328,12 @@ def _episodes(paths, info_by_path):
             "season": int(season) if season else 0,
             "episode": int(episode) if episode else 0,
             "label": episode_label(info, path),
-            "_sort": (
-                int(season) if season else 0,
-                int(episode) if episode else 10**6,
-                natural_key(path),
-            ),
         })
+    return sorted(episodes, key=_episode_order)
 
-    episodes.sort(key=lambda item: item["_sort"])
-    for item in episodes:
-        item.pop("_sort", None)
-    return episodes
+
+def _episode_order(ep):
+    return ep["season"], ep["episode"] or 10**6, natural_key(ep["path"])
 
 
 def _season_label(season: int) -> str:
@@ -438,10 +433,7 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
             show_errors = []
             episodes = scan_show(show_dir, prior["episodes"] if prior else None,
                                  sizes=sizes, dates=dates, root_keys=root_keys, errors=show_errors)
-            if show_errors:
-                # Keep the complete episode order if a season cannot be read.
-                errors.append(show_dir)
-                continue
+            errors.extend(show_errors)
             if not episodes:
                 continue
             seen_show_dirs.add(key)
@@ -458,9 +450,11 @@ def scan_library(roots: list[str], previous: dict[str, Any] | None = None,
         if errors:
             info["exists"] = False
 
-    if previous and len(previous["shows"]) == len(shows) and all(
-        a is b for a, b in zip(shows, previous["shows"])
-    ):
+    # Rebuild retained cards when an empty root reconnects or its kind changes.
+    if (previous and all(r["exists"] for r in roots_info) and all(r["exists"] for r in previous["roots"])
+            and [(r["path"], r["kind"]) for r in previous["roots"]] == [(r["path"], r["kind"]) for r in roots_info]
+            and len(previous["shows"]) == len(shows)
+            and all(a is b for a, b in zip(shows, previous["shows"]))):
         shows = previous["shows"]
     return {
         "shows": shows,
@@ -628,7 +622,7 @@ def _path_index(raw_shows: list[dict[str, Any]]) -> tuple[dict, dict]:
             item = {"path": ep["path"], "show_id": show["id"]}
             by_norm[normalize_key(ep["path"])] = item
             # Retained cards accept exact progress only, never a relocated file's progress.
-            if show.get("missing"):
+            if show.get("missing") or ep.get("missing"):
                 item["missing"] = True
                 continue
             by_basename.setdefault(ep["filename"].lower(), []).append(item)
@@ -734,24 +728,22 @@ def _apply_progress_to_shows(
         # Последняя активная запись: самая свежая незавершённая, иначе самая свежая.
         with_progress = [ep for ep in episodes if ep["progress"] is not None]
         with_progress.sort(key=lambda e: (e["progress"]["updated"], e["path"]), reverse=True)
-        active = None
-        for ep in with_progress:
-            if not ep["progress"]["finished"]:
-                active = ep
-                break
-        if active is None and with_progress:
-            active = with_progress[0]
+        playable = [ep for ep in with_progress if not ep.get("missing")]
+        candidates = playable or with_progress
+        active = next((ep for ep in candidates if not ep["progress"]["finished"]),
+                      candidates[0] if candidates else None)
 
         progress_summary = None
         updated = 0.0
         if active is not None:
             active_index = episodes.index(active)
-            next_ep = episodes[active_index + 1] if active_index + 1 < len(episodes) else None
+            following = episodes[active_index + 1:]
+            next_ep = next((ep for ep in following if not ep.get("missing")), None)
             active_progress = active["progress"]
-            if active_progress["finished"]:
+            if active_progress["finished"] or active.get("missing"):
                 # Bulk marks can leave holes before or after the last finished item.
-                next_ep = next((e for e in episodes[active_index+1:] + episodes[:active_index]
-                                if not (e["progress"] or {}).get("finished")), None)
+                next_ep = next((e for e in following + episodes[:active_index]
+                                if not e.get("missing") and not (e["progress"] or {}).get("finished")), None)
             updated = max(ep["progress"]["updated"] for ep in with_progress)
 
             def target_for(episode: dict[str, Any] | None) -> float:
@@ -764,7 +756,11 @@ def _apply_progress_to_shows(
                     return 0.0
                 return max(0.0, ep_progress["position"])
 
-            if not active_progress["finished"]:
+            if active.get("missing"):
+                resume_path = next_ep["path"] if next_ep else ""
+                resume_position = 0.0
+                resume_kind = "unavailable"
+            elif not active_progress["finished"]:
                 resume_path = active["path"]
                 resume_position = max(0.0, active_progress["position"])
                 resume_kind = "continue" if resume_position > 0 else "start"
@@ -845,6 +841,7 @@ class LibrarySnapshot:
     def __init__(self, folder):
         self.path = Path(folder) / "library-snapshot.json" if folder else None
         self.entries = {}
+        self.retained = {}
 
     def _load(self):
         if not self.path:
@@ -873,7 +870,9 @@ class LibrarySnapshot:
                 except OSError:
                     pass
 
-    def update(self, raw):
+    def update(self, raw, configured=()):
+        self.retained = {}
+        root_keys = {normalize_key(norm_path(r)) for r in configured}
         if not self.entries:
             self.entries = self._load()
         current = {}
@@ -884,13 +883,23 @@ class LibrarySnapshot:
             root, kind = info["path"], info["kind"]
             key = kind + ":" + normalize_key(root)
             failed = info.pop("failed_paths", [])
-            if not info["exists"] and (not failed or root in failed):
+            disconnected = not info["exists"] and (not failed or root in failed)
+            if disconnected:
+                info["show_count"] = info["episode_count"] = 0
+            if kind != "movie":
+                live = by_root.get(root, ())
+                names = [os.path.relpath(ep["path"], root) for show in live for ep in show["episodes"]]
+                current[key] = names
+                saved = self.entries.get(key, [])
+                if isinstance(saved, list) and saved != names:
+                    self._retain_series(root, kind, saved, names, root_keys, failed, disconnected)
+                continue
+            if disconnected:
                 paths = self.entries.get(key, [])
                 if isinstance(paths, list):
                     current[key] = paths
                     raw["shows"] = [s for s in raw["shows"] if s["root"] != root]
                     raw["shows"].extend(self._offline(root, kind, paths))
-                info["show_count"] = info["episode_count"] = 0
                 continue
             live = by_root.get(root, ())
             current[key] = [os.path.relpath(ep["path"], root)
@@ -914,6 +923,41 @@ class LibrarySnapshot:
             self.entries = current
             self._save()
         raw["episode_count"] = sum(info["episode_count"] for info in raw["roots"])
+
+    def _retain_series(self, root, kind, saved, names, root_keys, failed, disconnected):
+        present = {normalize_key(name) for name in names}
+        blocked = {normalize_key(path) for path in failed}
+        absent = (name for name in saved if isinstance(name, str) and normalize_key(name) not in present)
+        for show in self._offline(root, kind, absent):
+            folder = normalize_key(show["show_dir"])
+            if folder in root_keys:
+                continue
+            episodes = []
+            for ep in show["episodes"]:
+                parent = normalize_key(os.path.dirname(ep["path"]))
+                if parent in root_keys:
+                    continue
+                offline = disconnected or bool(blocked.intersection((folder, parent, normalize_key(ep["path"]))))
+                ep.update(missing=True, offline=offline)
+                episodes.append(ep)
+                names.append(os.path.relpath(ep["path"], root))
+            if episodes:
+                card = _series(root, kind, show["show_dir"], episodes)
+                card.update(missing=True, offline=any(ep["offline"] for ep in episodes))
+                self.retained[card["id"]] = card
+
+    def catalog(self, live):
+        if not self.retained:
+            return live
+        remaining = self.retained.copy()
+        result = []
+        for show in live:
+            cached = remaining.pop(show["id"], None)
+            if cached:
+                episodes = sorted(show["episodes"] + cached["episodes"], key=_episode_order)
+                show = dict(show, **_series(show["root"], show["kind"], show["show_dir"], episodes))
+            result.append(show)
+        return result + list(remaining.values())
 
     @staticmethod
     def _offline(root, kind, paths):
@@ -982,7 +1026,7 @@ class MediaLibrary:
                                      kinds=self.settings.get("library_kinds"), sizes=flags.get("storage", True),
                                      dates=flags.get("recent", True), excluded=self.settings.get("library_roots") or ())
             if force or self._raw["shows"] is not self._indexed_shows or any(not r["exists"] for r in self._raw["roots"]):
-                self._last_scan.update(self._raw)
+                self._last_scan.update(self._raw, self.settings.get("library_roots") or ())
             if flags.get("recent", True) and getattr(self, "journal", None) and self._indexed_shows is not self._raw["shows"]:
                 self.journal.discover([show for show in self._raw["shows"] if not show.get("offline")])
             self._raw_time = time.time()
@@ -992,12 +1036,13 @@ class MediaLibrary:
         with self._lock:
             return self._build_snapshot(force_scan)
 
-    def _catalog_with_retained_movies(self, raw: dict[str, Any]) -> list[dict[str, Any]]:
+    def _catalog_with_retained_titles(self, raw: dict[str, Any]) -> list[dict[str, Any]]:
         # Keep the disk scan and its file counts independent of retained cards.
         roots = {normalize_key(r["path"]) for r in raw["roots"] if r["kind"] == "movie"}
+        catalog = self._last_scan.catalog(raw["shows"])
         if not roots or not getattr(self, "journal", None):
-            return raw["shows"]
-        shows = list(raw["shows"])
+            return catalog
+        shows = list(catalog)
         present = {s["id"] for s in shows}
         for path, root, added in self.journal.retained_movies():
             if normalize_key(root) not in roots or show_id_for(path) in present:
@@ -1013,7 +1058,7 @@ class MediaLibrary:
         # ссылки на старые серии и их индексы не используются.
         raw = self._raw_scan(force=force_scan)
         if self._indexed_shows is not raw["shows"] or force_scan:
-            self._catalog = self._catalog_with_retained_movies(raw)
+            self._catalog = self._catalog_with_retained_titles(raw)
             self._catalog_revision += 1
             self._indexed_shows = raw["shows"]
             self._index = _path_index(self._catalog)
@@ -1087,7 +1132,7 @@ class MediaLibrary:
             if show.get("missing"):
                 continue
             for ep in show["episodes"]:
-                if normalize_key(ep["path"]) == key:
+                if not ep.get("missing") and normalize_key(ep["path"]) == key:
                     return {"show": show, "episode": ep}
         return None
 

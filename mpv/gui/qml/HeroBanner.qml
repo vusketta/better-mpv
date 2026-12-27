@@ -126,7 +126,9 @@ Rectangle {
                 Tag {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !!(root.show && root.show.missing)
-                    text: app.translations['Нет на диске'] || 'Нет на диске'
+                    text: root.show && root.show.offline
+                        ? (app.translations['Папка недоступна'] || 'Папка недоступна')
+                        : (app.translations['Нет на диске'] || 'Нет на диске')
                     ink: app.theme.colors.danger
                 }
                 Tag {

@@ -392,7 +392,7 @@ class ControlBridge(PersonalBridge):
     @Slot(result="QVariantList")
     def missingMovies(self) -> list[dict[str, Any]]:
         return [{"id": view["id"], "title": view["displayTitle"]}
-                for view in self._all_views if view.get("missing") and not view.get("offline")]
+                for view in self._all_views if view["kind"] == "movie" and view.get("missing") and not view.get("offline")]
 
     @Slot("QStringList", bool)
     def removeMissingMovies(self, ids: list[str], erase: bool) -> None:
@@ -699,13 +699,23 @@ class ControlBridge(PersonalBridge):
             by_id[show["id"]] = show
             if show.get("missing"):
                 continue
-            episodes = show.get("episodes") or []
-            for i, ep in enumerate(episodes):
-                index[normalize_key(ep["path"])] = {
-                    "show": show,
-                    "episode": ep,
-                    "next": episodes[i + 1] if i + 1 < len(episodes) else None,
-                }
+            previous = None
+            skipped = set()
+            for ep in show.get("episodes") or []:
+                if ep.get("missing"):
+                    if previous and ep["season"] == previous["episode"]["season"]:
+                        skipped.add(ep["episode"])
+                    continue
+                if previous:
+                    previous["next"] = ep
+                    # Autoplay may cross a known missing episode, never an unexplained gap.
+                    start = previous["episode"]["episode"]
+                    end = ep["episode"]
+                    if skipped and start and end and end > start + 1:
+                        previous["known_gap"] = sum(start < n < end for n in skipped) == end - start - 1
+                skipped.clear()
+                previous = {"show": show, "episode": ep, "next": None}
+                index[normalize_key(ep["path"])] = previous
         return by_id, index
 
     def _set_episode_index(self, by_id: dict[str, Any], index: dict[str, Any]) -> None:
@@ -964,7 +974,7 @@ class ControlBridge(PersonalBridge):
             "series": series_count,
             "anime": anime_count,
             "movie": sum(1 for view in views if view.get("kind") == "movie"),
-            "missing": sum(1 for view in views if view.get("missing") and not view.get("offline")),
+            "missing": sum(1 for view in views if view["kind"] == "movie" and view.get("missing") and not view.get("offline")),
             "all": len(views),
         }
         if counts != self._counts:
@@ -2203,7 +2213,7 @@ class ControlBridge(PersonalBridge):
             path = p.get("resume_path") or ""
         else:
             episodes = show.get("episodes") or []
-            path = episodes[0]["path"] if episodes else ""
+            path = next((ep["path"] for ep in episodes if not ep.get("missing")), "")
         validated = self._validate_play(path, show_id)
         if validated:
             actual, position, sid = validated
