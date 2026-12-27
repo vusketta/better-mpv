@@ -228,9 +228,10 @@ class PlaybackBridge(PersonalBridge):
         show = self._by_id.get(current.get("showId"))
         if not show or show["kind"] == "movie":
             return []
+        details = self._selected_view if show["id"] == self._selected_id else self._show_details(show)
         rows = (spoilers.protected_episode(ep, show["kind"], self.features.get("spoilers"),
                                             self._revealed_spoilers)
-                for season in show["seasons"] for ep in season["episodes"])
+                for season in details["seasons"] for ep in season["episodes"])
         return [{key: ep.get(key) for key in ("path", "label", "episodeTitle", "filename",
                                               "finished", "missing", "offline")}
                 for ep in rows]

@@ -336,6 +336,25 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual(rows[0]["title"], "Настоящий сериал")
         self.assertEqual(rows[0]["label"], "S01E01 · Настоящая серия")
 
+        with patch.object(app.tmdb, "episode_title", return_value="Episode title"):
+            self.assertEqual(app.history["rows"][0]["label"], "S01E01 · Episode title")
+            Path(self.paths[0]).unlink()
+            app._reload_library(True)
+            self.assertNotIn(normalize_key(self.paths[0]), app._episode_index)
+            self.assertEqual(app.history["rows"][0]["label"], "S01E01 · Episode title")
+
+    def test_only_selected_show_materializes_episodes(self):
+        app = self.app
+        app.tmdb.allow_downloads(False)
+        with patch("viewmodel.build_episode_view", side_effect=AssertionError("eager episode")):
+            app._reload_library(True)
+        self.assertNotIn("seasons", app._by_id[self.key])
+        app.openShow(self.key)
+        self.assertEqual(app.selectedEpisode(1, 0)["path"], self.paths[2])
+        self.assertNotIn("seasons", app._by_id[self.key])
+        app.navigate("library")
+        self.assertEqual(app.selectedShow, {})
+
     def test_movie_scan_metadata_dates_and_storage(self):
         from unittest.mock import patch
         from tmdb import MetadataService

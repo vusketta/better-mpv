@@ -745,7 +745,7 @@ class ControlBridge(PlaybackBridge):
             if reuse and sources.get(key) is show and key in views:
                 result.append(views[key])
             else:
-                result.append(vm.build_show_view(show, self.tmdb))
+                result.append(vm.build_show_card(show, self.tmdb))
         return result
 
     def enable_async_scans(self) -> None:
@@ -794,7 +794,7 @@ class ControlBridge(PlaybackBridge):
                 if not self._closing:
                     self._scanFinished.emit(reasons, result, "")
                 return
-            views = [vm.build_show_view(show, self.tmdb) for show in built["shows"]]
+            views = [vm.build_show_card(show, self.tmdb) for show in built["shows"]]
             result = built, views, mtime, generation, self._index_shows(built)
         except Exception as exc:
             self.logger.exception("library scan failed")
@@ -930,7 +930,7 @@ class ControlBridge(PlaybackBridge):
         if self._view_sources and (self._views_pending or self._async_scans):
             self._publish_views(self._updated_views(self._built, self.tmdb.generation))
             return
-        views = [vm.build_show_view(show, self.tmdb) for show in self._built.get("shows") or []]
+        views = [vm.build_show_card(show, self.tmdb) for show in self._built.get("shows") or []]
         self._publish_views(views)
 
     def _publish_views(self, views: list[dict[str, Any]]) -> None:
@@ -954,6 +954,7 @@ class ControlBridge(PlaybackBridge):
         if self._facets != facets:
             self._facets = facets
             self.filtersChanged.emit()
+        previous_selected = self._by_id.get(self._selected_id)
         self._by_id = {view["id"]: view for view in views}
         if self.journal.options.get("anime_links"):
             self._check_anime()
@@ -985,7 +986,8 @@ class ControlBridge(PlaybackBridge):
 
         if self._selected_id:
             selected = self._by_id.get(self._selected_id, {})
-            self._selected_view = selected
+            if selected is not previous_selected:
+                self._selected_view = self._show_details(selected)
             if not selected and self._page == "show":
                 # Сериал исчез из библиотеки — возвращаемся на список.
                 target = self._return_page if self._return_page in LIST_PAGES + ("player", "history", "stats", "picks", "calendar", "storage") else "continue"
@@ -1629,6 +1631,12 @@ class ControlBridge(PlaybackBridge):
         self._selected_view = {}
         self.selectedShowChanged.emit()
 
+    def _show_details(self, card: dict[str, Any]) -> dict[str, Any]:
+        if not card:
+            return {}
+        raw = self._built_by_id[card["id"]]
+        return dict(card, seasons=vm.build_seasons(raw, self.tmdb))
+
     @Slot(str)
     def openShow(self, show_id: str) -> None:
         view = self._by_id.get(show_id)
@@ -1639,7 +1647,7 @@ class ControlBridge(PlaybackBridge):
         elif self._page in ("player", "status", "history", "stats", "picks", "calendar", "storage", "settings"):
             self._return_page = self._page
         self._selected_id = show_id
-        self._selected_view = view
+        self._selected_view = self._show_details(view)
         self.selectedShowChanged.emit()
         self._set_page_internal("show")
         self._update_header()
@@ -1655,7 +1663,7 @@ class ControlBridge(PlaybackBridge):
             return
         self._return_page = "player"
         self._selected_id = show_id
-        self._selected_view = self._by_id[show_id]
+        self._selected_view = self._show_details(self._by_id[show_id])
         self.selectedShowChanged.emit()
         self._set_page_internal("show")
         self._update_header()

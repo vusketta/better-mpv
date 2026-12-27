@@ -758,8 +758,27 @@ class PersonalBridge(QObject):
 
     @Property("QVariantMap", notify=activityChanged)
     def history(self):
+        missing = None
+
+        def resolve(path):
+            nonlocal missing
+            hit = self._episode_index.get(path)
+            if hit:
+                show, ep = hit["show"], hit["episode"]
+            else:
+                # The playback index deliberately excludes retained episodes.
+                if missing is None:
+                    missing = {normalize_key(item["path"]): (raw, item)
+                               for raw in self._built_by_id.values() for item in raw["episodes"]
+                               if raw.get("missing") or item.get("missing")}
+                if path not in missing:
+                    return {}, {}
+                show, ep = missing[path]
+            title = self.tmdb.episode_title(show, ep["season"], ep["episode"]) if show["kind"] != "movie" else ""
+            return self._by_id.get(show["id"], {}), dict(ep, label=tr(ep["label"]), episodeTitle=title)
+
         return self.journal.history(self._by_id, self._history_limit,
-                                    self._history_from, self._history_to, self._history_kind,
+                                    self._history_from, self._history_to, self._history_kind, resolve=resolve,
                                     spoiler_reveals=self._revealed_spoilers if self.features.get("spoilers") else None)
 
     @Property("QVariantMap", notify=activityChanged)

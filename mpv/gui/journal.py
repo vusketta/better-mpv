@@ -786,11 +786,11 @@ class Journal:
             self.current.update(removed=True, id=None)
         return True
 
-    def history(self, views, limit, date_from=None, date_to=None, kind="all", *, spoiler_reveals=None):
+    def history(self, views, limit, date_from=None, date_to=None, kind="all", *, spoiler_reveals=None, resolve=None):
         """One card per file and recorded local day, newest activity first."""
         views = views or {}
         library = {}
-        for view in views.values():
+        for view in views.values() if resolve is None else ():
             for season in view.get("seasons") or []:
                 for ep in season.get("episodes") or []:
                     library[normalize_key(ep.get("path"))] = (view, ep)
@@ -811,13 +811,13 @@ class Journal:
                     continue
                 if end_day and parsed_day > end_day:
                     continue
-                view, ep = library.get(normalize_key(path), ({}, {}))
+                file_key = normalize_key(path)
+                view, ep = resolve(file_key) if resolve else library.get(file_key, ({}, {}))
                 if wanted_kind != "all" and view.get("kind") != wanted_kind:
                     continue
                 if limit is not None and len(groups) >= limit and day != last_day:
                     more = True
                     break
-                file_key = normalize_key(path)
                 key = (day, file_key)
                 if key not in groups:
                     if limit is not None and len(groups) >= limit:

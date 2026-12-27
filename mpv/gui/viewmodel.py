@@ -423,31 +423,7 @@ def quality_labels(name):
     return frozenset(labels)
 
 
-def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
-    title = show.get("folder") or ""
-    entry = tmdb.cached(show) if tmdb is not None else None
-    meta = entry or {}
-
-    if meta:
-        display_title = str(meta.get("title") or title)
-        original_title = str(meta.get("original_title") or "")
-        overview = str(meta.get("overview") or "")
-        year = meta.get("year")
-        rating = meta.get("rating")
-        genres = [str(g) for g in (meta.get("genres") or []) if g]
-        meta_available = True
-    else:
-        display_title = title
-        original_title = ""
-        overview = ""
-        year = None
-        rating = None
-        genres = []
-        meta_available = False
-
-    poster_url = local_file_url(tmdb.poster_file(show)) if tmdb is not None else ""
-    backdrop_url = local_file_url(tmdb.backdrop_file(show)) if tmdb is not None else ""
-
+def build_seasons(show: dict[str, Any], tmdb: Any) -> list[dict[str, Any]]:
     # Серии по сезонам
     is_movie = show.get("kind") == "movie"
     episode_views: list[dict[str, Any]] = []
@@ -476,8 +452,41 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
             "episodes": eps,
         })
 
+    return seasons
+
+
+def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
+    return dict(build_show_card(show, tmdb), seasons=build_seasons(show, tmdb))
+
+
+def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
+    title = show.get("folder") or ""
+    entry = tmdb.cached(show) if tmdb is not None else None
+    meta = entry or {}
+
+    if meta:
+        display_title = str(meta.get("title") or title)
+        original_title = str(meta.get("original_title") or "")
+        overview = str(meta.get("overview") or "")
+        year = meta.get("year")
+        rating = meta.get("rating")
+        genres = [str(g) for g in (meta.get("genres") or []) if g]
+        meta_available = True
+    else:
+        display_title = title
+        original_title = ""
+        overview = ""
+        year = None
+        rating = None
+        genres = []
+        meta_available = False
+
+    poster_url = local_file_url(tmdb.poster_file(show)) if tmdb is not None else ""
+    backdrop_url = local_file_url(tmdb.backdrop_file(show)) if tmdb is not None else ""
+
     progress = build_progress_model(show)
-    first_ep = next((ep for season in seasons for ep in season["episodes"] if not ep["missing"]), None)
+    episodes = show.get("episodes") or []
+    first_ep = next((ep for ep in episodes if not ep.get("missing")), None)
 
     if progress:
         primary_label = progress["primaryLabel"]
@@ -500,9 +509,8 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
                             cardStatus=tr('Просмотрено') if progress["finished"] else tr('{}% фильма').format(progress['percentInt']),
                             caption=tr('Просмотрено') if progress["finished"] else progress["caption"],
                             statusLine=tr('Просмотрено') if progress["finished"] else progress["statusLine"])
-    newest = max(reversed(show.get("episodes") or []), key=lambda e: e.get("added", 0), default={})
-    newest_view = next((ep for ep in episode_views if newest and ep["path"] == newest.get("path")), None)
-    newest_title = str((newest_view or {}).get("episodeTitle") or "")
+    newest = max(reversed(episodes), key=lambda e: e.get("added", 0), default={})
+    newest_title = _episode_title(tmdb, show, newest.get("season"), newest.get("episode")) if newest and not movie else ""
     if movie:
         restart_label = progress["restartLabel"] if progress else ""
     missing = bool(show.get("missing"))
@@ -510,8 +518,8 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         primary_path = restart_path = restart_label = ""
         if progress:
             progress.update(primaryPath="", restartPath="", restartLabel="", showNext=False)
-    episode_count = int(show.get("episode_count") or len(episode_views))
-    season_count = len(seasons)
+    episode_count = int(show.get("episode_count") or len(episodes))
+    season_count = len(show.get("seasons") or [])
     rating_text = f"{float(rating):.1f}" if isinstance(rating, (int, float)) and rating else ""
     year_text = str(year) if year else ""
     manual = bool(show.get("manual"))
@@ -590,7 +598,6 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "hasProgress": has_progress,
         "updated": float(show.get("updated") or 0),
         "progress": progress,
-        "seasons": seasons,
         "primaryLabel": primary_label,
         "primaryPath": primary_path,
         "restartLabel": restart_label,
