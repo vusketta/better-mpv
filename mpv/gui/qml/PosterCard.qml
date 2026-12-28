@@ -53,6 +53,7 @@ Item {
         imageRadius: T.radiusLg
 
         Tag {
+            id: rating
             visible: !!(card.show && card.show.hasRating)
             x: 10
             y: 10
@@ -65,7 +66,8 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.rightMargin: 10
-            anchors.topMargin: 10
+            anchors.topMargin: rating.visible && rating.width + width + 26 > art.width
+                ? rating.y + rating.height + 5 : 10
             text: card.topRightText
             ink: card.topRightInk
         }
@@ -142,5 +144,15 @@ Item {
         ToolTip.visible: card.hovered && card.title.length > 0
         ToolTip.text: card.title + (subText.text ? '\n' + subText.text : '')
         ToolTip.delay: 500
+    }
+
+    WatchlistButton {
+        showKey: card.show && card.show.id || ''
+        anchors.right: art.right
+        anchors.bottom: art.bottom
+        anchors.rightMargin: 8
+        anchors.bottomMargin: card.show && card.show.missing ? 46 : 10
+        implicitWidth: 34
+        implicitHeight: 34
     }
 }

@@ -1064,7 +1064,7 @@ def storage_report(shows, views):
         seasons = [f'{("Season " + s["label"][len("Сезон "):]) if language() == "en" and s["label"].startswith("Сезон ") else (tr(s["label"]) if language() == "en" else s["label"])}   {fmt_bytes(by_season[s["season"]])}' for s in show["seasons"]
                    if s["season"] in by_season and show["kind"] != "movie"]
         rows.append(dict(key=key, title=view.get("displayTitle", show["folder"]), size=size,
-                         kind=show["kind"], label=groups[show["kind"]], poster=view.get("posterUrl", ""),
+                         kind=show["kind"], label=groups[show["kind"]], poster=view.get("backdropUrl") or view.get("posterUrl", ""),
                          amount=fmt_bytes(size), count=count, seasons=seasons))
     rows.sort(key=lambda r: (-r["size"], r["title"].casefold()))
     total = sum(totals.values())

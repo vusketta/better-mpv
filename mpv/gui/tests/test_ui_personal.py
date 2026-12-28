@@ -271,6 +271,7 @@ class PersonalTests(WindowTests):
                 (normalize_key(self.first), show_id, "Sample 00", "S01E01", started, 60.0, day, 0, "ui-history-1"),
             )
         app.activityChanged.emit()
+        self.assertEqual(len(app.statistics["calendar"]), 52 * 7)
         app.navigate("history")
         QTest.qWait(60)
         self.find("text", "Sample 00")

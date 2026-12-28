@@ -283,7 +283,7 @@ ColumnLayout {
             GridLayout {
                 id: themeGrid
                 Layout.fillWidth: true
-                columns: themeView.width < 640 ? 1 : 2
+                columns: Math.max(1, Math.min(4, Math.floor(themeView.width / 300)))
                 columnSpacing: 12
                 rowSpacing: 12
 

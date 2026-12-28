@@ -106,12 +106,13 @@ ListView {
         RowLayout {
             visible: page.hasShow
             Layout.fillWidth: true
+            WatchlistButton { showKey: page.show.id || '' }
             UiButton {
                 visible: app.features.collections
                 text: page.tr('Коллекции'); glyph: 'collections_bookmark'
                 onClicked: groups.open()
             }
-            ExternalSearch { visible: page.hasShow; showId: page.show.id || '' }
+            ExternalSearch { visible: page.hasShow; compact: page.width < 1000; showId: page.show.id || '' }
             Collections { id: groups; showKey: page.show.id || '' }
             UiButton {
                 visible: page.hasShow && !(page.show && page.show.manual)

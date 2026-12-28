@@ -193,7 +193,7 @@ ColumnLayout {
         Layout.fillWidth: true
         color: app.theme.colors.panel
         radius: T.radiusXl
-        implicitHeight: nowCol.implicitHeight + 40
+        implicitHeight: nowCol.implicitHeight + (app.embeddedVideo ? 18 : 40)
 
         ColumnLayout {
             id: nowCol
@@ -202,8 +202,28 @@ ColumnLayout {
             anchors.top: parent.top
             anchors.leftMargin: 20
             anchors.rightMargin: 20
-            anchors.topMargin: 20
-            spacing: 14
+            anchors.topMargin: app.embeddedVideo ? 0 : 20
+            spacing: app.embeddedVideo ? 8 : 14
+
+            Rectangle {
+                id: video
+                objectName: 'videoSlot'
+                visible: app.embeddedVideo
+                color: 'black'
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: Math.min(nowCol.width, Math.max(160, Window.height - (page.host && page.host.tracksOpen && !page.expanded ? 455 : 306)) * 16 / 9)
+                Layout.preferredHeight: Math.round(Layout.preferredWidth * 9 / 16)
+                VideoGestures { id: gestures; anchors.fill: parent }
+            }
+
+            TransportBar {
+                parent: page.expanded ? page.host.transportDock : nowCol
+                Layout.fillWidth: true
+                panel: page.p
+                clock: page.clock
+                playing: page.playing
+                visible: app.embeddedVideo || page.expanded
+            }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -260,12 +280,12 @@ ColumnLayout {
                         Layout.fillWidth: true
                         text: page.cur ? String(page.cur.showTitle || page.cur.filename || page.tr('Видео')) : page.tr('Видео')
                         color: app.theme.colors.ink
-                        font.family: T.display
-                        font.pixelSize: 27
+                        font.family: T.family
+                        font.pixelSize: app.embeddedVideo ? 20 : 26
                         font.weight: Font.Bold
                         font.letterSpacing: -0.5
                         elide: Text.ElideRight
-                        maximumLineCount: 2
+                        maximumLineCount: app.embeddedVideo ? 1 : 2
                         wrapMode: Text.Wrap
                     }
                     Text {
@@ -279,27 +299,21 @@ ColumnLayout {
                         maximumLineCount: 1
                     }
                 }
-
-            }
-
-            Rectangle {
-                id: video
-                objectName: 'videoSlot'
-                visible: app.embeddedVideo
-                color: 'black'
-                Layout.alignment: Qt.AlignHCenter
-                Layout.preferredWidth: Math.min(nowCol.width, Math.max(0, Window.height - 360) * 16 / 9)
-                Layout.preferredHeight: Math.round(Layout.preferredWidth * 9 / 16)
-                VideoGestures { id: gestures; anchors.fill: parent }
-            }
-
-            TransportBar {
-                parent: page.expanded ? page.host.transportDock : nowCol
-                Layout.fillWidth: true
-                panel: page.p
-                clock: page.clock
-                playing: page.playing
-                visible: app.embeddedVideo || page.expanded
+                UiButton {
+                    visible: app.embeddedVideo && !!page.cur && page.cur.inLibrary && page.cur.kind !== 'movie'
+                    objectName: 'player-show-episodes'
+                    text: page.tr('Все серии')
+                    glyph: 'playlist_play'
+                    onClicked: app.openCurrentShow()
+                }
+                UiButton {
+                    visible: app.embeddedVideo
+                    objectName: 'player-show-tracks'
+                    text: page.tr('Аудио и субтитры')
+                    glyph: 'subtitles'
+                    checked: !!page.host && page.host.tracksOpen
+                    onClicked: page.host.tracksOpen = !page.host.tracksOpen
+                }
             }
 
             TrackPicker {

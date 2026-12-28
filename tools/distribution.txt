@@ -42,6 +42,7 @@ mpv/gui/qml/FilterBar.qml
 mpv/gui/qml/HeroBanner.qml
 mpv/gui/qml/HistoryPage.qml
 mpv/gui/qml/IconButton.qml
+mpv/gui/qml/KindTabs.qml
 mpv/gui/qml/LibraryFolders.qml
 mpv/gui/qml/LibraryPage.qml
 mpv/gui/qml/Main.qml
@@ -72,6 +73,7 @@ mpv/gui/qml/TransportBar.qml
 mpv/gui/qml/UiButton.qml
 mpv/gui/qml/UiIcon.qml
 mpv/gui/qml/VideoGestures.qml
+mpv/gui/qml/WatchlistButton.qml
 mpv/gui/qml/media/LICENSE
 mpv/gui/qml/media/Round.ttf
 mpv/gui/qml/media/cinema.png

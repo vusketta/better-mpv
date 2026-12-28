@@ -38,7 +38,7 @@ from thumbs import ThumbnailService
 from theme import DEFAULT_THEME, THEMES
 from tmdb import MetadataService, ProviderError, probe_providers
 
-LIST_PAGES = ("continue", "series", "anime", "movie", "recent", "library")
+LIST_PAGES = ("continue", "watchlist", "series", "anime", "movie", "recent", "library")
 VALID_PAGES = LIST_PAGES + ("show", "player", "status", "history", "stats", "storage", "settings")
 
 
@@ -349,6 +349,12 @@ class ControlBridge(PersonalBridge):
     @Slot(int, result="QVariantMap")
     def libraryCard(self, index: int) -> dict[str, Any]:
         return card_at(self._library_views, index)
+
+    @Property("QVariantMap", notify=libraryShowsChanged)
+    def searchPreview(self) -> dict[str, Any]:
+        if self._page == "library" and self._search.strip() and len(self._library_views) == 1:
+            return card_at(self._library_views, 0)
+        return {}
 
     @Property("QVariantMap", notify=continueShowsChanged)
     def latestCard(self) -> dict[str, Any]:
@@ -955,10 +961,10 @@ class ControlBridge(PersonalBridge):
         if len(views) == len(self._all_views) and all(a is b for a, b in zip(views, self._all_views)):
             self._update_header()
             return
-        refresh_history = self._page == "history" and (
+        refresh_activity = self._page in ("history", "stats") and (
             self._by_id.keys() != self._built_by_id.keys() or any(
-                self._by_id[v["id"]]["posterUrl"] != v["posterUrl"] or
-                self._by_id[v["id"]]["displayTitle"] != v["displayTitle"] for v in views))
+                self._by_id[v["id"]].get(field) != v.get(field)
+                for v in views for field in ("posterUrl", "backdropUrl", "displayTitle")))
         self._all_views = views
         facets = dict(genre=sorted({g for v in views for g in v["genres"]}),
                       year=sorted({v["yearText"] for v in views if v["yearText"]}, reverse=True))
@@ -972,7 +978,7 @@ class ControlBridge(PersonalBridge):
             self.optionsChanged.emit()
         if storage_dirty:
             self.storageChanged.emit()
-        if refresh_history:
+        if refresh_activity:
             self.activityChanged.emit()
         self._continue_views = [view for view in views if view["canContinue"]]
         self.continueShowsChanged.emit()
@@ -1065,7 +1071,12 @@ class ControlBridge(PersonalBridge):
 
     def _recompute_library_views(self) -> None:
         views = self._library_index.select(self._all_views, self._page, self._search)
-        views = self._filter_library(views)
+        if self._page == "watchlist":
+            saved = self.watchlist
+            kind = self.watchlistKind
+            views = [v for v in views if v["id"] in saved and (kind == "all" or v["kind"] == kind)]
+        else:
+            views = self._filter_library(views)
         if self._page == "recent":
             # Never sort the index in place: it is shared by subsequent searches.
             views = sorted(views, key=lambda v: -v["added"])
@@ -1401,6 +1412,8 @@ class ControlBridge(PersonalBridge):
             title, subtitle = tr("Настройки"), tr("Изменения сохраняются на этом устройстве")
         elif self._page == "storage":
             title, subtitle = tr("Хранилище"), tr("Размер видео в доступных папках библиотеки")
+        elif self._page == "watchlist":
+            title, subtitle = tr("Отложено"), tr("Найдено: {}").format(len(self._library_views))
         elif self._page == "library":
             title = tr("Вся библиотека")
             query = self._search.strip()
@@ -1586,7 +1599,7 @@ class ControlBridge(PersonalBridge):
             return
         self._search = text
         self.searchChanged.emit()
-        if text.strip() and self._page not in ("library", "movie", "recent"):
+        if text.strip() and self._page not in ("library", "movie", "recent", "watchlist"):
             self._return_page = "library"
             self._selected_id = ""
             self._selected_view = {}
@@ -1881,6 +1894,7 @@ class ControlBridge(PersonalBridge):
             return False
         if not removed:
             return False
+        self.optionsChanged.emit()
         self._reload_library()
         self.toast.emit(tr('Удалено из библиотеки'), "success")
         return True

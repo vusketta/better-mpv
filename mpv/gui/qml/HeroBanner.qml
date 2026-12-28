@@ -26,9 +26,9 @@ Rectangle {
         return String(show.kindLabel || (app.translations['Сериал'] || 'Сериал'))
     }
 
-    readonly property int baseHeight: detail ? 368 : Math.max(352, Math.min(382, width * 0.46))
+    readonly property int baseHeight: detail ? 368 : Math.max(352, Math.min(430, width * 0.40))
 
-    radius: T.radiusLg
+    radius: 0
     color: app.theme.colors.panel
     clip: true
     // Высота следует за содержимым: на узком окне описание и кнопки могут занять больше строк.
@@ -40,13 +40,13 @@ Rectangle {
         path: root.bgPath
         title: root.title
         showTitle: false
-        imageRadius: T.radiusLg
+        imageRadius: 0
     }
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
             orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, 0.95) }
+            GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, 1.0) }
             GradientStop { position: 0.45; color: T.alpha(app.theme.colors.bg, 0.90) }
             GradientStop { position: 0.64; color: T.alpha(app.theme.colors.bg, 0.71) }
             GradientStop { position: 0.81; color: T.alpha(app.theme.colors.bg, 0.13) }
@@ -58,7 +58,7 @@ Rectangle {
         gradient: Gradient {
             GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, 0.10) }
             GradientStop { position: 0.55; color: T.alpha(app.theme.colors.bg, 0.0) }
-            GradientStop { position: 1.0; color: T.alpha(app.theme.colors.bg, 0.60) }
+            GradientStop { position: 1.0; color: T.alpha(app.theme.colors.bg, 1.0) }
         }
     }
 
@@ -72,7 +72,7 @@ Rectangle {
 
         Poster {
             Layout.preferredWidth: root.posterWidth
-            visible: root.posterPath.length > 0
+            visible: root.posterPath.length > 0 && !root.show.backdropUrl
             Layout.preferredHeight: Math.round(root.posterWidth * 1.5)
             Layout.alignment: Qt.AlignVCenter
             path: root.posterPath
@@ -107,8 +107,8 @@ Rectangle {
                 Layout.topMargin: 10
                 text: root.title
                 color: app.theme.colors.ink
-                font.family: T.display
-                font.pixelSize: root.width < 950 ? 36 : 44
+                font.family: T.family
+                font.pixelSize: root.width < 950 ? 38 : 52
                 font.weight: Font.Bold
                 font.letterSpacing: -1.0
                 lineHeight: 0.98

@@ -9,6 +9,7 @@ Rectangle {
     readonly property var trMap: app.translations
     width: Math.min(600, parent.width - 36)
     height: 56 + 36 * Math.min(6, Math.max(audio.tracks.length, subs.tracks.length))
+    radius: T.radiusLg
     color: app.theme.colors.panel
     border.color: app.theme.colors.line
     MouseArea { anchors.fill: parent }

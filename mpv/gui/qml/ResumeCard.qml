@@ -19,8 +19,8 @@ Rectangle {
 
     readonly property var pr: show && show.progress ? show.progress : ({})
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
-    readonly property string artPath: show ? String(show.backdropUrl || show.posterUrl || '') : ''
-    readonly property real artHeight: Math.min(236, Math.max(120, width * 0.54))
+    readonly property string artPath: show ? String(show.posterUrl || show.backdropUrl || '') : ''
+    readonly property real artHeight: Math.round(width * 1.48)
 
     function shortLeft() {
         let pr = root.pr
@@ -34,7 +34,7 @@ Rectangle {
 
     implicitHeight: artHeight + 88
     radius: T.radiusLg
-    color: app.theme.colors.panel
+    color: T.transparent
 
     Poster {
         id: art
@@ -106,7 +106,7 @@ Rectangle {
                 text: root.title
                 color: app.theme.colors.ink
                 font.family: T.family
-                font.pixelSize: 18
+                font.pixelSize: 15
                 font.weight: Font.Bold
                 elide: Text.ElideRight
                 maximumLineCount: 1

@@ -48,6 +48,7 @@ class PersonalBridge(QObject):
         self._plan = None
         self._countdown = {}
         self._last_scan = time.monotonic()
+        self._watchlist_kind = "all"
         self._history_limit = 100
         self._history_from = ""
         self._history_to = ""
@@ -446,6 +447,42 @@ class PersonalBridge(QObject):
             return
         self._reload_library()
         self.toast.emit(tr('Отмечено как просмотренное') if watched else tr('Прогресс сброшен'), "success")
+
+    @Property("QVariantMap", notify=optionsChanged)
+    def watchlist(self):
+        aliases = getattr(self, "_linked_ids", {})
+        return {aliases.get(key, key): True for key in self.journal.options.get("watchlist", [])}
+
+    @Slot(str, result=bool)
+    def toggleWatchlist(self, key):
+        if key not in self._by_id:
+            return False
+        aliases = getattr(self, "_linked_ids", {})
+        members = self.journal.options.get("watchlist", [])
+        updated = [item for item in members if aliases.get(item, item) != key]
+        if len(updated) == len(members):
+            # A manual entry follows its linked movie even if the old path is reused.
+            updated.append(self._by_id[key].get("linkedId") or key)
+        if not self._save("watchlist", updated):
+            return False
+        if self._page == "watchlist":
+            self._recompute_library_views()
+            self._update_header()
+        return True
+
+    @Property(str, notify=filtersChanged)
+    def watchlistKind(self):
+        return self._watchlist_kind
+
+    @Slot(str)
+    def setWatchlistKind(self, kind):
+        if self._page != "watchlist" or kind not in ("all", "movie", "series", "anime"):
+            return
+        self._watchlist_kind = kind
+        self.filtersChanged.emit()
+        self.filterSelectionChanged.emit()
+        self._recompute_library_views()
+        self._update_header()
 
     @Property("QVariantMap", notify=optionsChanged)
     def collections(self):

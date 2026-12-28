@@ -6,6 +6,8 @@ import 'theme.js' as T
 Rectangle {
     id: rail
     property bool compact: false
+    property bool expandable: false
+    signal toggleRequested()
     readonly property var playback: app.playerIndicator
     readonly property bool cinema: app.theme.themeId === 'cinema'
     color: app.theme.colors.side
@@ -22,13 +24,10 @@ Rectangle {
         required property string section
         required property string glyph
         property int count: -1
-        readonly property bool chosen: app.navSection === section ||
-            (app.page === 'show' && !app.navSection && section === 'library')
-        visible: section === 'continue' ? app.features.continuePage : app.features[section] !== false
+        readonly property bool chosen: app.navSection === section
+        visible: app.features[section] !== false
         Layout.fillWidth: true
-        Layout.preferredHeight: rail.cinema
-            ? Math.max(36, Math.min(48, Math.floor((rail.height - 246) / 12)))
-            : Math.min(50, Math.floor((rail.height - 255) / 12))
+        Layout.preferredHeight: rail.height < 760 ? 42 : 48
         padding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
@@ -136,7 +135,17 @@ Rectangle {
             Layout.topMargin: 13
             Layout.bottomMargin: rail.cinema ? (rail.height < 780 ? 8 : 14) : (rail.height < 790 ? 9 : 22)
             spacing: 9
+            IconButton {
+                visible: rail.expandable
+                glyph: rail.compact ? 'menu' : 'menu_open'
+                hint: app.translations['Боковая панель'] || 'Боковая панель'
+                flatStyle: true
+                implicitWidth: 40
+                implicitHeight: 40
+                onClicked: rail.toggleRequested()
+            }
             Rectangle {
+                visible: !rail.expandable
                 height: 39
                 width: 39
                 radius: rail.cinema ? T.radius : 20
@@ -155,12 +164,7 @@ Rectangle {
             }
         }
         GroupTitle { visible: rail.cinema; label: (app.translations['МЕДИАТЕКА'] || 'МЕДИАТЕКА') }
-        Entry { section: 'continue'; glyph: 'history'; text: (app.translations['Продолжить просмотр'] || 'Продолжить просмотр'); count: app.counts.continue }
         Entry { section: 'recent'; glyph: 'new_releases'; text: (app.translations['Недавно добавлено'] || 'Недавно добавлено') }
-        Entry { section: 'movie'; glyph: 'movie'; text: (app.translations['Фильмы'] || 'Фильмы'); count: app.counts.movie }
-        Entry { section: 'series'; glyph: 'tv'; text: (app.translations['Сериалы'] || 'Сериалы'); count: app.counts.series }
-        Entry { section: 'anime'; glyph: 'auto_awesome'; text: (app.translations['Аниме'] || 'Аниме'); count: app.counts.anime }
-        Entry { section: 'library'; glyph: 'video_library'; text: (app.translations['Вся библиотека'] || 'Вся библиотека'); count: app.counts.all }
         GroupTitle { visible: rail.cinema && (app.features.history !== false || app.features.stats !== false); label: (app.translations['ПРОСМОТР'] || 'ПРОСМОТР') }
         Entry { section: 'history'; glyph: 'schedule'; text: (app.translations['История'] || 'История'); Layout.topMargin: rail.cinema ? 0 : 14 }
         Entry { section: 'stats'; glyph: 'bar_chart'; text: (app.translations['Статистика'] || 'Статистика') }

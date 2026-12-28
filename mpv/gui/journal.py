@@ -151,6 +151,13 @@ class Journal:
         with self.db() as db:
             return db.execute("SELECT path, root, added FROM retained_movies").fetchall()
 
+    def _remove_bookmarks(self, db, keys):
+        members = self.options.get("watchlist", [])
+        kept = [key for key in members if key not in keys]
+        if kept != members:
+            db.execute("INSERT OR REPLACE INTO options VALUES ('watchlist',?)", (json.dumps(kept),))
+        return kept
+
     def remove_movies(self, keys, erase):
         groups = self.options.get("collections", {})
         remaining = {name: [key for key in members if key not in keys] for name, members in groups.items()}
@@ -168,6 +175,9 @@ class Journal:
             if remaining != groups:
                 db.execute("INSERT OR REPLACE INTO options VALUES ('collections',?)",
                            (json.dumps(remaining, ensure_ascii=False),))
+            bookmarks = self._remove_bookmarks(db, keys)
+        if "watchlist" in self.options:
+            self.options["watchlist"] = bookmarks
         if remaining != groups:
             self.options["collections"] = remaining
 
@@ -310,6 +320,7 @@ class Journal:
         entry_id = str(entry_id or "")
         if not entry_id:
             return False
+        changed = False
         with self.db() as db:
             db.execute("DELETE FROM manual_links WHERE entry=?", (entry_id,))
             db.execute("DELETE FROM rejected_links WHERE entry=?", (entry_id,))
@@ -322,7 +333,6 @@ class Journal:
                     collections = json.loads(row[0])
                 except (TypeError, ValueError):
                     collections = {}
-                changed = False
                 if isinstance(collections, dict):
                     for name, members in list(collections.items()):
                         if isinstance(members, list) and entry_id in members:
@@ -331,7 +341,11 @@ class Journal:
                     if changed:
                         db.execute("INSERT OR REPLACE INTO options VALUES ('collections', ?)",
                                    (json.dumps(collections),))
-                        self.options["collections"] = collections
+            bookmarks = self._remove_bookmarks(db, {entry_id})
+        if changed:
+            self.options["collections"] = collections
+        if "watchlist" in self.options:
+            self.options["watchlist"] = bookmarks
         return True
 
     def discover(self, shows):
@@ -691,7 +705,7 @@ class Journal:
                         key=f"{day}|{file_key}", series=selected_view.get("id", series),
                         historySeries=series or "", movie=movie,
                         title=selected_view.get("displayTitle") or title, label=label,
-                        day=parsed_day.strftime("%d.%m.%Y"), poster=selected_view.get("posterUrl", ""),
+                        day=parsed_day.strftime("%d.%m.%Y"), poster=selected_view.get("backdropUrl") or selected_view.get("posterUrl", ""),
                         available=bool(selected_view), seconds=0., finished=False, sessions=[],
                     )
                 group = groups[key]
@@ -749,14 +763,16 @@ class Journal:
                 names[series] = views.get(series, {}).get("displayTitle", title)
                 if done:
                     completed.add(path)
-        start = today - timedelta(days=7 * 25 + today.weekday())
+        start = today - timedelta(days=7 * 51 + today.weekday())
         calendar = []
-        for i in range(26 * 7):
+        for i in range(52 * 7):
             d = start + timedelta(days=i)
             seconds = days[d.isoformat()]
             calendar.append(dict(future=d > today, today=d == today, label=d.strftime("%d.%m.%Y"),
                                  time=elapsed(seconds), level=min(1., (seconds / 7200) ** .5), hour=seconds >= 3600))
-        top = [dict(title=names[k], duration=elapsed(v), fraction=v / max(titles.values()))
+        longest = max(titles.values(), default=0) or 1
+        top = [dict(title=names[k], duration=elapsed(v), fraction=v / longest,
+                    poster=views.get(k, {}).get("backdropUrl") or views.get(k, {}).get("posterUrl", ""))
                for k, v in titles.most_common(5)]
         month = today.strftime("%Y-%m")
         return dict(total=elapsed(sum(days.values())), days=len(days), completed=len(completed),

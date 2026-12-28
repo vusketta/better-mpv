@@ -53,6 +53,41 @@ class PersonalTests(unittest.TestCase):
         restored._reload_library()
         self.assertEqual(restored.latestCard["progress"]["position"], 60)
 
+    def test_watchlist_survives_restart_filters_and_backup(self):
+        import backup
+        app = self.app
+        self.assertFalse(app.toggleWatchlist("unknown"))
+        self.assertTrue(app.toggleWatchlist(self.key))
+        movie = app.saveManualEntry("", "movie", "Moon", "", False)
+        self.assertTrue(app.toggleWatchlist(movie))
+        app = self.open()
+        app.setFilter("rating", "9+")
+        app.navigate("watchlist")
+        self.assertEqual(app.librarySize, 2)
+        app.setWatchlistKind("movie")
+        self.assertEqual(app.libraryCard(0)["id"], movie)
+        app.setSearch("absent")
+        self.assertEqual(app.page, "watchlist")
+        self.assertEqual(app.librarySize, 0)
+        app.clearSearch()
+        app.openShow(movie)
+        app.goBack()
+        self.assertEqual(app.page, "watchlist")
+        self.assertEqual(app.watchlistKind, "movie")
+        target = self.root / "watchlist.json"
+        app.backups.export(target)
+        app.backups.preview(target)
+        self.assertTrue(app.deleteManualEntry(movie))
+        self.assertNotIn(movie, app.watchlist)
+        app.backups.restore(target)
+        self.assertEqual(set(app.watchlist), {movie, self.key})
+        payload = app.journal.backup_data()
+        payload["options"]["watchlist"] = [movie, 42]
+        with self.assertRaises(ValueError):
+            backup.validate_backup(payload)
+        app.navigate("library")
+        self.assertEqual(app.filters, {"rating": "9+"})
+
     def test_collections_and_intersection(self):
         app = self.app
         self.assertTrue(app.editCollection("create", "", "Synthetic"))

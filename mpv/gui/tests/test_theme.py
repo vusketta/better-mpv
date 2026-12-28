@@ -40,9 +40,9 @@ def colour_keys() -> set[str]:
 
 class ThemeCatalogTests(unittest.TestCase):
     def test_builtin_themes_are_complete(self):
-        self.assertEqual(DEFAULT_THEME, "cinema")
+        self.assertEqual(DEFAULT_THEME, "amber")
         self.assertGreaterEqual(len(THEMES), 8)
-        for expected in ("cinema", "graphite", "midnight", "opencode", "vscode", "discord",
+        for expected in ("amber", "cinema", "graphite", "midnight", "opencode", "vscode", "discord",
                          "intellij", "tokyonight", "catppuccin", "dracula", "nord", "onedark"):
             self.assertIn(expected, THEMES)
         required = {

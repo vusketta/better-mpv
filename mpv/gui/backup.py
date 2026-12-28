@@ -13,7 +13,7 @@ from media import normalize_key
 
 MAX_RECORDS = 50000
 BACKUP_LIMIT = 25 * 1024 * 1024
-_BACKUP_OPTIONS = {"theme", "features", "sub_style", "rewind", "autoplay", "collections"}
+_BACKUP_OPTIONS = {"theme", "features", "sub_style", "rewind", "autoplay", "collections", "watchlist"}
 
 
 def _backup_json(value, limit: int = 32768):
@@ -48,6 +48,9 @@ def _backup_options(raw: dict) -> dict:
         elif name == "autoplay":
             if isinstance(value, bool):
                 result[name] = value
+        elif name == "watchlist":
+            if isinstance(value, list):
+                result[name] = list(dict.fromkeys(item for item in value if isinstance(item, str) and item))
         elif name == "collections":
             if isinstance(value, dict):
                 clean = {}

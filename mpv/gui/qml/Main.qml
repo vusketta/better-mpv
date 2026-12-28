@@ -22,6 +22,7 @@ ApplicationWindow {
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
 
+    readonly property var bookmarks: app.watchlist
     property bool cinema: false
     property bool restoreMaximized: false
     property bool controlsShown: true
@@ -80,14 +81,16 @@ ApplicationWindow {
         function onBusyChanged() { win.syncCinema() }
     }
 
-    readonly property bool compactSidebar: width < 1140
+    property bool sidebarExpanded: false
+    readonly property bool compactSidebar: !sidebarExpanded || width < 1240
     readonly property int sideWidth: compactSidebar ? 72 : 268
-    readonly property int sideGap: compactSidebar ? 22 : 32
+    readonly property int sideGap: 20
     readonly property var pageComponent: {
         switch (app.page) {
         case 'continue': return home
         case 'settings': return settingsPage
         case 'storage': return storage
+        case 'watchlist':
         case 'recent':
         case 'movie':
         case 'series':
@@ -153,6 +156,8 @@ ApplicationWindow {
         id: side
         enabled: !app.playerBusy
         compact: win.compactSidebar
+        expandable: win.width >= 1240
+        onToggleRequested: win.sidebarExpanded = !win.sidebarExpanded
         width: win.sideWidth
         height: parent.height
     }
@@ -169,7 +174,7 @@ ApplicationWindow {
             id: bar
             onFoldersRequested: win.openLibraryFolders()
             Layout.fillWidth: true
-            Layout.preferredHeight: win.height < 760 ? 96 : 112
+            Layout.preferredHeight: win.height < 760 ? 112 : 130
         }
 
         Loader {
@@ -254,7 +259,7 @@ ApplicationWindow {
 
     BusyIndicator {
         anchors.centerIn: parent
-        running: app.loading && !app.playerBusy && ['continue', 'recent', 'movie', 'series', 'anime', 'library'].includes(app.page)
+        running: app.loading && !app.playerBusy && ['continue', 'watchlist', 'recent', 'movie', 'series', 'anime', 'library'].includes(app.page)
         visible: running
         palette.dark: app.theme.colors.accent
     }

@@ -13,9 +13,22 @@ Column {
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
     spacing: 15
-    FilterBar { id: bar; visible: app.features.filters || app.features.collections || libraryPage.hasMissing; width: parent.width }
+    readonly property bool saved: app.page === 'watchlist'
+    KindTabs {
+        id: kinds
+        visible: libraryPage.saved
+        prefix: 'watchlist'
+        current: app.watchlistKind
+        onSelected: kind => app.setWatchlistKind(kind)
+    }
+    FilterBar {
+        id: bar
+        visible: !libraryPage.saved && (app.features.filters || app.features.collections || libraryPage.hasMissing)
+        width: parent.width
+    }
     RowLayout {
         id: addRow
+        visible: !libraryPage.saved
         width: parent.width
         height: 42
         spacing: 10
@@ -55,11 +68,12 @@ Column {
         width: parent.width
         height: Math.max(0, parent.height
             - (addRow.visible ? addRow.height + parent.spacing : 0)
+            - (kinds.visible ? kinds.height + parent.spacing : 0)
             - (bar.visible ? bar.height + parent.spacing : 0))
         id: root
         readonly property bool hasShows: app.librarySize > 0
-        readonly property int gap: 22
-        readonly property int columns: Math.max(2, Math.floor((width + gap) / (184 + gap)))
+        readonly property int gap: 16
+        readonly property int columns: Math.max(2, Math.floor((width + gap) / (168 + gap)))
         readonly property real cardWidth: (width - (columns - 1) * gap) / columns
 
         model: app.libraryRows
@@ -82,6 +96,19 @@ Column {
             function onSearchChanged() { root.positionViewAtBeginning() }
         }
 
+        // Keep the original result card and its keyboard actions below the preview.
+        header: app.searchPreview.backdropUrl ? preview : null
+        // GridView initially follows its current delegate when the header is inserted.
+        onHeaderItemChanged: if (headerItem) Qt.callLater(root.positionViewAtBeginning)
+        Component {
+            id: preview
+            HeroBanner {
+                objectName: "search-preview"
+                width: root.width
+                show: app.searchPreview
+            }
+        }
+
         delegate: Item {
             required property int index
             required property var showCard
@@ -97,18 +124,37 @@ Column {
             }
         }
 
-        readonly property bool filtered: Object.keys(app.filters).length > 0
+        readonly property bool filtered: libraryPage.saved ? app.watchlistKind !== 'all'
+                                                           : Object.keys(app.filters).length > 0
         EmptyState {
+            height: Math.max(0, root.height - y)
+            compact: height < 330
+            visible: libraryPage.saved && !app.loading && !root.hasShows && !root.filtered && !app.search.trim()
+            width: root.width; y: 16
+            iconName: 'bookmark_border'
+            title: libraryPage.tr('Здесь пока пусто')
+            text: libraryPage.tr('Нажмите на закладку на постере или в карточке видео.')
+            actions: [{label: libraryPage.tr('Открыть библиотеку'), glyph: 'video_library', primary: true, action: 'library'}]
+            onActionTriggered: app.navigate('library')
+        }
+        EmptyState {
+            height: Math.max(0, root.height - y)
+            compact: height < 330
             visible: !app.loading && !root.hasShows && root.filtered
             width: root.width; y: 16
             iconName: 'filter_list'
             title: libraryPage.tr('Нет совпадений')
-            text: app.filters.collection ? libraryPage.tr('Добавляйте фильмы и сериалы через их карточки или измените фильтры.') : libraryPage.tr('Измените фильтры или поисковый запрос.')
+            text: !libraryPage.saved && app.filters.collection ? libraryPage.tr('Добавляйте фильмы и сериалы через их карточки или измените фильтры.') : libraryPage.tr('Измените фильтры или поисковый запрос.')
             actions: [{label:libraryPage.tr('Сбросить фильтры'), glyph:'close', primary:true, action:'clear'}]
-            onActionTriggered: app.setFilter('', '')
+            onActionTriggered: {
+                if (libraryPage.saved) app.setWatchlistKind('all')
+                else app.setFilter('', '')
+            }
         }
 
         EmptyState {
+            height: Math.max(0, root.height - y)
+            compact: height < 330
             visible: !app.loading && !root.hasShows && !root.filtered && app.search.trim().length > 0
             width: root.width
             y: 16
@@ -124,7 +170,9 @@ Column {
         }
 
         EmptyState {
-            visible: !app.loading && !root.hasShows && !root.filtered && app.search.trim().length === 0
+            height: Math.max(0, root.height - y)
+            compact: height < 330
+            visible: !libraryPage.saved && !app.loading && !root.hasShows && !root.filtered && app.search.trim().length === 0
             width: root.width
             y: 16
             iconName: app.page === 'anime' ? 'auto_awesome' : 'video_library'

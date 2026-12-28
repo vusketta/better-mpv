@@ -380,11 +380,13 @@ class LibraryTests(unittest.TestCase):
         video = self.add(name="Solaris.1972.1080p.mkv")
         video.write_bytes(b"synthetic film")
         entry = app.saveManualEntry("", "movie", "Solaris (1972)", "https://example.org", True)
+        self.assertTrue(app.toggleWatchlist(entry))
         app.journal.save("collections", {"Films": [entry]})
         self.assertEqual(app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")]), "")
         key = media.show_id_for(video)
         self.assertEqual(list(app._by_id), [key])
         self.assertEqual(app.collections["Films"], [key])
+        self.assertEqual(app.watchlist, {key: True})
         self.assertEqual(app._by_id[key]["linkedId"], entry)
         self.assertEqual(app._by_id[key]["watchedCount"], 1)
         backup = app.journal.backup_data()
@@ -402,6 +404,7 @@ class LibraryTests(unittest.TestCase):
         self.assertFalse(app._by_id[target]["linkedId"])
         self.assertTrue(app.unlinkManual(entry))
         self.assertEqual(app.collections["Films"], [entry])
+        self.assertEqual(app.watchlist, {entry: True})
 
     def test_manual_link_missing_movie_and_reused_source(self):
         app = self.app
@@ -416,11 +419,27 @@ class LibraryTests(unittest.TestCase):
         video.write_bytes(b"first movie")
         app._reload_library(True)
         self.assertEqual(app._by_id[original]["linkedId"], entry)
+        self.assertTrue(app.toggleWatchlist(original))
         moved = video.rename(video.with_name("Moved.mkv"))
         video.write_bytes(b"another movie")
         app._reload_library(True)
         self.assertFalse(app._by_id[original]["linkedId"])
         self.assertEqual(app._by_id[media.show_id_for(moved)]["linkedId"], entry)
+        self.assertEqual(app.watchlist, {media.show_id_for(moved): True})
+        self.assertTrue(app.toggleWatchlist(media.show_id_for(moved)))
+        self.assertEqual(app.watchlist, {})
+
+    def test_activity_refreshes_when_only_backdrop_changes(self):
+        self.add()
+        app = self.app
+        app._reload_library(True)
+        changes = []
+        app.activityChanged.connect(lambda: changes.append(app.page))
+        for page in ("history", "stats"):
+            app.navigate(page)
+            changes.clear()
+            app._publish_views([dict(v, backdropUrl=page + ".png") for v in app._all_views])
+            self.assertEqual(changes, [page])
 
     def test_manual_link_resume_and_rejection(self):
         app = self.app
