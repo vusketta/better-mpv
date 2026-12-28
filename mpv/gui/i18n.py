@@ -45,6 +45,17 @@ def tr(source: str) -> str:
 
 
 ENGLISH = {
+    "Для вас": "For you",
+    "На основе жанров, просмотров и ваших оценок": "Based on genres, viewing and your ratings",
+    "Подборка": "Your picks",
+    "Действия": "Actions",
+    "Обновить": "Refresh",
+    "Не удалось обновить рекомендации": "Could not refresh recommendations",
+    "Любимый жанр: ": "Favorite genre: ",
+    "По вашей истории: ": "From your history: ",
+    "Популярное в TMDB": "Popular on TMDB",
+    "Поменяйте жанры или покажите ещё": "Change genres or show more",
+    "Попробуйте другой тип или найдите новое": "Try another type or discover new titles",
     "О программе и источники данных": "About and data credits",
     "Найдено несколько записей. Выберите нужную в библиотеке.": "Multiple entries found. Select the intended title in the library.",
     "Запись уже в библиотеке. Ссылка и прогресс сохранены.": "Title already in the library. Link and progress preserved.",

@@ -135,6 +135,11 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual(next_page, 0)
         self.assertIn("with_genres=18", http.call_args.args[0])
         self.assertEqual([card["displayTitle"] for card in cards], ["2"])
+        with patch.object(service, "_token", return_value="test"), patch(
+                "tmdb.http_json", return_value=titles) as http:
+            service.discover_picks("movie", ["drama"], set(), page=3)
+            http.assert_called_once()
+            self.assertIn("/discover/movie?", http.call_args.args[0])
 
     def test_add_pick_once(self):
         url = "https://www.themoviedb.org/tv/123"
@@ -189,6 +194,31 @@ class PersonalTests(unittest.TestCase):
         self.assertNotEqual(restored.addPick("movie", "Remake", url.replace("/tv/", "/movie/"), False), key)
         self.assertFalse(restored.addPick("movie", "Wrong category", url, False))
 
+    def test_pick_bookmark_atomic_before_scan(self):
+        app = self.app
+        url = "https://www.themoviedb.org/movie/995"
+        with patch.object(app, "_reload_library"):
+            key = app.addPick("movie", "Synthetic", url, False, True)
+            self.assertNotIn(key, app._by_id)
+            self.assertEqual(app.journal.options["watchlist"], [key])
+            self.assertEqual(app.journal.manual_entry(key)["url"], "")
+            self.assertEqual(app.addPick("movie", "Different locale", url, False, True), key)
+            self.assertEqual(app.journal.options["watchlist"], [key])
+        restored = self.open()
+        self.assertIn(key, restored.watchlist)
+        self.assertEqual(restored._by_id[key]["tmdbId"], 995)
+
+    def test_pick_reuses_linked_legacy_identity_with_custom_url(self):
+        app = self.app
+        key = app.saveManualEntry("", "series", "Custom", "https://example.test/download", False)
+        legacy = app._by_id[key]
+        legacy["tmdbId"] = 42
+        result = app.addPick("series", "Localized title", "https://www.themoviedb.org/tv/42", False, True)
+        self.assertEqual(result, key)
+        self.assertEqual(len(app.journal.manual_entries()), 1)
+        self.assertEqual(app.journal.manual_entry(key)["url"], "https://example.test/download")
+        self.assertIn(key, app.journal.options["watchlist"])
+
     def test_existing_pick_keeps_user_title(self):
         url = "https://www.themoviedb.org/tv/123"
         key = self.app.saveManualEntry("", "anime", "Custom", url, False)
@@ -205,19 +235,30 @@ class PersonalTests(unittest.TestCase):
         restored = self.open()
         self.assertEqual(restored.myRatings[self.key], 9)
         self.assertEqual(restored.favoriteGenres, ["Drama"])
-        self.app.requestPicks(False, "series")
+        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtCore import QCoreApplication
+        type(self)._qt_picks = QGuiApplication.instance() or QGuiApplication(["test-personal-picks"])
+        def request():
+            count = len(rows)
+            self.app.requestPicks(False, "series")
+            deadline = time.monotonic() + 3
+            while len(rows) == count:
+                self.assertLess(time.monotonic(), deadline)
+                QCoreApplication.processEvents()
+                time.sleep(.01)
+        request()
         self.assertEqual(rows[-1], [])
         self.app.rateTitle(self.key, 0)
-        self.app.requestPicks(False, "series")
+        request()
         self.assertEqual(rows[-1][0]["key"], self.key)
         original = self.app._all_views[0]
         self.app._all_views = [dict(original, id=key, genres=[genre], watchedCount=watched)
                                for key, genre, watched in [("a", "Drama", 0), ("b", "Comedy", 0),
                                                            ("c", "Comedy", 1)]]
-        self.app.requestPicks(False, "series")
+        request()
         self.assertEqual([v["key"] for v in rows[-1]], ["a", "b"])
         self.assertTrue(self.app.hidePick("a"))
-        self.app.requestPicks(False, "series")
+        request()
         self.assertEqual([v["key"] for v in rows[-1]], ["b"])
         self.assertEqual(self.app.myRatings, {})
 

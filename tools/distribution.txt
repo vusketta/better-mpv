@@ -31,6 +31,7 @@ mpv/gui/matching.py
 mpv/gui/media.py
 mpv/gui/night_next.lua
 mpv/gui/personal.py
+mpv/gui/picks.py
 mpv/gui/picture.py
 mpv/gui/playback_bridge.py
 mpv/gui/player.py
@@ -73,6 +74,7 @@ mpv/gui/qml/ShowPage.qml
 mpv/gui/qml/Sidebar.qml
 mpv/gui/qml/SpeedControl.qml
 mpv/gui/qml/PicksPage.qml
+mpv/gui/qml/PickCard.qml
 mpv/gui/qml/RatingDialog.qml
 mpv/gui/qml/AnimeDialog.qml
 mpv/gui/qml/CalendarPage.qml

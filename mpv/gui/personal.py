@@ -7,13 +7,12 @@ import backlog
 from i18n import tr
 import re
 import sqlite3
-import threading
-from collections import Counter
-from tmdb import ProviderError, genre_key
+import picks
+from tmdb import genre_key
 import time
 from datetime import date
 
-from PySide6.QtCore import QObject, Property, Signal, Slot
+from PySide6.QtCore import QObject, Property, Qt, Signal, Slot
 
 from config import parse_bool
 from player import SUB_DEFAULTS
@@ -34,7 +33,7 @@ class PersonalBridge(QObject):
     spoilersChanged = Signal()
 
     picksReady = Signal(int, "QVariantList", str, int)
-    _pick_request = 0
+    _picksResult = Signal(int, object, str, int)
 
     @Property("QVariantMap", notify=optionsChanged)
     def myRatings(self):
@@ -78,30 +77,45 @@ class PersonalBridge(QObject):
         return any(genre_key(g) == genre_key(genre) for g in self.favoriteGenres)
 
     @Slot(str, str, str, bool, result=str)
-    def addPick(self, kind, title, url, watched):
+    @Slot(str, str, str, bool, bool, result=str)
+    def addPick(self, kind, title, url, watched, bookmark=False):
         key = card_links.pick_key(kind, url)
         title = str(title or "").strip()[:200]
         if not key or not title:
             return ""
-        # Older picks used the manual download field. Recognize such entries
-        # on repeat adds, but never silently overwrite an existing user URL.
+        identity = picks.provider_key(url)
+        # Library views may contain the same provider identity as a scanned
+        # title. Don't create a duplicate when an old discovery card is clicked.
+        existing = next((v for v in self._all_views if identity in picks.signals(v)), None)
+        if existing and not existing.get("manual") and not existing.get("linkedId"):
+            if bookmark and existing["id"] not in self.watchlist:
+                if not self.toggleWatchlist(existing["id"]):
+                    return ""
+            return existing["id"]
         try:
-            entry = self.journal.manual_entry(key)
+            existing_key = (existing.get("linkedId") or existing.get("id")) if existing else key
+            entry = self.journal.manual_entry(existing_key) or (self.journal.manual_entry(key) if existing_key != key else None)
             if not entry:
                 entry = next((e for e in self.journal.manual_entries() if e["url"] == url), None)
             if entry:
                 key = entry["id"]
-                if not watched or entry["watched"]:
-                    return key
-                if not self.journal.set_manual_watched(key, True):
+                if watched and not entry["watched"] and not self.journal.set_manual_watched(key, True):
                     return ""
+                if bookmark and key not in self.journal.options.get("watchlist", []):
+                    if not self._save("watchlist", [*self.journal.options.get("watchlist", []), key]):
+                        return ""
             else:
-                self.journal.ensure_catalog_entry(key, kind, title, watched=watched)
+                self.journal.ensure_catalog_entry(key, kind, title, watched=watched, bookmark=bookmark)
         except sqlite3.Error:
             self.toast.emit(tr("Не удалось сохранить запись"), "error")
             return ""
+        # A recently added record can precede the next async scan.
+        self._pick_added[identity] = (key, time.monotonic())
+        if bookmark:
+            self.optionsChanged.emit()
+            self._refresh_watchlist()
         self._reload_library()
-        self.toast.emit(tr("Добавлено в библиотеку"), "success")
+        self.toast.emit(tr("Добавлено в отложенное") if bookmark else tr("Добавлено в библиотеку"), "success")
         return key
 
     @Slot(str, result=bool)
@@ -110,64 +124,50 @@ class PersonalBridge(QObject):
         key = self._by_id.get(key, {}).get("linkedId") or key
         return bool(key and len(key) <= 160) and (key in hidden or self._save("hiddenPicks", hidden + [key]))
 
+    @Slot()
+    def cancelPicks(self):
+        self._pick_request += 1
+        if self._picks_engine is not None:
+            self._picks_engine.cancel(self._pick_request)
+
     @Slot(bool, str, result=int)
     @Slot(bool, str, int, result=int)
     def requestPicks(self, external, kind, page=1):
         self._pick_request += 1
-        request = self._pick_request
-        category = "movie" if kind == "movie" else "tv"
-        weights = Counter()
-        excluded = set()
-        candidates = []
-        ratings = self.myRatings
-        for item in self._all_views:
-            if card_links.tmdb_type(item) == category and card_links.tmdb_id(item):
-                excluded.add(item["tmdbId"])
-            if item["kind"] != kind:
-                continue
-            score = ratings.get(item["id"])
-            if score or item["watchedCount"] or item.get("manualWatched"):
-                weight = score - 5.5 if score else 0.5
-                for genre in item["genres"]:
-                    weights[genre_key(genre)] += weight
-            elif not item["missing"] and not item["offline"]:
-                candidates.append(item)
-        for genre in self.favoriteGenres:
-            weights[genre_key(genre)] += 6
+        number = self._pick_request
+        if self._closing or kind not in ("series", "anime", "movie"):
+            return number
+        if self._picks_engine is None:
+            self._picks_engine = picks.Engine(self.tmdb, self._picksResult.emit)
+        # _publish_views replaces whole snapshots. No SQLite or full list
+        # traversal in this UI slot (including when TMDB is unavailable).
+        now = time.monotonic()
+        self._pick_added = {identity: (key, stamp) for identity, (key, stamp) in self._pick_added.items()
+                            if key not in self._by_id and key not in getattr(self, "_linked_ids", {})
+                            and now - stamp < 120}
+        request = picks.Request(number, external, kind, self.tmdb.locale, self.features["online"],
+                                self._all_views, self.journal.options.get("myRatings", {}),
+                                tuple(self.favoriteGenres), tuple(self.journal.options.get("hiddenPicks", [])),
+                                frozenset(self._pick_added), max(1, min(500, page)))
+        self._pick_snapshot = request
+        self._picks_engine.submit(request)
+        return number
 
-        hidden = set(self.journal.options.get("hiddenPicks", []))
-        hidden.update(getattr(self, "_linked_ids", {}).get(k, k) for k in tuple(hidden))
-        if external:
-            hidden.update(entry["url"] for entry in self.journal.manual_entries() if entry["url"])
-
-        def publish(rows, error="", next_page=0):
-            ranked = sorted(rows, key=lambda v: sum(weights[genre_key(g)] for g in v["genres"]), reverse=True)
-            cards = [dict(key=v.get("id", ""), title=v["displayTitle"], year=v["yearText"],
-                          genres=" · ".join(v["genres"]), url=v.get("url", ""), poster=v.get("posterUrl", ""))
-                     for v in ranked if (v.get("url") or v.get("id")) not in hidden]
-            if self._closing:
-                return
-            self.picksReady.emit(request, cards, error, next_page)
-
-        if not external:
-            publish(candidates)
-        elif not self.features["online"]:
-            publish([], tr("Включите онлайн-метаданные"))
-        else:
-            def worker():
-                try:
-                    preferred = [g for g, value in weights.most_common(3) if value > 0]
-                    rows, next_page = self.tmdb.discover_picks(
-                        category, preferred, excluded, anime=kind == "anime", page=page)
-                except (ProviderError, ValueError, KeyError, TypeError, OSError):
-                    publish([], tr("Проверьте токен TMDB и подключение к сети"))
-                    return
-                publish(rows, next_page=next_page)
-
-            threading.Thread(target=worker, daemon=True, name="tmdb-discover").start()
-        return request
+    @Slot(int, object, str, int)
+    def _finish_picks(self, number, cards, error, next_page):
+        request = self._pick_snapshot
+        if self._closing or request is None or number != self._pick_request:
+            return
+        if not error:
+            self._picks_engine.accepted(request, cards, refresh=request.page == 1)
+        self.picksReady.emit(number, cards, tr(error) if error else "", next_page)
 
     def _init_personal(self):
+        self._pick_request = 0
+        self._pick_snapshot = None
+        self._pick_added = {}
+        self._picks_engine = None
+        self._picksResult.connect(self._finish_picks, Qt.QueuedConnection)
         self.journal = Journal(self.settings["control_dir"], self.settings.get("watch_time_file"))
         self.library.journal = self.journal
         self.settings["language"] = i18n.read_preference(self.settings["control_dir"])

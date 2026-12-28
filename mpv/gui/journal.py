@@ -224,13 +224,18 @@ class Journal:
                              "FROM manual WHERE id = ?", (entry_id,)).fetchone()
         return self._manual_row(row)
 
-    def ensure_catalog_entry(self, entry_id, kind, title, *, watched=False):
+    def ensure_catalog_entry(self, entry_id, kind, title, *, watched=False, bookmark=False):
         """Insert a provider-keyed entry once; never replace the user's URL or marks."""
         now = time.time()
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO manual(id, kind, title, url, added, watched, watched_at) "
                        "VALUES (?, ?, ?, '', ?, ?, ?)",
                        (entry_id, kind, title, now, int(bool(watched)), now if watched else 0.0))
+            if bookmark:
+                members = list(dict.fromkeys([*self.options.get("watchlist", []), entry_id]))
+                db.execute("INSERT OR REPLACE INTO options VALUES ('watchlist',?)", (json.dumps(members),))
+        if bookmark:
+            self.options["watchlist"] = members
         return entry_id
 
     def add_manual(self, kind, title, url="", watched=False, bookmark=False):

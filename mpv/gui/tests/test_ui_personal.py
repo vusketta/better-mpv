@@ -16,46 +16,56 @@ from player import default_state
 
 
 class PersonalTests(WindowTests):
+    def pick_titles(self):
+        return [item.property("text") for item in walk(self.window.contentItem())
+                if item.objectName() == "pick-title" and item.property("text")]
+
+    def click_pick_action(self, name):
+        item = self.find("objectName", name)
+        item.forceActiveFocus()
+        QTest.qWait(40)
+        self.click(item)
+
     def test_recommendations_next_page(self):
         pages = []
-
         def discover(*args, page, **kwargs):
             pages.append(page)
             ids = [1, 2, 3, 4] if page == 1 else [3, 4, 5, 6]
             return [dict(displayTitle=f"Pick {i}", yearText="", genres=[],
                          url=f"https://www.themoviedb.org/tv/{i}") for i in ids], 2 if page == 1 else 0
-
         self.app.navigate("picks")
         QTest.qWait(120)
         with patch.object(self.app.tmdb, "discover_picks", side_effect=discover):
-            self.click(self.find("text", "Найти новое"))
-            more = self.find("text", "Показать ещё")
+            self.click(self.find("objectName", "picks-online"))
+            more = self.find("objectName", "picks-next")
             back = self.find("objectName", "picks-back")
             self.assertFalse(back.isEnabled())
-            self.wait_for(lambda: pages and more.isEnabled())
+            self.wait_for(lambda: len(self.pick_titles()) == 3 and more.isEnabled() and pages)
+            first = self.pick_titles()
             self.click(more)
-            self.wait_for(lambda: any(item.property("text") == "Pick 6"
-                                      for item in walk(self.window.contentItem())))
+            self.wait_for(lambda: len(self.pick_titles()) == 3 and not set(first) & set(self.pick_titles()))
+            second = self.pick_titles()
+            self.assertEqual(len(set(first + second)), 6)
             self.assertTrue(back.isEnabled())
             self.click(back)
-            self.assertFalse(back.isEnabled())
-            for i in (1, 2, 3):
-                self.find("text", f"Pick {i}")
+            self.assertEqual(self.pick_titles(), first)
             self.click(more)
-            for i in (4, 5, 6):
-                self.find("text", f"Pick {i}")
+            self.assertEqual(self.pick_titles(), second)
             self.assertEqual(pages, [1, 2])
             self.assertFalse(more.isEnabled())
-            self.assertNotIn("hiddenPicks", self.app.journal.options)
-            self.click(self.find("text", "Уже смотрел"))
+            self.click_pick_action("pick-more")
+            self.click(self.find("objectName", "pick-watched"))
             entry, = self.app.journal.manual_entries()
             self.assertTrue(entry["watched"])
-            self.assertEqual(entry["title"], "Pick 4")
+            self.assertEqual(entry["title"], second[0])
             self.click(self.find("objectName", "pick-rating-9"))
             self.assertEqual(self.app.myRatings, {entry["id"]: 9})
-            self.click(self.find("text", "Добавить в библиотеку"))
+            self.click_pick_action("pick-bookmark")
             saved = {row["title"]: row["watched"] for row in self.app.journal.manual_entries()}
-            self.assertEqual(saved, {"Pick 4": True, "Pick 5": False})
+            self.assertEqual(saved, {second[0]: True, second[1]: False})
+            added = next(row for row in self.app.journal.manual_entries() if not row["watched"])
+            self.assertIn(added["id"], self.app.journal.options["watchlist"])
+            self.assertFalse(added["url"])
             self.assertNotIn("hiddenPicks", self.app.journal.options)
 
     def test_recommendations_replace_hidden_card(self):
@@ -64,29 +74,79 @@ class PersonalTests(WindowTests):
                                     displayTitle="Очень длинное русское название сериала " + str(i))
                                for i in range(6)]
         self.app.navigate("picks")
-        QTest.qWait(150)
-        self.click(self.find("text", "Показать ещё"))
-        QTest.qWait(80)
-        self.assertNotIn("hiddenPicks", self.app.journal.options)
-        for label in ("Уже смотрел", "Не интересно"):
-            buttons = [item for item in walk(self.window.contentItem()) if item.property("text") == label
-                       and item.property("enabled") and item.inherits("QQuickAbstractButton")]
-            self.assertEqual(len(buttons), 3)
-            self.click(buttons[0])
-            if label == "Уже смотрел":
+        self.wait_for(lambda: len(self.pick_titles()) == 3)
+        first = self.pick_titles()
+        self.click(self.find("objectName", "picks-next"))
+        self.wait_for(lambda: len(self.pick_titles()) == 3 and not set(first) & set(self.pick_titles()))
+        for action in ("pick-watched", "pick-hidden"):
+            self.click_pick_action("pick-more")
+            self.click(self.find("objectName", action))
+            if action == "pick-watched":
                 self.click(self.find("text", "Без оценки"))
                 self.assertEqual(self.app.myRatings, {})
-            QTest.qWait(80)
-        self.assertEqual(self.app.journal.options["hiddenPicks"], ["3", "4"])
+        hidden = self.app.journal.options["hiddenPicks"]
+        self.assertEqual(len(set(hidden)), 2)
         back = self.find("objectName", "picks-back")
-        self.click(back)
-        for i in (0, 1, 2):
-            self.find("text", "Очень длинное русское название сериала " + str(i))
-        self.assertFalse(back.isEnabled())
-        self.click(self.find("text", "Показать ещё"))
         self.assertTrue(back.isEnabled())
+        self.click(back)
+        self.assertEqual(self.pick_titles(), first)
+        self.click(self.find("objectName", "picks-next"))
+        self.assertEqual(len(self.pick_titles()), 1)
         self.click(self.find("objectName", "picks-anime"))
+        self.wait_for(lambda: not self.pick_titles())
         self.assertFalse(back.isEnabled())
+
+    def test_recommendations_refresh_and_switch_while_provider_slow(self):
+        from PySide6.QtCore import QTimer
+        app = self.app
+        template = app._all_views[0]
+        app._all_views = [dict(template, id=f"synthetic-{i}", displayTitle=f"Local {i}",
+                               watchedCount=0, kind="series") for i in range(10000)]
+        app.navigate("picks")
+        self.wait_for(lambda: len(self.pick_titles()) == 3)
+        initial = self.pick_titles()
+        self.click(self.find("objectName", "picks-refresh"))
+        self.wait_for(lambda: len(self.pick_titles()) == 3 and self.pick_titles() != initial)
+        self.assertFalse(set(initial) & set(self.pick_titles()))
+        current = self.pick_titles()
+        started = threading.Event()
+        release = threading.Event()
+        ticks = []
+        timer = QTimer()
+        timer.setInterval(20)
+        timer.timeout.connect(lambda: ticks.append(time.perf_counter()))
+        timer.start()
+
+        def provider(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return [dict(displayTitle="External late", genres=[], yearText="",
+                         url="https://www.themoviedb.org/tv/912")], 0
+
+        def slow_db():
+            time.sleep(.65)
+            return []
+        try:
+            # Opening and refreshing must not consult SQLite, even if an old
+            # full-manual query would have blocked 650ms.
+            with patch.object(app.journal, "manual_entries", side_effect=slow_db) as database, \
+                    patch.object(app.tmdb, "discover_picks", side_effect=provider):
+                self.click(self.find("objectName", "picks-online"))
+                self.wait_for(started.is_set)
+                self.assertEqual(self.pick_titles(), current)
+                QTest.qWait(160)
+                self.assertGreaterEqual(len(ticks), 4)
+                self.assertFalse(self.find("objectName", "pick-primary").isEnabled())
+                self.click(self.find("objectName", "picks-local"))
+                self.wait_for(lambda: self.find("objectName", "pick-primary").isEnabled())
+                self.assertTrue(all(t.startswith("Local ") for t in self.pick_titles()))
+                self.assertFalse(database.called)
+                release.set()
+                QTest.qWait(200)
+                self.assertNotIn("External late", self.pick_titles())
+        finally:
+            release.set()
+            timer.stop()
 
     def test_rating_from_detail(self):
         key = self.app.latestCard["id"]

@@ -208,6 +208,7 @@ class MetadataService:
         self._rating_fetching: set[tuple[str, int]] = set()
         self._rating_failed: dict[tuple[str, int], float] = {}
         self._rating_pending: dict[str, dict[str, Any]] = {}
+        self._discover_genres = {}
         self.last_error: str | None = None
         self.generation = 0  # растёт после каждого успешного обновления метаданных
 
@@ -463,19 +464,31 @@ class MetadataService:
         return {"tmdbId": tmdb_id, "title": title, "baseTitle": base_title,
                 "hasOverride": bool(tmdb_id > 0 or title)}
 
-    def discover_picks(self, category, genres, excluded, anime=False, page=1):
+    def discover_picks(self, category, genres, excluded, anime=False, page=1, locale=None):
         if category not in ("movie", "tv") or type(page) is not int or not 1 <= page <= 500:
             raise ValueError("Invalid discovery request")
         token = self._token()
         if not token:
             raise ProviderError(tr('Токен TMDB не найден'))
 
+        locale = locale or self.locale
+        if locale not in ("ru-RU", "en-US"):
+            raise ValueError("Invalid discovery locale")
+
         def fetch(path, **params):
-            query = urllib.parse.urlencode(dict(language=self.locale, **params))
+            query = urllib.parse.urlencode(dict(language=locale, **params))
             return http_json(f"{TMDB_BASE}/{path}?{query}", {"Authorization": "Bearer " + token},
                              timeout=self.timeout)
 
-        names = {row["id"]: row["name"] for row in fetch(f"genre/{category}/list")["genres"]}
+        key = (locale, category)
+        with self._lock:
+            cached = self._discover_genres.get(key)
+        if cached and time.monotonic() - cached[0] < 86400:
+            names = cached[1]
+        else:
+            names = {row["id"]: row["name"] for row in fetch(f"genre/{category}/list")["genres"]}
+            with self._lock:
+                self._discover_genres[key] = (time.monotonic(), names)
         wanted = {genre_key(g) for g in genres}
         ids = [str(key) for key, name in names.items() if genre_key(name) in wanted]
         params = {"include_adult": "false", "vote_count.gte": 50}
@@ -489,6 +502,8 @@ class MetadataService:
         cards = [dict(displayTitle=row.get("title") or row.get("name") or "",
                      genres=[names[g] for g in row["genre_ids"] if g in names],
                      yearText=(row.get("release_date") or row.get("first_air_date") or "")[:4],
+                     rating=max(0.0, min(10.0, parse_float(row.get("vote_average"), 0.0))),
+                     votes=max(0, parse_int(row.get("vote_count"), 0)),
                      posterUrl=f"{IMAGE_BASE}/w342{row['poster_path']}" if row.get("poster_path") else "",
                      url=f"https://www.themoviedb.org/{category}/{int(row['id'])}")
                 for row in rows if row["id"] not in excluded and not row.get("adult")

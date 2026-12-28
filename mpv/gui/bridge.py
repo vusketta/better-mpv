@@ -2485,6 +2485,8 @@ class ControlBridge(PlaybackBridge):
         self._closing = True
         self.alerts.pending.stop()
         self._discovery.cancel()
+        if self._picks_engine is not None:
+            self._picks_engine.close()
         self.anilist.invalidate()
         self._anime_clock.stop()
         self._thumb_seq += 1
