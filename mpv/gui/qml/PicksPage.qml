@@ -28,7 +28,7 @@ Item {
     property bool replaceHistory: true
     property string errorText: ''
     readonly property bool failed: errorText !== ''
-    readonly property int columns: Math.max(1, Math.min(7, Math.floor((shelf.width + 12) / 216)))
+    readonly property int columns: shelf.capacity
     function tr(s) { return app.translations[s] || s }
 
     function requestBatch(page, replace) {
@@ -335,25 +335,85 @@ Item {
                 contentHeight: shelf.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { width: 5 }
+                // Clamp the scroll position if a reflow removes the lower row;
+                // when a keyboard control is focused, reveal it after layout.
+                onContentHeightChanged: contentY = Math.max(0, Math.min(contentY, contentHeight - height))
+                onWidthChanged: if (resizeFocus) resizeFocus.restart()
+                onHeightChanged: if (resizeFocus) resizeFocus.restart()
+                Timer {
+                    id: resizeFocus
+                    interval: 0
+                    onTriggered: {
+                        const win = scroller.Window.window
+                        const focused = win ? win.activeFocusItem : null
+                        let parent = focused
+                        while (parent && parent !== shelf) parent = parent.parent
+                        if (parent === shelf) scroller.reveal(focused)
+                    }
+                }
                 function reveal(item) {
                     const top = item.mapToItem(scroller.contentItem, 0, 0).y
                     if (top + item.height > contentY + height)
                         contentY = Math.max(0, Math.min(contentHeight - height, top + item.height - height + 5))
                     else if (top < contentY) contentY = Math.max(0, top - 5)
                 }
-                Grid {
+                Item {
                     id: shelf
                     objectName: 'picks-grid'
-                    width: Math.max(0, scroller.width - 9)
-                    columns: picks.columns
-                    columnSpacing: 12; rowSpacing: 17
-                    // A fixed-size eight-item batch; a count model preserves controls/focus
-                    // between poster arrivals (and we never instantiate an entire catalogue).
+                    width: scroller.width
+                    // Reserve the same breathing room on both sides, including
+                    // room for the vertical scrollbar. Keep eight cards on a
+                    // single row when readable, otherwise use balanced rows.
+                    readonly property int columnSpacing: 12
+                    readonly property int rowSpacing: 17
+                    readonly property int sideInset: 9
+                    readonly property int minCardWidth: 180
+                    readonly property int maxCardWidth: 232
+                    readonly property real usableWidth: Math.max(0, width - 2 * sideInset)
+                    readonly property int fitted: Math.max(1, Math.floor((usableWidth + columnSpacing) /
+                                                                         (minCardWidth + columnSpacing)))
+                    readonly property int capacity: fitted >= 8 ? 8 : Math.min(4, fitted)
+                    readonly property int cardWidth: Math.max(1, Math.min(maxCardWidth,
+                        Math.floor((usableWidth - (capacity - 1) * columnSpacing) / capacity)))
+                    // Size from available space, not count; hiding just one
+                    // item must not make all other posters jump in size.
+                    readonly property int cardCount: picks.cards.length || (picks.loading ? 8 : 0)
+                    readonly property int rowCount: Math.ceil(cardCount / capacity)
+                    readonly property int baseColumns: rowCount ? Math.floor(cardCount / rowCount) : 0
+                    readonly property int extra: rowCount ? cardCount % rowCount : 0
+                    property Item leadCard: null
+                    readonly property real rowHeight: leadCard ? leadCard.implicitHeight : 0
+                    implicitHeight: rowCount ? rowCount * rowHeight + (rowCount - 1) * rowSpacing : 0
+
+                    // Rows differ by at most one card (5 => 3+2, 6 => 3+3,
+                    // 7 => 4+3). On wide screens all seven stay on one row.
+                    function rowFor(index) {
+                        const longCards = extra * (baseColumns + 1)
+                        if (index < longCards)
+                            return Math.floor(index / (baseColumns + 1))
+                        return extra + Math.floor((index - longCards) / Math.max(1, baseColumns))
+                    }
+                    function firstInRow(row) {
+                        return row * baseColumns + Math.min(row, extra)
+                    }
+                    function rowWidth(row) {
+                        const n = baseColumns + (row < extra ? 1 : 0)
+                        return n * cardWidth + Math.max(0, n - 1) * columnSpacing
+                    }
+                    // One bounded repeater; resize only moves existing items.
+                    // This preserves focus, media identity and poster loading.
                     Repeater {
-                        model: picks.cards.length || (picks.loading ? Math.min(6, picks.columns) : 0)
+                        model: shelf.cardCount
+                        onItemAdded: (index, item) => { if (index === 0) shelf.leadCard = item }
+                        onItemRemoved: (index, item) => { if (item === shelf.leadCard) shelf.leadCard = null }
                         PickCard {
                             required property int index
-                            width: Math.max(1, Math.floor((shelf.width - (picks.columns - 1) * shelf.columnSpacing) / picks.columns))
+                            readonly property int rowIndex: shelf.rowFor(index)
+                            width: shelf.cardWidth
+                            height: implicitHeight
+                            x: Math.round((shelf.width - shelf.rowWidth(rowIndex)) / 2) +
+                                (index - shelf.firstInRow(rowIndex)) * (width + shelf.columnSpacing)
+                            y: rowIndex * (shelf.rowHeight + shelf.rowSpacing)
                             entry: picks.cards[index] || null
                             busy: !picks.scopeReady
                             posterPath: entry ? (entry.poster || picks.posters[entry.identity + '|' + entry.posterSource] || '') : ''

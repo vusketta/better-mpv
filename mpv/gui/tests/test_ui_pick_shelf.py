@@ -1,7 +1,7 @@
 """Regression coverage for the native shelf. No real catalogue, artwork or media."""
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
@@ -101,6 +101,89 @@ class PickShelfTests(WindowTests):
             self.assertTrue(self.find('objectName', 'pick-watched').hasActiveFocus())
             QTest.keyClick(self.window, Qt.Key_Escape)
             self.wait_for(target.hasActiveFocus)
+
+    def assert_balanced_rows(self, expected):
+        gallery = self.find('objectName', 'picks-scroll')
+        width = gallery.width()
+        groups = {}
+        widths = []
+        for art in self.visible_named('pick-art'):
+            corner = art.mapToItem(gallery, QPointF(0, 0))
+            widths.append(art.width())
+            self.assertLessEqual(art.width(), 232)
+            self.assertAlmostEqual(art.height(), 1.5 * art.width(), delta=1)
+            groups.setdefault(round(corner.y()), []).append((corner.x(), art.width()))
+        self.assertEqual(len(set(widths)), 1)
+        self.assertEqual([len(groups[y]) for y in sorted(groups)], expected)
+        for group in groups.values():
+            group.sort()
+            left = group[0][0]
+            right = width - sum(group[-1])
+            self.assertGreaterEqual(left, 9)
+            self.assertGreaterEqual(right, 9)
+            self.assertAlmostEqual(left, right, delta=1)
+            for (prev_x, prev_w), (x, _) in zip(group, group[1:]):
+                self.assertAlmostEqual(x - prev_x - prev_w, 12, delta=1)
+        return widths[0]
+
+    def test_full_shelf_reflows_into_four_or_eight_without_new_request(self):
+        self.rows(BATCH)
+        self.open()
+        self.wait_for(lambda: not self.shelf().property('loading'))
+        titles = [v.property('text') for v in self.visible_named('pick-title')]
+        poster_items = self.visible_named('pick-art')
+        request = self.app._pick_request
+        # Keeping focus on the last card must also reveal it when the screen
+        # shrinks from one wide row back to two rows.
+        target = self.visible_named('pick-more')[-1]
+        target.forceActiveFocus()
+        for width, height, expected in ((1020, 700, [4, 4]), (1400, 900, [4, 4]),
+                                         (1920, 1080, [8]), (2560, 1440, [8]),
+                                         (1020, 700, [4, 4])):
+            self.window.resize(width, height)
+            QTest.qWait(65)
+            self.assert_balanced_rows(expected)
+            self.assertEqual(self.app._pick_request, request)
+            self.assertEqual(self.visible_named('pick-art'), poster_items)
+            self.assertEqual([v.property('text') for v in self.visible_named('pick-title')], titles)
+            self.assertTrue(target.hasActiveFocus())
+            self.assertLessEqual(target.mapToScene(target.boundingRect().bottomLeft()).y(), height)
+        self.window.resize(1920, 1080)
+        self.window.setProperty('sidebarExpanded', True)
+        QTest.qWait(65)
+        self.assert_balanced_rows([8])
+        self.assertEqual(self.app._pick_request, request)
+        self.assertTrue(target.hasActiveFocus())
+
+    def test_partial_shelves_are_centered_after_each_dismiss(self):
+        self.rows(BATCH)
+        self.open()
+        self.wait_for(lambda: not self.shelf().property('loading'))
+        narrow_width = None
+        wide_width = None
+        request = self.app._pick_request
+        row_counts = {8: [4, 4], 7: [4, 3], 6: [3, 3], 5: [3, 2],
+                      4: [4], 3: [3], 2: [2], 1: [1]}
+        for remaining in range(BATCH, 0, -1):
+            self.window.resize(1400, 900)
+            QTest.qWait(65)
+            narrow = self.assert_balanced_rows(row_counts[remaining])
+            self.window.resize(1920, 1080)
+            QTest.qWait(65)
+            wide = self.assert_balanced_rows([remaining])
+            if narrow_width is None:
+                narrow_width, wide_width = narrow, wide
+            self.assertEqual((narrow, wide), (narrow_width, wide_width))
+            self.assertEqual(self.app._pick_request, request)
+            more = self.visible_named('pick-more')[-1]
+            more.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key_Space)
+            hide = self.find('objectName', 'pick-hidden')
+            hide.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key_Space)
+            self.wait_for(lambda: len(self.visible_named('pick-art')) == remaining - 1)
+        self.assertTrue(self.find('objectName', 'picks-empty').isVisible())
+        self.assertEqual(len(self.app.journal.options['hiddenPicks']), BATCH)
 
     def test_explicit_error_retries_with_keyboard_and_filters_survive_navigation(self):
         self.rows(0)
