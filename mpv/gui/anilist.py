@@ -1,4 +1,5 @@
 """Opt-in AniList lookups. Keep UTC timestamps, never the PC's current UTC offset."""
+from datetime import date
 import http.client
 import json
 import sqlite3
@@ -16,7 +17,8 @@ SEARCH = """query($name:String,$id:Int) {
 }"""
 SCHEDULE = """query($id:Int!) {
   Media(type:ANIME,id:$id) {
-    id airingSchedule(notYetAired:true,perPage:50) { nodes { episode airingAt } }
+    id status startDate { year month day } nextAiringEpisode { episode airingAt }
+    airingSchedule(notYetAired:true,perPage:50) { nodes { episode airingAt } }
   }
 }"""
 
@@ -68,15 +70,33 @@ def search(text):
     return results
 
 
-def schedule(media):
+def premiere_day(item):
+    if item.get("status") != "NOT_YET_RELEASED":
+        return ""
+    try:
+        start = item["startDate"]
+        if not all(type(start[k]) is int for k in ("year", "month", "day")):
+            return ""
+        return date(start["year"], start["month"], start["day"]).isoformat()
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
+def schedule(media, *, include_announcement=False):
     data = request(SCHEDULE, {"id": media})["Media"]
     if data["id"] != media:
         raise ValueError("Unexpected AniList media")
     result = {}
-    for item in data["airingSchedule"]["nodes"]:
+    items = list(data["airingSchedule"]["nodes"])
+    if isinstance(data.get("nextAiringEpisode"), dict):
+        items.append(data["nextAiringEpisode"])
+    for item in items:
         ep, stamp = item["episode"], item["airingAt"]
         if type(ep) is int and 0 < ep <= 99999 and type(stamp) is int and 0 < stamp < 4102444800:
             result[str(ep)] = stamp
+    if include_announcement:
+        # A complete official start date is useful even before an airtime exists.
+        return result, premiere_day(data)
     return result
 
 
@@ -140,7 +160,7 @@ class Client(QObject):
         def worker():
             value, retry = None, 0
             try:
-                value = schedule(media) if media else search(job[1])
+                value = schedule(media, include_announcement=True) if media else search(job[1])
             except urllib.error.HTTPError as exc:
                 if exc.code == 429:
                     delay = exc.headers.get("Retry-After", "")
@@ -173,7 +193,10 @@ class Client(QObject):
                     # AniList guarantees future dates only. Retain the last week locally.
                     past = {n: t for n, t in cache.get(key, {}).get("times", {}).items()
                             if now - 8 * 86400 < t <= now}
-                    cache[key] = dict(updated=now, times={**past, **value})
+                    times, premiere = value if isinstance(value, tuple) else (value, "")
+                    cache[key] = dict(updated=now, times={**past, **times})
+                    if premiere:
+                        cache[key]["premiere"] = premiere
                     try:
                         self.app.journal.save("anilist_cache", cache)
                         self.failed.discard(media)

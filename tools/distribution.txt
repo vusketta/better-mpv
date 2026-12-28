@@ -77,7 +77,6 @@ mpv/gui/qml/RatingDialog.qml
 mpv/gui/qml/AnimeDialog.qml
 mpv/gui/qml/CalendarPage.qml
 mpv/gui/qml/ReleaseMonth.qml
-mpv/gui/qml/PublicReleases.qml
 mpv/gui/qml/ReleasePanel.qml
 mpv/gui/qml/StatsPage.qml
 mpv/gui/qml/StatusPage.qml

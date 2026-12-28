@@ -24,8 +24,12 @@ class UnifiedCatalogTests(unittest.TestCase):
             key = "manual:pick-tv-42"
             app = open_app()
             try:
-                app.discovery.state = {"rows": [dict(kind="series", ref=42, title="Offline Calendar Title")]}
-                self.assertTrue(app.discovery.plan("series", 42))
+                # Unrelated public listings are no longer a valid way to inject a title.
+                app.discovery.state = {"rows": [dict(kind="series", ref=42, title="Unrelated")]}
+                self.assertFalse(app.discovery.plan("series", 42))
+                self.assertEqual(app.addPick("series", "Offline Calendar Title", catalog, False), key)
+                self.assertTrue(app.setReleaseTracking(key, True))
+                self.assertTrue(app.releaseInfo(key)["tracked"])
                 self.assertTrue(app.toggleWatchlist(key))
                 self.assertTrue(app.setWatchlistPriority(key, "high"))
                 self.assertTrue(app.setTitleDownloadUrl(key, download))

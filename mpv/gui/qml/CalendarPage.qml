@@ -7,10 +7,11 @@ ColumnLayout {
     id: root
     required property var stateStore
     property int scope: stateStore.scope || 0
+    readonly property var related: app.discovery.data
     property bool monthly: !!stateStore.monthly
     property date selected: stateStore.selected || day(0)
     onSelectedChanged: stateStore.selected = selected
-    onScopeChanged: stateStore.scope = scope
+    onScopeChanged: { stateStore.scope = scope; resetPosition() }
     onMonthlyChanged: stateStore.monthly = monthly
     property int offset: stateStore.offset
     property bool listing: stateStore.list
@@ -19,13 +20,20 @@ ColumnLayout {
     readonly property var locale: Qt.locale(app.languageId === 'en' ? 'en_US' : 'ru_RU')
     readonly property int monday: offset * 7 - (now.getDay() + 6) % 7
     readonly property string today: iso(now)
-    readonly property var releases: app.calendarRows.filter(r => !kind || r.kind === kind)
+    readonly property var releases: {
+        const own = scope === 2 ? [] : app.calendarRows
+        const additional = scope === 1 ? [] : (related.rows || [])
+        return own.concat(additional).filter(r => !kind || r.kind === kind).sort((a,b) =>
+            (a.day || 'z').localeCompare(b.day || 'z') ||
+            (a.clock || '99').localeCompare(b.clock || '99') ||
+            a.title.localeCompare(b.title))
+    }
     readonly property var totals: {
         const counts = {}
         for (const r of releases) if (r.day) counts[r.day] = (counts[r.day] || 0) + 1
         return counts
     }
-    readonly property var shown: scope ? [] : releases.filter(r => monthly ? r.day === iso(selected) : listing ? (!r.day || r.day >= iso(day(-7)))
+    readonly property var shown: releases.filter(r => monthly ? r.day === iso(selected) : listing ? (!r.day || r.day >= iso(day(-7)))
         : r.day >= iso(day(monday)) && r.day <= iso(day(monday + 6)))
     spacing: 12
 
@@ -43,6 +51,7 @@ ColumnLayout {
         else feed.positionViewAtEnd()
     }
     function status(r) {
+        if (r.related) return t(r.premiere ? 'Премьера' : 'Связанный релиз')
         if (!r.day) return t('Ждём продолжения')
         if (r.finished) return t('Просмотрено')
         if (r.path) return t(r.started ? 'Начата' : 'В библиотеке')
@@ -73,6 +82,7 @@ ColumnLayout {
         const showId = stateStore.showId
         stateStore.target = ''
         stateStore.showId = ''
+        app.discovery.setActive(true)
         resetPosition()
         if (target) Qt.callLater(function() {
             if (!feed) return
@@ -80,16 +90,20 @@ ColumnLayout {
             if (i >= 0) feed.positionViewAtIndex(i, ListView.Beginning)
         })
     }
+    Component.onDestruction: if (typeof app !== 'undefined' && app) app.discovery.setActive(false)
     Timer {
         interval: 60000; repeat: true; running: true
-        onTriggered: if (root.iso(new Date()) !== root.today) root.now = new Date()
+        onTriggered: {
+            if (root.iso(new Date()) !== root.today) root.now = new Date()
+            app.discovery.refresh(false)
+        }
     }
 
     RowLayout {
         Layout.fillWidth: true
         spacing: 4
         Repeater {
-            model: ['Мои тайтлы', 'Все релизы', 'Премьеры']
+            model: ['Календарь', 'Только мои', 'Связанные']
             UiButton {
                 required property int index
                 required property string modelData
@@ -112,32 +126,19 @@ ColumnLayout {
         }
         Item { Layout.fillWidth: true }
         UiButton {
-            glyph: 'refresh'; spinning: root.scope ? !!app.discovery.data.loading : app.metaFetching
+            glyph: 'refresh'; spinning: !!root.related.loading || app.metaFetching
             Accessible.name: root.t('Обновить расписание')
             ToolTip.visible: hovered
             ToolTip.text: Accessible.name
             enabled: app.features.online && !spinning
-            onClicked: root.scope ? publicPage.item.reload(true) : app.refreshCalendar()
-        }
-    }
-    Loader {
-        id: publicPage
-        active: root.scope !== 0
-        visible: active
-        Layout.fillWidth: true; Layout.fillHeight: true
-        sourceComponent: Component {
-            PublicReleases {
-                upcoming: root.scope === 2
-                kind: root.kind
-                selected: root.selected
-                today: root.now
-                onPick: function(d) { root.selected = d }
+            onClicked: {
+                app.refreshCalendar()
+                app.discovery.refresh(true)
             }
         }
     }
     RowLayout {
         Layout.fillWidth: true
-        visible: !root.scope
         spacing: 4
         UiButton {
             text: root.t('Неделя'); checked: !root.monthly && !root.listing
@@ -179,13 +180,13 @@ ColumnLayout {
     }
     ReleaseMonth {
         Layout.fillWidth: true
-        visible: !root.scope && root.monthly
+        visible: root.monthly
         counts: root.totals; selected: root.selected; today: root.now
         onPick: function(d) { root.selected = d; feed.positionViewAtBeginning() }
     }
     RowLayout {
         Layout.fillWidth: true
-        visible: !root.scope && !root.listing && !root.monthly
+        visible: !root.listing && !root.monthly
         Repeater {
             model: 7
             UiButton {
@@ -203,15 +204,23 @@ ColumnLayout {
     }
     Text {
         Layout.fillWidth: true
-        visible: !root.scope && text.length > 0
-        text: !app.features.online ? root.t('Без сети · сохранённое расписание') :
-            app.metaFetching ? root.t('Обновление данных…') :
-            root.releases.some(r => r.stale) ? root.t('Часть расписания не удалось обновить') : ''
+        visible: text.length > 0
+        wrapMode: Text.Wrap
+        text: {
+            if (!app.features.online) return root.t('Без сети · сохранённое расписание')
+            if (app.metaFetching || root.related.loading) return root.t('Обновление данных…')
+            if ((root.related.errors || []).length || root.releases.some(r => r.stale))
+                return root.t('Часть расписания не удалось обновить')
+            if (root.scope !== 1 && root.related.unbound)
+                return root.t('Для поиска связанного аниме привяжите его к AniList.')
+            if (root.scope !== 1 && root.related.remaining)
+                return root.t('Не все связи проверены. Обновите календарь позже.')
+            return ''
+        }
         font.family: T.family; font.pixelSize: 14; color: app.theme.colors.ink2
     }
     ListView {
         id: feed
-        visible: !root.scope
         objectName: 'releaseFeed'
         Layout.fillWidth: true; Layout.fillHeight: true
         clip: true
@@ -223,9 +232,10 @@ ColumnLayout {
             width: parent.width - 40
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            visible: !feed.count && !app.metaFetching
-            text: root.monthly ? root.t('На выбранный день нет релизов') : root.releases.length ? root.t('На этой неделе нет премьер. Откройте список для просмотра других дат.') :
-                root.t('Нет расписания для выбранных тайтлов. Проверьте привязку к TMDB и настройки сети.')
+            visible: !feed.count && !app.metaFetching && !root.related.loading
+            text: root.monthly ? root.t('На выбранный день нет релизов') : root.releases.length ? root.t('На этой неделе нет релизов. Откройте список для просмотра других дат.') :
+                root.scope === 2 ? root.t('Нет подтверждённых связанных релизов.') :
+                root.t('Отметьте интересующие тайтлы, добавьте их в отложенное или начните просмотр.')
             font.family: T.family; font.pixelSize: 17; color: app.theme.colors.ink2
         }
         delegate: Column {
@@ -259,27 +269,49 @@ ColumnLayout {
                             text: row.r.title; textFormat: Text.PlainText
                             elide: Text.ElideRight; font.family: T.family; font.pixelSize: 18; font.bold: true
                             color: app.theme.colors.ink
+                            HoverHandler { id: titleHover }
+                            ToolTip.visible: titleHover.hovered && truncated
+                            ToolTip.text: text
                         }
                         Text {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
-                            text: (row.r.clock ? row.r.clock + '  ·  AniList  ·  ' : '') +
-                                (row.r.day ? 'S' + row.r.season + ' E' + row.r.episode + '   ·   ' : '') + root.status(row.r)
+                            text: (row.r.clock ? row.r.clock + '  ·  AniList  ·  ' : (row.r.related ? 'AniList  ·  ' : '')) +
+                                (row.r.day ? (row.r.related ? root.t('Серия') + ' ' + row.r.episode : 'S' + row.r.season + ' E' + row.r.episode) + '   ·   ' : '') + root.status(row.r)
                             font.family: T.family; font.pixelSize: 15
                             color: row.r.path && !row.r.finished ? app.theme.colors.accent : app.theme.colors.ink2
                         }
                         Text {
-                            visible: !!row.r.day && (row.r.localSeason !== row.r.season ||
-                                                     row.r.localEpisode !== row.r.episode)
+                            visible: !!row.r.related || (!!row.r.day && (row.r.localSeason !== row.r.season ||
+                                                     row.r.localEpisode !== row.r.episode))
                             Layout.fillWidth: true
                             elide: Text.ElideRight
-                            text: visible ? root.t('Локальная нумерация') + ' · S' + row.r.localSeason +
+                            text: row.r.related ? root.t(row.r.relation) + ' · ' + row.r.seedTitle :
+                                visible ? root.t('Локальная нумерация') + ' · S' + row.r.localSeason +
                                             ' E' + row.r.localEpisode : ''
+                            textFormat: Text.PlainText
+                            HoverHandler { id: reasonHover }
+                            ToolTip.visible: reasonHover.hovered && row.r.related && truncated
+                            ToolTip.text: text
                             font.family: T.family; font.pixelSize: 13
                             color: app.theme.colors.ink2
                         }
                     }
-                    UiButton { text: root.t('Подробнее'); onClicked: app.openShow(row.r.showId) }
+                    UiButton {
+                        objectName: 'follow-related-' + (row.r.ref || 0)
+                        visible: !!row.r.related
+                        primary: true
+                        text: root.t('Отслеживать')
+                        onClicked: app.discovery.plan('anime', row.r.ref)
+                    }
+                    IconButton {
+                        objectName: 'hide-related-' + (row.r.ref || 0)
+                        visible: !!row.r.related
+                        glyph: 'close'
+                        hint: root.t('Скрыть связанный релиз')
+                        onClicked: app.discovery.hide(row.r.ref)
+                    }
+                    UiButton { visible: !row.r.related; text: root.t('Подробнее'); onClicked: app.openShow(row.r.showId) }
                     UiButton {
                         visible: !!row.r.path
                         primary: !row.r.finished

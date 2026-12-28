@@ -40,10 +40,10 @@ class NotificationTests(TestCase):
 
     def test_returning_drive_and_new_root(self):
         ep = dict(id="one", season=1, episode=1)
-        show = dict(root="Example", kind="series", id="a", episodes=[ep])
+        show = dict(root="Example", kind="series", id="a", episodes=[ep], watched_count=1)
         built = dict(roots=[dict(path="Example", exists=True)], shows=[show])
         def scan(previous, prefs=None):
-            return compare_files(previous, built, {"a": dict(displayTitle="Title")}, lambda _: {}, prefs)
+            return compare_files(previous, built, {"a": dict(displayTitle="Title")}, lambda _: {}, {"release_tracking": prefs or {}})
         known, changes = scan({})
         self.assertFalse(changes)
         ep["offline"] = True
@@ -54,6 +54,9 @@ class NotificationTests(TestCase):
         show["episodes"].append(dict(id="two", season=1, episode=2))
         self.assertFalse(scan(known, {"a": False})[1])
         self.assertEqual(scan(known)[1], [("notifyFile", "Title · S1 E2")])
+        show["watched_count"] = 0
+        self.assertEqual(scan(known)[1], [])
+        self.assertFalse(self.events({}, related=True)[0])
 
     def test_multiple_changes_form_one_short_message(self):
         title, text = summary([("notifyFile", "Episode")] * 10)

@@ -230,6 +230,8 @@ class ControlBridge(PlaybackBridge):
         self._anime_clock.timeout.connect(self._check_anime)
         self._anime_time = None
         self._anime_check = 0
+        self.optionsChanged.connect(self.calendarChanged)
+        self.calendarChanged.connect(self._discovery.sync)
 
     # ------------------------------------------------------------------
     # Инициализация
@@ -1062,16 +1064,16 @@ class ControlBridge(PlaybackBridge):
         self.calendarChanged.emit()
         return True
 
-    def _release_rows(self, shows, preferences=None):
+    def _release_rows(self, shows, *, detail=False):
         zone = QTimeZone.systemTimeZone()
-        return release_calendar.rows(shows, self._by_id, self.tmdb.cached, preferences,
+        return release_calendar.rows(shows, self._by_id, self.tmdb.cached,
                                      local_time=lambda t: QDateTime.fromSecsSinceEpoch(int(t), zone).toPython(),
-                                     links=self.journal.options.get("anime_links"), cache=self.anilist.cache,
-                                     failed=self.anilist.failed)
+                                     options=self.journal.options, cache=self.anilist.cache,
+                                     failed=self.anilist.failed, detail=detail)
 
     @Property("QVariantList", notify=calendarChanged)
     def calendarRows(self):
-        return self._release_rows(self._built_by_id, self.journal.options.get("release_tracking"))
+        return self._release_rows(self._built_by_id)
 
     @Slot(str, result="QVariantMap")
     def releaseInfo(self, key):
@@ -1079,32 +1081,34 @@ class ControlBridge(PlaybackBridge):
         if not show or show.get("kind") not in ("series", "anime"):
             return {}
         meta = self.tmdb.cached(show) or {}
-        preferences = self.journal.options.get("release_tracking", {})
         link = release_calendar.link_for(show, self.journal.options.get("anime_links")) or {}
-        return dict(tracked=release_calendar.tracked(show, meta, preferences),
-                    rows=self._release_rows({key: show}), anime=show.get("kind") == "anime",
+        return dict(tracked=bool(release_calendar.interest_reason(show, meta, self.journal.options,
+                                                                  view=self._by_id.get(key))),
+                    rows=self._release_rows({key: show}, detail=True), anime=show.get("kind") == "anime",
                     link=link, animeError=link.get("media") in self.anilist.failed,
                     query=meta.get("original_title") or meta.get("title") or show.get("folder") or "",
                     season=meta.get("next_season") or meta.get("last_season") or 1,
                     ended=meta.get("status") in ("Ended", "Canceled"),
                     matched=bool(meta.get("tmdb_id")))
 
-    @Slot(str, bool)
+    @Slot(str, bool, result=bool)
     def setReleaseTracking(self, key, enabled):
         show = self._built_by_id.get(key)
         if not show or show.get("kind") not in ("series", "anime"):
-            return
+            return False
         preferences = dict(self.journal.options.get("release_tracking", {}))
-        for alias in release_calendar.tracking_keys(show, self.tmdb.cached(show) or {}):
+        for alias in release_calendar.tracking_keys(show, self.tmdb.cached(show) or {},
+                                                     self.journal.options.get("anime_links")):
             preferences[alias] = enabled
-        if self._save("release_tracking", preferences):
-            self.calendarChanged.emit()
+        return self._save("release_tracking", preferences)
 
     @Slot()
     def refreshCalendar(self):
         if self.features["online"]:
             shows = [s for s in self._built_by_id.values() if s.get("kind") in ("series", "anime")
-                     and (self.tmdb.cached(s) or {}).get("status") not in ("Ended", "Canceled")]
+                     and (meta := self.tmdb.cached(s) or {}).get("status") not in ("Ended", "Canceled")
+                     and release_calendar.interest_reason(s, meta, self.journal.options,
+                                                          view=self._by_id.get(s.get("id")))]
             self._check_anime(force=True)
             if not self.tmdb.prefetch(shows, force=True) and not self.animeIds():
                 self.toast.emit(tr("Нет тайтлов для обновления или не настроен TMDB"), "info")
@@ -1523,7 +1527,7 @@ class ControlBridge(PlaybackBridge):
         elif self._page == "history":
             title, subtitle = tr("История просмотра"), tr("По дням · первый запуск и общее время просмотра")
         elif self._page == "calendar":
-            title, subtitle = tr("Календарь"), tr("Оригинальные премьеры · Время на этом компьютере")
+            title, subtitle = tr("Календарь"), tr("Личные и связанные релизы · Местное время")
         elif self._page == "stats":
             title, subtitle = tr("Статистика"), tr("Время просмотра без пауз и перемоток")
         elif self._page == "show":

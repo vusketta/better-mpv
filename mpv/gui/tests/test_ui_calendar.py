@@ -21,8 +21,17 @@ class CalendarTests(WindowTests):
             ongoing=True, schedule={"1": {"1": today, "2": today}}, last_season=1,
             last_episode=1, last_air_date=today, next_episode=2, next_season=1, next_air_date=today)
         app._by_id[show["id"]]["displayTitle"] = "Очень длинное название сериала " * 8
+        random_show = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 17")
+        app.tmdb._meta["shows"][app.tmdb.cache_key(random_show)] = dict(
+            ongoing=True, next_season=1, next_episode=1, next_air_date=today)
         app.calendarChanged.emit()
         QTest.qWait(80)
+        self.assertEqual(feed.property("count"), 2)
+        self.assertTrue(app.toggleWatchlist(random_show["id"]))
+        QTest.qWait(70)
+        self.assertIn(random_show["id"], {r["showId"] for r in app.calendarRows})
+        self.assertTrue(app.toggleWatchlist(random_show["id"]))
+        QTest.qWait(70)
         self.assertEqual(feed.property("count"), 2)
         for width, height in ((1020, 700), (1400, 900)):
             self.window.resize(width, height)
@@ -139,8 +148,10 @@ class CalendarTests(WindowTests):
         from urllib.parse import urlsplit
         app = self.app
         app.discovery.state = {"rows": [dict(kind="series", ref=42, title="Example calendar title")]}
-        self.assertTrue(app.discovery.plan("series", 42))
-        key = "manual:pick-tv-42"
+        self.assertFalse(app.discovery.plan("series", 42))
+        key = app.addPick("series", "Example calendar title", "https://www.themoviedb.org/tv/42", False)
+        self.assertEqual(key, "manual:pick-tv-42")
+        self.assertTrue(app.setReleaseTracking(key, True))
         self.assertEqual(app.manualEntry(key)["url"], "")
         self.assertEqual(app.titleDownloadUrl(key), "")
         with patch("links.open_url", return_value=True) as opened:
@@ -161,44 +172,69 @@ class CalendarTests(WindowTests):
         self.assertEqual(backup["manual"][0]["url"], custom)
         app.journal.validate_backup(backup)
 
-    def test_month_and_public_calendar(self):
-        from datetime import timedelta
+    def test_month_and_verified_related_calendar(self):
+        from datetime import timedelta, datetime
         from PySide6.QtCore import Qt
+        import time
+
         app = self.app
-        app.navigate("calendar")
-        QTest.qWait(80)
-        self.click(self.find("objectName", "releaseMonth"))
+        seed = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")
+        seed["kind"] = app._by_id[seed["id"]]["kind"] = "anime"
+        app.journal.save("anime_links", {seed["id"]: dict(media=11, first=1, season=1, episode=1,
+                                                         localSeason=1, localEpisode=1)})
+        app.setReleaseTracking(seed["id"], True)
         today = date.today()
-        cell = self.find("objectName", "calendarDay-" + today.isoformat())
-        cell.forceActiveFocus()
-        QTest.keyClick(self.window, Qt.Key_Right)
-        QTest.qWait(90)
         tomorrow = today + timedelta(days=1)
-        self.assertTrue(self.find("objectName", "calendarDay-" + tomorrow.isoformat()).property("chosen"))
-        row = dict(day=tomorrow.isoformat(), title="Будущая премьера " * 7, ref=89, source="AniList",
-                   kind="anime", premiere=True, episode=1, clock="19:30", country="JP", genres="Drama",
-                   description="Описание", finale=False)
-        with patch("release_discovery.anime_page", return_value=([row], True)) as request, \
-                patch("anilist.schedule", return_value={}):
-            self.click(self.find("objectName", "releaseScope-1"))
+        stamp = int(datetime.combine(tomorrow, datetime.min.time().replace(hour=19, minute=30)).timestamp())
+        row = dict(ref=89, names={"romaji": "Будущая премьера " * 12}, relation="SEQUEL",
+                   stamp=0, episode=1, day=tomorrow.isoformat())
+        other = dict(row, ref=90, stamp=stamp, day="")
+        def response(ids):
+            return {i: [row, other] if i == 11 else [] for i in ids}
+        with patch("release_discovery.fetch_relations", side_effect=response) as request, \
+                patch("anilist.schedule", return_value=({}, tomorrow.isoformat())):
+            app.navigate("calendar")
+            QTest.qWait(80)
             self.wait_for(lambda: bool(app.discovery.data.get("rows")))
-            self.assertEqual(request.call_args.args[0], tomorrow)
-            QTest.qWait(70)
+            self.assertEqual(request.call_args.args[0], (11,))
+            self.assertFalse(app.discovery.data["loading"])
+            self.assertEqual(len(app.journal.manual_entries()), 0)
+            self.assertFalse(app.alerts.enabled())
+            self.click(self.find("objectName", "releaseMonth"))
+            cell = self.find("objectName", "calendarDay-" + today.isoformat())
+            cell.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key_Right)
+            QTest.qWait(90)
+            self.assertTrue(self.find("objectName", "calendarDay-" + tomorrow.isoformat()).property("chosen"))
             for width, height in ((1020, 700), (1400, 900)):
                 self.window.resize(width, height)
                 QTest.qWait(80)
-                self.assertGreater(self.find("objectName", "publicReleaseList").width(), 300)
-            self.click(self.find("objectName", "publicRelease-0"))
-            self.click(self.find("objectName", "planPublicRelease"))
+                self.assertEqual(self.find("objectName", "releaseFeed").property("count"), 2)
+                self.find("objectName", "follow-related-89")
+            self.click(self.find("objectName", "releaseScope-1"))
+            self.assertEqual(self.find("objectName", "releaseFeed").property("count"), 0)
+            self.click(self.find("objectName", "releaseScope-2"))
+            self.assertEqual(self.find("objectName", "releaseFeed").property("count"), 2)
+            self.click(self.find("objectName", "hide-related-90"))
+            self.assertFalse(app.journal.options["release_tracking"]["anilist:90"])
+            self.assertEqual(self.find("objectName", "releaseFeed").property("count"), 1)
+            self.click(self.find("objectName", "follow-related-89"))
             self.wait_for(lambda: not app.anilist.busy)
             saved, = app.journal.manual_entries()
             self.assertEqual((saved["id"], saved["url"]), ("manual:anilist-89", ""))
-            self.assertEqual(app.titleDownloadUrl(saved["id"]), "")
+            self.assertTrue(app.releaseInfo(saved["id"])["tracked"])
+            self.assertTrue(app.journal.options["release_tracking"]["anilist:89"])
+            release, = [r for r in app.calendarRows if r["showId"] == saved["id"] and r["day"]]
+            self.assertEqual((release["day"], release["clock"], release["aired"]), (tomorrow.isoformat(), "", False))
             self.assertFalse(app.discovery.plan("anime", 89))
-            self.click(self.find("objectName", "releaseScope-2"))
-            self.wait_for(lambda: request.call_count >= 2 and not app.discovery.data.get("loading"))
-            self.assertTrue(request.call_args.args[1])
-            self.click(self.find("objectName", "nextPublicPage"))
-            self.wait_for(lambda: request.call_count >= 3)
-            self.assertEqual(request.call_args.args[2], 2)
-            self.click(self.find("objectName", "releaseScope-0"))
+            self.assertFalse(app.discovery.plan("anime", 90))
+            # The related title was never followed before the user's click; deleting
+            # it must not resurrect it as a new suggestion from the same seed.
+            self.assertTrue(app.deleteManualEntry(saved["id"]))
+            self.assertFalse(app.discovery.plan("anime", 89))
+            app.setFeature("online", False)
+            self.assertTrue(app.discovery.data["offline"])
+            previous = request.call_count
+            app.discovery.refresh(True)
+            QTest.qWait(300)
+            self.assertEqual(request.call_count, previous)

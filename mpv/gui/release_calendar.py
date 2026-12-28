@@ -1,7 +1,9 @@
 """Personal TMDB and AniList calendar. Only exact, unique local matches can be played."""
 from datetime import datetime
 import time
+import re
 
+import card_links
 import series_status as status
 
 
@@ -16,7 +18,8 @@ def valid_link(link):
 
 def link_for(show, links):
     if show.get("kind") == "anime" and links:
-        return links.get(show["id"]) or links.get(show.get("linked_id"))
+        link = links.get(show.get("id")) or links.get(show.get("linked_id"))
+        return link if valid_link(link) else None
     return None
 
 
@@ -26,21 +29,78 @@ def local_pair(pair, link):
     return pair
 
 
-def tracking_keys(show, meta):
-    """Prefer the TMDB series, then a linked manual record or local library ID."""
-    if status.number(meta.get("tmdb_id")):
-        yield f"tv:{meta['tmdb_id']}"
-    if show.get("linked_id"):
-        yield show["linked_id"]
-    yield show["id"]
+def anilist_identity(show, links):
+    """Only explicit bindings or canonical IDs set by a provider-backed add."""
+    link = link_for(show, links)
+    if link:
+        return link["media"]
+    if show.get("kind") == "anime":
+        key = str(show.get("linked_id") or show.get("id") or "")
+        match = re.fullmatch(r"manual:anilist-([1-9][0-9]{0,9})", key)
+        if match and int(match[1]) < 2**31:
+            return int(match[1])
+    return 0
 
 
-def tracked(show, meta, preferences):
-    return next((preferences[key] for key in tracking_keys(show, meta) if key in preferences), True)
+def tracking_keys(show, meta, links=None):
+    """Use provider namespaces and both manual/scanned aliases."""
+    ident = status.number(meta.get("tmdb_id")) or card_links.pick_identity(show)
+    if ident:
+        category = "movie" if show.get("kind") == "movie" else "tv"
+        yield f"{category}:{ident}"
+    media = anilist_identity(show, links)
+    if media:
+        yield f"anilist:{media}"
+    for key in (show.get("linked_id"), show.get("id")):
+        if key:
+            yield key
+
+
+def preference(show, meta, preferences, links=None):
+    values = [preferences[key] for key in tracking_keys(show, meta, links) if key in preferences]
+    # No automatic revival through a new provider/alias after an explicit opt-out.
+    return False if False in values else True if True in values else None
+
+
+def interest_reason(show, meta, options, *, view=None):
+    """An actual user action is required, not the mere presence of a folder."""
+    selected = preference(show, meta, options.get("release_tracking") or {},
+                          options.get("anime_links"))
+    if selected is False:
+        return ""
+    if selected is True:
+        return "follow"
+    aliases = {show.get("id"), show.get("linked_id")} - {None, ""}
+    if aliases.intersection(options.get("watchlist") or ()):
+        return "watchlist"
+    if show.get("manual") or show.get("linked_id"):
+        return "saved"
+    if (show.get("manual_watched") or (show.get("watched_count") or 0) > 0
+            or (show.get("started_count") or 0) > 0 or any(
+                (ep.get("progress") or {}).get("finished")
+                or ((ep.get("progress") or {}).get("position") or 0) > 0
+                for ep in (show.get("episodes") or ()))
+            or ((view or {}).get("watchedCount") or 0) > 0):
+        return "watched"
+    ratings = options.get("myRatings") or {}
+    if any(type(ratings.get(key)) is int and ratings[key] >= 6 for key in aliases):
+        return "rating"
+    return ""
+
+
+def tracked(show, meta, preferences, *, links=None):
+    return preference(show, meta, preferences or {}, links) is True
 
 
 def rows(shows, views, cached, preferences=None, *, links=None, cache=None, failed=(), now=None,
-         local_time=datetime.fromtimestamp):
+         local_time=datetime.fromtimestamp, options=None, detail=False):
+    # The per-title details can always preview its schedule without following it.
+    options = dict(options or {})
+    if preferences is not None:
+        options["release_tracking"] = preferences
+    if links is not None:
+        options["anime_links"] = links
+    links = options.get("anime_links")
     now = time.time() if now is None else now
     today = local_time(now).date().isoformat()
     result = []
@@ -48,7 +108,8 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
         if key not in views or show.get("kind") not in ("series", "anime"):
             continue
         meta = cached(show) or {}
-        if preferences and not tracked(show, meta, preferences):
+        show = dict(show, id=show.get("id") or key)
+        if not detail and not interest_reason(show, meta, options, view=views[key]):
             continue
         link = link_for(show, links)
         active = status.ongoing(meta) or bool(link)
@@ -72,8 +133,12 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
 
         precise = {}
         if link:
-            times = (cache or {}).get(str(link["media"]), {}).get("times", {})
-            for number, stamp in times.items():
+            entry = (cache or {}).get(str(link["media"]), {})
+            # A date-only provider announcement is not an aired timestamp.
+            if link["first"] == 1 and (premiere := status.air_date(entry.get("premiere"))):
+                pair = link["season"], link["episode"]
+                dates[pair] = premiere
+            for number, stamp in entry.get("times", {}).items():
                 delta = int(number) - link["first"]
                 if delta < 0:
                     continue

@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from i18n import tr
 from media import show_id_for
-from release_calendar import tracked
+from release_calendar import interest_reason
 
 CHANNELS = ("notifyRelease", "notifyMove", "notifyFile")
 STATE = "release_alert_state"
@@ -21,7 +21,7 @@ def compare_schedule(previous, rows, today, features):
     since = (today - timedelta(days=1)).isoformat()
     for row in rows:
         day = row["day"]
-        if not day or day < since or row.get("finished"):
+        if not day or day < since or row.get("finished") or row.get("related"):
             continue
         key = f'{row["showId"]}/{row["season"]}/{row["episode"]}'
         stamp = row.get("timestamp") or 0
@@ -49,7 +49,7 @@ def compare_schedule(previous, rows, today, features):
     return current, changes
 
 
-def compare_files(previous, built, views, cached, preferences):
+def compare_files(previous, built, views, cached, options=None):
     # A newly configured directory, or one first seen after being offline, starts quietly.
     roots = {show_id_for(r["path"]) for r in built["roots"] if r.get("exists")}
     before = set(previous.get("roots", []))
@@ -68,7 +68,7 @@ def compare_files(previous, built, views, cached, preferences):
             known.add(ep["id"])
             if root not in before or (ep.get("progress") or {}).get("finished"):
                 continue
-            if show["kind"] != "movie" and preferences and not tracked(show, cached(show) or {}, preferences):
+            if show["kind"] != "movie" and not interest_reason(show, cached(show) or {}, options or {}, view=view):
                 continue
             title = view["displayTitle"]
             if show["kind"] != "movie" and ep.get("episode"):
@@ -130,7 +130,7 @@ class ReleaseAlerts(QObject):
                 state["library"] = previous["library"]
             else:
                 state["library"], files = compare_files(previous.get("library", {}), app._built, app._by_id,
-                                                        app.tmdb.cached, app.journal.options.get("release_tracking"))
+                                                        app.tmdb.cached, app.journal.options)
                 changes.extend(files)
         if state != previous:
             try:

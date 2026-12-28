@@ -10,7 +10,7 @@ class AniListTests(TestCase):
     def setUp(self):
         self.stamp = int(datetime(2030, 1, 1, 22, 30, tzinfo=timezone.utc).timestamp())
         self.link = dict(media=21, first=101, season=2, episode=1, localSeason=1, localEpisode=13)
-        self.show = dict(id="a", kind="anime", episodes=[dict(season=1, episode=14, path="14.mkv")])
+        self.show = dict(id="a", kind="anime", manual=True, episodes=[dict(season=1, episode=14, path="14.mkv")])
         self.meta = dict(ongoing=True, schedule={"2": {"2": "2030-01-01"}})
 
     def calendar(self, offset, delta=-1):
@@ -41,6 +41,22 @@ class AniListTests(TestCase):
         self.assertTrue(valid_link(self.link))
         for bad in (False, 0, "2", 1.1, -3, 100000):
             self.assertFalse(valid_link(dict(self.link, first=bad)))
+
+    def test_announced_premiere_does_not_invent_airtime(self):
+        media = dict(id=21, status="NOT_YET_RELEASED",
+                     startDate=dict(year=2030, month=1, day=2),
+                     airingSchedule=dict(nodes=[]))
+        with patch("anilist.request", return_value={"Media": media}):
+            times, day = anilist.schedule(21, include_announcement=True)
+        self.assertEqual((times, day), ({}, "2030-01-02"))
+        self.link["first"] = self.link["episode"] = 1
+        self.meta = {}
+        event, = rows({"a": self.show}, {"a": dict(displayTitle="Test", posterUrl="")},
+                      lambda _: {}, links={"a": self.link}, now=self.stamp-86400,
+                      cache={"21": {"times": times, "premiere": day}},
+                      local_time=lambda t: datetime.fromtimestamp(t, timezone.utc))
+        self.assertEqual((event["day"], event["clock"], event["timestamp"], event["aired"]),
+                         ("2030-01-02", "", 0, False))
 
     def test_payload_and_bad_response(self):
         media = dict(id=21, airingSchedule=dict(nodes=[dict(episode=102, airingAt=self.stamp)]))
