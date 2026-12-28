@@ -34,6 +34,7 @@ except (AttributeError, OSError):
 
 from PySide6.QtCore import QDir, QLockFile, QLibraryInfo, QLocale, QTimer, QTranslator, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QIcon  # noqa: E402
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
 from PySide6.QtQuick import QQuickWindow  # noqa: E402
@@ -237,9 +238,38 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
                 from video_host import VideoHost
 
                 video = VideoHost(window)
+                window.setProperty("miniController", video)
                 bridge.player_manager.video_handle = video.handle
             except Exception:  # noqa: BLE001
                 bridge.logger.exception("embedded video surface unavailable")
+    # Keep the tray icon only while a notification channel is enabled.
+    tray = QSystemTrayIcon(app.windowIcon(), bridge)
+    tray.setToolTip(APP_NAME)
+
+    def sync_tray() -> None:
+        tray.setVisible(bool(bridge.alerts.enabled()) and app.platformName() == "windows"
+                        and tray.isSystemTrayAvailable() and tray.supportsMessages())
+
+    def send_notification(title, body):
+        sync_tray()
+        if tray.isVisible():
+            tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information)
+        else:
+            bridge.toast.emit(tr("Уведомления Windows недоступны") + " · " + body, "info")
+
+    def activate_window():
+        if isinstance(window, QQuickWindow):
+            if window.visibility() == QQuickWindow.Visibility.Minimized:
+                window.showNormal()
+            window.raise_()
+            window.requestActivate()
+
+    tray.messageClicked.connect(activate_window)
+    tray.activated.connect(lambda reason: activate_window() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+    bridge.alerts.message.connect(send_notification)
+    bridge.optionsChanged.connect(sync_tray)
+    app.aboutToQuit.connect(tray.hide)
+    sync_tray()
     bridge.initialize()
 
     # Локальный сервер для повторного F9: поднимает уже открытое окно.
@@ -250,11 +280,7 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
             conn.disconnectFromServer()
             conn.deleteLater()
         try:
-            if isinstance(window, QQuickWindow):
-                if window.visibility() == QQuickWindow.Visibility.Minimized:
-                    window.showNormal()
-                window.raise_()
-                window.requestActivate()
+            activate_window()
         except Exception:  # noqa: BLE001
             pass
         QTimer.singleShot(1700, bridge.clearMpvOsd)
@@ -293,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001
         pass
 
-    app = QGuiApplication(sys.argv[:1])
+    app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setApplicationDisplayName(tr(APP_DISPLAY_NAME))

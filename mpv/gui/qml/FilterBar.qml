@@ -19,6 +19,8 @@ RowLayout {
         implicitHeight: 39
         checked: !!app.filters[field]
         text: app.filters[field] ? bar.tr(app.filters[field]) : bar.tr(caption)
+        readonly property string fullLabel: checked ? bar.tr(caption) + ': ' + text : text
+        Accessible.name: fullLabel
         onClicked: {
             if (field === 'collection' && !choices.length) groups.open()
             else picker.open()
@@ -50,9 +52,10 @@ RowLayout {
                 }
             }
         }
-        ToolTip.visible: hovered
+        ToolTip.visible: (hovered || visualFocus) && !picker.visible
         ToolTip.delay: 700
-        ToolTip.text: field === 'genre' || field === 'year' || field === 'rating' ? bar.tr('По данным TMDB') : text
+        ToolTip.text: field === 'genre' || field === 'year' || field === 'rating'
+            ? fullLabel + '\n' + bar.tr('По данным TMDB') : fullLabel
     }
     readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
         && Number(app.counts.missing || 0) > 0

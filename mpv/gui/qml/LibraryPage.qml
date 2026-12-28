@@ -28,7 +28,6 @@ Column {
     }
     RowLayout {
         id: addRow
-        visible: !libraryPage.saved
         width: parent.width
         height: 42
         spacing: 10
@@ -36,11 +35,20 @@ Column {
             objectName: 'manual-add'
             glyph: 'add'
             text: libraryPage.tr('Добавить без файла')
-            onClicked: manualDialog.openFor('')
+            onClicked: manualDialog.openFor('', libraryPage.saved)
+        }
+        Item { visible: libraryPage.saved; Layout.fillWidth: true }
+        UiButton {
+            objectName: 'watchlist-sort'
+            visible: libraryPage.saved
+            glyph: 'sort'
+            text: libraryPage.tr(app.watchlistSort === 'priority' ? 'По приоритету' : 'По названию')
+            Accessible.name: libraryPage.tr('Сортировка') + ': ' + text
+            onClicked: app.setWatchlistSort(app.watchlistSort === 'priority' ? 'title' : 'priority')
         }
         Text {
             objectName: "library-recovery-message"
-            visible: libraryPage.offline || libraryPage.scanFailed
+            visible: !libraryPage.saved && (libraryPage.offline || libraryPage.scanFailed)
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             textFormat: Text.PlainText
@@ -56,7 +64,7 @@ Column {
         }
         UiButton {
             objectName: "retry-library"
-            visible: libraryPage.offline || libraryPage.scanFailed
+            visible: !libraryPage.saved && (libraryPage.offline || libraryPage.scanFailed)
             enabled: !app.scanActive
             glyph: 'refresh'
             text: libraryPage.tr('Повторить')
@@ -78,7 +86,7 @@ Column {
 
         model: app.libraryRows
         cellWidth: Math.max(1, Math.floor(width / columns))
-        cellHeight: Math.max(1, Math.ceil(cardWidth * 1.5) + 64 + gap)
+        cellHeight: Math.max(1, Math.ceil(cardWidth * 1.5) + 94 + gap)
         // Небольшой запас строк без незавершённых делегатов при быстрой смене страниц.
         cacheBuffer: 0
         displayMarginBeginning: Math.round(cellHeight * 0.6)
@@ -133,7 +141,7 @@ Column {
             width: root.width; y: 16
             iconName: 'bookmark_border'
             title: libraryPage.tr('Здесь пока пусто')
-            text: libraryPage.tr('Нажмите на закладку на постере или в карточке видео.')
+            text: libraryPage.tr('Добавьте тайтл без файла или нажмите на закладку в библиотеке.')
             actions: [{label: libraryPage.tr('Открыть библиотеку'), glyph: 'video_library', primary: true, action: 'library'}]
             onActionTriggered: app.navigate('library')
         }

@@ -34,6 +34,7 @@ ColumnLayout {
     readonly property bool expanded: !!host && host.cinema
     readonly property Item videoSlot: video
     function focusVideo() { gestures.forceActiveFocus() }
+    readonly property bool videoFocused: gestures.activeFocus
     readonly property bool videoBlocked: subtitleEditor.visible
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
@@ -322,6 +323,16 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignHCenter
             }
 
+            UiButton {
+                objectName: 'external-picture'
+                visible: !app.embeddedVideo && page.playing && !!page.p.pictureSupported
+                glyph: 'tune'
+                text: page.tr('Изображение')
+                checked: !!page.host && page.host.pictureOpen
+                enabled: !app.playerBusy
+                onClicked: page.host.pictureOpen = !page.host.pictureOpen
+            }
+
             // Таймлайн
             RowLayout {
                 Layout.fillWidth: true
@@ -527,6 +538,7 @@ ColumnLayout {
                 }
 
                 Item { Layout.fillWidth: true }
+                SpeedControl { rate: Number(page.p.speed) || 1; enabled: page.playing && !app.playerBusy }
 
                 IconButton {
                     glyph: page.p.mute ? 'volume_off' : 'volume_up'

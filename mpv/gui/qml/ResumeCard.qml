@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import 'theme.js' as T
 
@@ -9,6 +10,7 @@ Rectangle {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: (app.translations['Продолжить: '] || 'Продолжить: ') + title
+        + (shortLeft() ? ' · ' + shortLeft() : '')
     Keys.onReturnPressed: activate()
     Keys.onEnterPressed: activate()
     Keys.onSpacePressed: activate()
@@ -76,13 +78,20 @@ Rectangle {
     }
 
     Tag {
+        id: remaining
+        objectName: 'resume-remaining'
         anchors.right: art.right
         anchors.bottom: art.bottom
         anchors.rightMargin: 12
         anchors.bottomMargin: 14
+        width: Math.min(implicitWidth, Math.max(0, art.width - 24))
         visible: !!(root.show && root.show.id)
         text: root.shortLeft()
         ink: app.theme.colors.ink
+        HoverHandler { id: remainingHover }
+        ToolTip.visible: remainingHover.hovered && remaining.width < remaining.implicitWidth
+        ToolTip.delay: 450
+        ToolTip.text: remaining.text
     }
 
     RowLayout {

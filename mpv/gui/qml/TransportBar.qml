@@ -146,6 +146,7 @@ RowLayout {
         text: bar.panel.duration > 0 ? bar.panel.durationText : '—'
     }
 
+    SpeedControl { rate: Number(bar.panel.speed) || 1; enabled: bar.playing && !app.playerBusy }
     TransportButton {
         glyph: bar.panel.mute ? 'volume_off' : 'volume_up'
         hint: bar.panel.mute ? bar.tr('Включить звук') : bar.tr('Выключить звук')
@@ -177,12 +178,29 @@ RowLayout {
         onClicked: bar.host.episodesOpen = !bar.host.episodesOpen
     }
     TransportButton {
+        objectName: 'video-picture'
+        visible: app.embeddedVideo
+        enabled: bar.playing && !!bar.panel.pictureSupported && !app.playerBusy
+        glyph: 'tune'
+        hint: bar.tr('Изображение')
+        ink: bar.host && bar.host.pictureOpen ? app.theme.colors.accent : app.theme.colors.ink
+        onClicked: bar.host.pictureOpen = !bar.host.pictureOpen
+    }
+    TransportButton {
         objectName: 'video-tracks'
         visible: app.embeddedVideo
         glyph: 'subtitles'
         hint: bar.tr('Аудио и субтитры')
         ink: bar.host && bar.host.tracksOpen ? app.theme.colors.accent : app.theme.colors.ink
         onClicked: bar.host.tracksOpen = !bar.host.tracksOpen
+    }
+    TransportButton {
+        objectName: 'video-mini'
+        visible: app.embeddedVideo
+        enabled: !!bar.host && !app.playerBusy
+        glyph: 'picture_in_picture_alt'
+        hint: bar.tr('Картинка в картинке')
+        onClicked: bar.host.setMiniPlayer(true)
     }
     TransportButton {
         objectName: 'video-fullscreen'

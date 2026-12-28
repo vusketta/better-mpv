@@ -14,6 +14,16 @@ ListView {
     readonly property bool movie: show.kind === "movie"
     property int season: -1
     property string syncedShowId: ''
+    property string expandedCalendarId: ''
+    property var watchCounts: ({ total: 0, episodes: {} })
+
+    function refreshWatchCounts() {
+        watchCounts = show.id ? app.completedWatches(show.id) : ({ total: 0, episodes: {} })
+    }
+    Connections {
+        target: app
+        function onActivityChanged() { page.refreshWatchCounts() }
+    }
 
     readonly property int seasonIndex: {
         for (let i = 0; i < seasons.length; i++) {
@@ -55,8 +65,14 @@ ListView {
         season = chosen
     }
 
-    Component.onCompleted: syncSeason(true)
-    onShowChanged: Qt.callLater(syncSeason, false)
+    Component.onCompleted: {
+        syncSeason(true)
+        refreshWatchCounts()
+    }
+    onShowChanged: {
+        Qt.callLater(syncSeason, false)
+        refreshWatchCounts()
+    }
 
     clip: true
     reuseItems: true
@@ -70,7 +86,7 @@ ListView {
     displayMarginBeginning: 80
     displayMarginEnd: displayMarginBeginning
 
-    function episodeAt(index, seasonIndex, overview) {
+    function episodeAt(index, seasonIndex, overview, spoilerRevision) {
         return app.selectedEpisode(seasonIndex, index)
     }
 
@@ -103,10 +119,24 @@ ListView {
             show: page.show
         }
 
+        Tag {
+            objectName: 'completed-watch-total'
+            visible: page.hasShow && !page.show.manual && Number(page.watchCounts.total) > 0
+            text: (page.movie ? page.tr('Досмотрено до конца: ') : page.tr('Завершённых сеансов: ')) +
+                  String(page.watchCounts.total || 0)
+            glyph: 'check_circle'
+            ink: app.theme.colors.green
+            Accessible.name: text
+            HoverHandler { id: watchCountHover }
+            ToolTip.visible: visible && watchCountHover.hovered
+            ToolTip.text: page.tr('Только сеансы с подтверждением конца файла mpv. Продолжение просмотра тоже считается.')
+        }
+
         RowLayout {
             visible: page.hasShow
             Layout.fillWidth: true
             WatchlistButton { showKey: page.show.id || '' }
+            BacklogPriority { showKey: page.show.id || ''; visible: !!app.watchlist[showKey] }
             UiButton {
                 visible: app.features.collections
                 text: page.tr('Коллекции'); glyph: 'collections_bookmark'
@@ -121,12 +151,6 @@ ListView {
                 onClicked: meta.openFor()
             }
             MetadataDialog { id: meta; showKey: page.show.id || '' }
-            UiButton {
-                visible: page.hasShow && page.show.manual && !!page.show.manualUrl
-                glyph: 'open_in_new'
-                text: page.tr('Открыть ссылку')
-                onClicked: app.openManualUrl(page.show.id)
-            }
             UiButton {
                 visible: page.hasShow && page.show.manual
                 glyph: 'edit'
@@ -168,6 +192,36 @@ ListView {
 
         RowLayout {
             Layout.fillWidth: true
+            visible: page.hasShow
+            CardLinks { show: page.show }
+            UiButton {
+                objectName: 'edit-download-url'
+                glyph: 'edit'
+                text: page.tr('Ссылка для скачивания')
+                onClicked: downloadDialog.openFor(page.show.id)
+            }
+            DownloadLinkDialog { id: downloadDialog }
+            UiButton {
+                objectName: 'show-my-rating'
+                glyph: 'star'
+                text: page.tr('Моя оценка') + (app.myRatings[page.show.id] ? ': ' + app.myRatings[page.show.id] + '/10' : '')
+                onClicked: showRating.ask(page.show.id, page.show.displayTitle)
+            }
+            RatingDialog { id: showRating }
+            UiButton {
+                objectName: 'toggle-release-details'
+                visible: !page.movie && !releaseDetails.hasPreview
+                glyph: 'calendar_month'
+                text: page.tr('Календарь')
+                checked: page.expandedCalendarId === page.show.id
+                Accessible.checkable: true
+                Accessible.checked: checked
+                onClicked: page.expandedCalendarId = checked ? '' : page.show.id
+            }
+            Item { Layout.fillWidth: true }
+        }
+        RowLayout {
+            Layout.fillWidth: true
             visible: page.hasShow && (!!page.show.manual || !!page.show.linkedId)
             UiButton {
                 objectName: "manual-link"
@@ -178,12 +232,6 @@ ListView {
                     if (detach) app.unlinkManual(page.show.linkedId || page.show.id)
                     else picker.choose(page.show.id)
                 }
-            }
-            UiButton {
-                visible: !!page.show.linkedId && !!page.show.manualUrl
-                glyph: 'open_in_new'
-                text: page.tr('Открыть ссылку')
-                onClicked: app.openManualUrl(page.show.linkedId)
             }
             Text {
                 Layout.fillWidth: true
@@ -197,6 +245,17 @@ ListView {
                       + ' · ' + page.show.manualTitle : ''
             }
             ManualLinkDialog { id: picker }
+        }
+
+        ReleasePanel {
+            id: releaseDetails
+            // Keep the first season and episode within reach when there are no dates.
+            // Anime binding and dated previews remain directly available.
+            readonly property bool hasPreview: !!info.anime || events.length > 0
+            Layout.fillWidth: true
+            visible: page.hasShow && !page.movie && (hasPreview || page.expandedCalendarId === page.show.id)
+            detail: true
+            showId: page.show.id || ''
         }
 
         Flow {
@@ -226,10 +285,11 @@ ListView {
     delegate: EpisodeRow {
         required property int index
         width: page.width
-        ep: page.episodeAt(index, page.seasonIndex, page.show)
+        ep: page.episodeAt(index, page.seasonIndex, page.show, app.spoilerRevision)
         showId: page.show.id || ''
         currentPath: page.currentPath
         paused: !!page.playback.paused
+        completedWatchCount: Number(page.watchCounts.episodes[ep.path] || 0)
     }
 
     footer: Text {

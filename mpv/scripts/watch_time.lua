@@ -140,6 +140,8 @@ local function emit_event(finished)
         total = round_number(session.seconds, 3),
         days = days,
         finished = finished == true or session.eof == true or near_end(),
+        -- Distinguish an actual end-file EOF from inferred resume completion.
+        eof_confirmed = finished == true,
         position = round_number(session.position or 0, 3),
         duration = round_number(session.duration or 0, 3),
     }

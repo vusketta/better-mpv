@@ -13,7 +13,9 @@ from typing import Any
 
 from config import APP_NAME, APP_VERSION, INTRO_DEFAULTS, parse_int
 from i18n import language, tr
+import card_links
 import series_status
+import spoilers
 from media import (
     episode_label, file_basename, is_url, parse_episode_info, read_intro_skip_cache,
 )
@@ -556,6 +558,9 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "originalTitle": original_title,
         "overview": overview,
         "metaAvailable": meta_available,
+        "tmdbId": max(0, parse_int(meta.get("tmdb_id"), 0)) or card_links.pick_identity(show),
+        "tmdbType": (meta.get("media_type") if meta.get("media_type") in ("movie", "tv")
+                     else "movie" if movie else "tv"),
         "year": int(year) if year else 0,
         "yearText": year_text,
         "hasYear": bool(year_text),
@@ -574,6 +579,8 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "added": show.get("added", 0),
         "newestLabel": newest.get("label", ""),
         "newestTitle": newest_title,
+        "newestSpoilerLabel": spoilers.safe_label(newest_view or {}) if newest_view and not movie else "",
+        "newestUnfinished": bool(newest_view and not movie and not spoilers.finished(newest_view)),
         "addedText": time.strftime("%d.%m.%Y", time.localtime(show["added"])) if show.get("added") else "",
         "episodeCountText": episode_count_text,
         "seasonCount": season_count,

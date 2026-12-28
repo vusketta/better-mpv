@@ -24,11 +24,20 @@ class MetadataTests(unittest.TestCase):
         service._token.return_value = "test"
         details = dict(id=421, name="Example", status="Returning Series", number_of_episodes=3,
                        next_episode_to_air=dict(season_number=1, episode_number=3, air_date="2030-01-01"))
-        with patch.object(service, "_fetch_details", return_value=details) as fetch, \
+        season = {"episodes": [{"episode_number": 4, "air_date": "2030-01-08"},
+                               {"episode_number": 5, "air_date": None}]}
+        with patch("tmdb.http_json", return_value=season), \
+                patch.object(service, "_fetch_details", return_value=details) as fetch, \
                 patch.object(service, "_search_show", side_effect=AssertionError):
             result = service.ensure_show(self.show)
             fetch.assert_called_once_with(421, "test", "tv")
         self.assertEqual(result["next_air_date"], "2030-01-01")
+        self.assertEqual(result["schedule"], {"1": {"4": "2030-01-08"}})
+        with patch.object(service, "_fetch_details", return_value=details), patch("tmdb.http_json", return_value=None):
+            stale = service.ensure_show(self.show, force=True)
+        self.assertTrue(stale["schedule_error"])
+        self.assertEqual(stale["schedule"], result["schedule"])
+        result = stale
         self.assertFalse(service.needs_refresh(self.show))
         self.assertTrue(service.needs_refresh(self.show, time.time() + 86401))
         with patch.object(service, "_fetch_details", return_value=None):

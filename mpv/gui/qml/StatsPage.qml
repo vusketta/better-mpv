@@ -8,12 +8,31 @@ ColumnLayout {
     readonly property var labels: app.translations
     function tr(source) { return labels[source] || source }
     readonly property var dataSet: app.statistics
+    property bool annualOpen: false
     spacing: 16
+    RowLayout {
+        Layout.fillWidth: true
+        Item { Layout.fillWidth: true }
+        UiButton {
+            objectName: 'annual-toggle'
+            glyph: 'calendar_today'
+            text: page.annualOpen ? page.tr('Общая статистика') : page.tr('Итоги года')
+            checked: page.annualOpen
+            onClicked: page.annualOpen = !page.annualOpen
+        }
+    }
+    Loader {
+        Layout.fillWidth: true
+        active: page.annualOpen
+        visible: active
+        sourceComponent: Component { AnnualReport {} }
+    }
     component Copy: Text {
         font.family: T.family; color: app.theme.colors.ink; font.pixelSize: 15
         textFormat: Text.PlainText
     }
     RowLayout {
+        visible: !page.annualOpen
         Layout.fillWidth: true
         spacing: 14
         Repeater {
@@ -41,6 +60,7 @@ ColumnLayout {
         }
     }
     Rectangle {
+        visible: !page.annualOpen
         Layout.fillWidth: true; Layout.preferredHeight: 226; radius: T.radiusLg; color: app.theme.colors.panel
         border.color: app.theme.colors.line
         ColumnLayout {
@@ -109,15 +129,17 @@ ColumnLayout {
         }
     }
     Copy {
+        visible: !page.annualOpen
         text: page.dataSet.days ? page.tr('Больше всего времени') : page.tr('Запустите видео из библиотеки, чтобы увидеть статистику.')
         font.pixelSize: page.dataSet.days ? 21 : 16; font.weight: Font.DemiBold
     }
     GridLayout {
+        visible: !page.annualOpen
         Layout.fillWidth: true
         columns: 3
         columnSpacing: 14; rowSpacing: 12
         Repeater {
-            model: page.dataSet.top
+            model: page.annualOpen ? [] : page.dataSet.top
             Rectangle {
                 id: ranked
                 required property var modelData

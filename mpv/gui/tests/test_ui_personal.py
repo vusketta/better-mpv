@@ -16,6 +16,101 @@ from player import default_state
 
 
 class PersonalTests(WindowTests):
+    def test_recommendations_next_page(self):
+        pages = []
+
+        def discover(*args, page, **kwargs):
+            pages.append(page)
+            ids = [1, 2, 3, 4] if page == 1 else [3, 4, 5, 6]
+            return [dict(displayTitle=f"Pick {i}", yearText="", genres=[],
+                         url=f"https://www.themoviedb.org/tv/{i}") for i in ids], 2 if page == 1 else 0
+
+        self.app.navigate("picks")
+        QTest.qWait(120)
+        with patch.object(self.app.tmdb, "discover_picks", side_effect=discover):
+            self.click(self.find("text", "Найти новое"))
+            more = self.find("text", "Показать ещё")
+            back = self.find("objectName", "picks-back")
+            self.assertFalse(back.isEnabled())
+            self.wait_for(lambda: pages and more.isEnabled())
+            self.click(more)
+            self.wait_for(lambda: any(item.property("text") == "Pick 6"
+                                      for item in walk(self.window.contentItem())))
+            self.assertTrue(back.isEnabled())
+            self.click(back)
+            self.assertFalse(back.isEnabled())
+            for i in (1, 2, 3):
+                self.find("text", f"Pick {i}")
+            self.click(more)
+            for i in (4, 5, 6):
+                self.find("text", f"Pick {i}")
+            self.assertEqual(pages, [1, 2])
+            self.assertFalse(more.isEnabled())
+            self.assertNotIn("hiddenPicks", self.app.journal.options)
+            self.click(self.find("text", "Уже смотрел"))
+            entry, = self.app.journal.manual_entries()
+            self.assertTrue(entry["watched"])
+            self.assertEqual(entry["title"], "Pick 4")
+            self.click(self.find("objectName", "pick-rating-9"))
+            self.assertEqual(self.app.myRatings, {entry["id"]: 9})
+            self.click(self.find("text", "Добавить в библиотеку"))
+            saved = {row["title"]: row["watched"] for row in self.app.journal.manual_entries()}
+            self.assertEqual(saved, {"Pick 4": True, "Pick 5": False})
+            self.assertNotIn("hiddenPicks", self.app.journal.options)
+
+    def test_recommendations_replace_hidden_card(self):
+        template = self.app._all_views[0]
+        self.app._all_views = [dict(template, id=str(i), kind="series", watchedCount=0,
+                                    displayTitle="Очень длинное русское название сериала " + str(i))
+                               for i in range(6)]
+        self.app.navigate("picks")
+        QTest.qWait(150)
+        self.click(self.find("text", "Показать ещё"))
+        QTest.qWait(80)
+        self.assertNotIn("hiddenPicks", self.app.journal.options)
+        for label in ("Уже смотрел", "Не интересно"):
+            buttons = [item for item in walk(self.window.contentItem()) if item.property("text") == label
+                       and item.property("enabled") and item.inherits("QQuickAbstractButton")]
+            self.assertEqual(len(buttons), 3)
+            self.click(buttons[0])
+            if label == "Уже смотрел":
+                self.click(self.find("text", "Без оценки"))
+                self.assertEqual(self.app.myRatings, {})
+            QTest.qWait(80)
+        self.assertEqual(self.app.journal.options["hiddenPicks"], ["3", "4"])
+        back = self.find("objectName", "picks-back")
+        self.click(back)
+        for i in (0, 1, 2):
+            self.find("text", "Очень длинное русское название сериала " + str(i))
+        self.assertFalse(back.isEnabled())
+        self.click(self.find("text", "Показать ещё"))
+        self.assertTrue(back.isEnabled())
+        self.click(self.find("objectName", "picks-anime"))
+        self.assertFalse(back.isEnabled())
+
+    def test_rating_from_detail(self):
+        key = self.app.latestCard["id"]
+        self.app.openShow(key)
+        QTest.qWait(120)
+        self.click(self.find("objectName", "show-my-rating"))
+        self.click(self.find("objectName", "pick-rating-7"))
+        self.assertEqual(self.app.myRatings.get(key), 7)
+        self.click(self.find("objectName", "show-my-rating"))
+        self.click(self.find("text", "Сбросить"))
+        self.assertNotIn(key, self.app.myRatings)
+
+    def test_recommendations_page(self):
+        self.app.navigate("library")
+        for width, height in [(1020, 700), (1400, 900)]:
+            self.window.resize(width, height)
+            QTest.qWait(80)
+            self.app.navigate("picks")
+            QTest.qWait(120)
+            self.wait_for(lambda: self.find("text", "Любимые жанры").isVisible())
+            self.app.navigate("library")
+            QTest.qWait(100)
+
+
     def test_missing_episode_row_is_disabled_until_return(self):
         app = self.app
         self.raw.update(default_state())
@@ -527,7 +622,9 @@ class PersonalTests(WindowTests):
 
         calls = []
         with patch("links.open_url", side_effect=lambda link: calls.append(link) or True):
-            self.click(self.find("text", "Открыть ссылку"))
+            button = self.find("objectName", "card-download-" + entry_id)
+            self.assertEqual(button.property("hint"), "Открыть сохранённую ссылку")
+            self.click(button)
         self.assertEqual(calls[-1], "https://example.com/install")
 
         self.click(self.find("text", "Отметить просмотренным"))

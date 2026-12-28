@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import 'theme.js' as T
 
@@ -64,11 +65,23 @@ Rectangle {
                 model: root.options.length
 
                 UiButton {
+                    id: trackButton
                     required property int index
                     readonly property var option: root.options[index] || ({})
                     text: String(option.label || '')
                     width: Math.min(implicitWidth, parent.width)
                     checked: !!option.selected
+                    // Match UiButton's 20px text budget without observing its
+                    // width/implicitWidth feedback during Flow layout.
+                    readonly property bool labelTruncated: parent && parent.width < labelMetrics.advanceWidth + 20
+                    TextMetrics {
+                        id: labelMetrics
+                        font: trackButton.font
+                        text: trackButton.text
+                    }
+                    ToolTip.visible: (hovered || visualFocus) && labelTruncated
+                    ToolTip.delay: 450
+                    ToolTip.text: text
                     onClicked: root.picked(option.value)
                 }
             }

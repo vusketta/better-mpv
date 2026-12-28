@@ -1,5 +1,6 @@
 CHANGELOG.md
 README.md
+docs/windows-distribution.md
 install.ps1
 mpv/fonts/uosc_icons.otf
 mpv/fonts/uosc_textures.ttf
@@ -16,7 +17,9 @@ mpv/gui/assets/better-mpv-64.png
 mpv/gui/assets/better-mpv.ico
 mpv/gui/assets/better-mpv.png
 mpv/gui/backup.py
+mpv/gui/backlog.py
 mpv/gui/bridge.py
+mpv/gui/card_links.py
 mpv/gui/config.py
 mpv/gui/i18n.py
 mpv/gui/journal.py
@@ -28,11 +31,17 @@ mpv/gui/matching.py
 mpv/gui/media.py
 mpv/gui/night_next.lua
 mpv/gui/personal.py
+mpv/gui/picture.py
+mpv/gui/playback_bridge.py
 mpv/gui/player.py
 mpv/gui/qml/ActionTile.qml
+mpv/gui/qml/AnnualReport.qml
+mpv/gui/qml/BacklogPriority.qml
+mpv/gui/qml/CardLinks.qml
 mpv/gui/qml/CircleButton.qml
 mpv/gui/qml/Collections.qml
 mpv/gui/qml/ContinuePage.qml
+mpv/gui/qml/DownloadLinkDialog.qml
 mpv/gui/qml/EmptyState.qml
 mpv/gui/qml/EpisodePicker.qml
 mpv/gui/qml/EpisodeRow.qml
@@ -51,6 +60,7 @@ mpv/gui/qml/ManualLinkDialog.qml
 mpv/gui/qml/MarkButton.qml
 mpv/gui/qml/MetadataDialog.qml
 mpv/gui/qml/NightSky.qml
+mpv/gui/qml/PicturePicker.qml
 mpv/gui/qml/PlayerPage.qml
 mpv/gui/qml/Poster.qml
 mpv/gui/qml/PosterCard.qml
@@ -60,6 +70,14 @@ mpv/gui/qml/ResumeCard.qml
 mpv/gui/qml/SettingsPage.qml
 mpv/gui/qml/ShowPage.qml
 mpv/gui/qml/Sidebar.qml
+mpv/gui/qml/SpeedControl.qml
+mpv/gui/qml/PicksPage.qml
+mpv/gui/qml/RatingDialog.qml
+mpv/gui/qml/AnimeDialog.qml
+mpv/gui/qml/CalendarPage.qml
+mpv/gui/qml/ReleaseMonth.qml
+mpv/gui/qml/PublicReleases.qml
+mpv/gui/qml/ReleasePanel.qml
 mpv/gui/qml/StatsPage.qml
 mpv/gui/qml/StatusPage.qml
 mpv/gui/qml/StoragePage.qml
@@ -81,10 +99,16 @@ mpv/gui/qml/media/manrope-OFL.txt
 mpv/gui/qml/media/manrope.ttf
 mpv/gui/qml/media/oswald-OFL.txt
 mpv/gui/qml/media/oswald.ttf
+mpv/gui/qml/media/tmdb-blue-short.svg 8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c
 mpv/gui/qml/theme.js
 mpv/gui/relink.py
 mpv/gui/requirements.txt
+mpv/gui/anilist.py
+mpv/gui/release_calendar.py
+mpv/gui/release_discovery.py
+mpv/gui/release_notifications.py
 mpv/gui/series_status.py
+mpv/gui/spoilers.py
 mpv/gui/start.bat
 mpv/gui/storage_delete.py
 mpv/gui/theme.py

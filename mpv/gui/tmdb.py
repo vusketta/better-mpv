@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import series_status
+import card_links
 from i18n import tr
 from config import parse_float, parse_int
 
@@ -34,6 +35,25 @@ RETRY_AFTER_FAILURE = 5 * 60
 RATING_RETRY_AFTER_FAILURE = 30 * 60
 PROBE_TIMEOUT = 7.0
 UA = "better-mpv-control/1.0 (personal mpv control center)"
+
+
+# Genre filters use the same local key in RU/EN libraries. Unknown labels
+# from other sources remain usable and are never discarded.
+_GENRE_EN = dict(line.split(":", 1) for line in (
+    "драма:drama", "комедия:comedy", "триллер:thriller", "мультфильм:animation",
+    "документальный:documentary", "боевик:action", "приключения:adventure",
+    "криминал:crime", "семейный:family", "фэнтези:fantasy", "история:history",
+    "ужасы:horror", "музыка:music", "детектив:mystery", "мелодрама:romance",
+    "фантастика:science fiction", "телевизионный фильм:tv movie", "военный:war",
+    "вестерн:western", "боевик и приключения:action & adventure",
+    "детский:kids", "новости:news", "реалити-шоу:reality", "нф и фэнтези:sci-fi & fantasy",
+    "мыльная опера:soap", "ток-шоу:talk", "война и политика:war & politics",
+))
+
+
+def genre_key(genre):
+    name = str(genre or "").strip().casefold()
+    return _GENRE_EN.get(name, name)
 
 
 class ProviderError(Exception):
@@ -264,6 +284,12 @@ class MetadataService:
 
     @staticmethod
     def _base_key(show: dict[str, Any]) -> str:
+        if show.get("manual") and card_links.pick_identity(show):
+            return show["id"]
+        if show.get("manual") and show.get("kind") == "series":
+            match = re.fullmatch(r"https://www[.]themoviedb[.]org/tv/([1-9][0-9]{0,8})", show.get("manual_url") or "")
+            if match:
+                return "catalog-tv:" + match[1]
         key = normalize_title(show.get("folder") or show.get("title") or "")
         return "movie:" + key if key and show.get("kind") == "movie" else key
 
@@ -319,7 +345,7 @@ class MetadataService:
             return True
         updated = parse_float(entry.get("updated"), 0.0)
         series = not key.removeprefix("en:").startswith("movie:")
-        if series and series_status.needs_upgrade(entry):
+        if series and (series_status.needs_upgrade(entry) or (series_status.ongoing(entry) and "schedule" not in entry)):
             return True
         ttl = 86400 if series and series_status.ongoing(entry) else CACHE_TTL
         if not 0 <= now - updated <= ttl or entry.get("image_retry"):
@@ -436,6 +462,39 @@ class MetadataService:
             base_title = str(entry.get("title") or "") if isinstance(entry, dict) else ""
         return {"tmdbId": tmdb_id, "title": title, "baseTitle": base_title,
                 "hasOverride": bool(tmdb_id > 0 or title)}
+
+    def discover_picks(self, category, genres, excluded, anime=False, page=1):
+        if category not in ("movie", "tv") or type(page) is not int or not 1 <= page <= 500:
+            raise ValueError("Invalid discovery request")
+        token = self._token()
+        if not token:
+            raise ProviderError(tr('Токен TMDB не найден'))
+
+        def fetch(path, **params):
+            query = urllib.parse.urlencode(dict(language=self.locale, **params))
+            return http_json(f"{TMDB_BASE}/{path}?{query}", {"Authorization": "Bearer " + token},
+                             timeout=self.timeout)
+
+        names = {row["id"]: row["name"] for row in fetch(f"genre/{category}/list")["genres"]}
+        wanted = {genre_key(g) for g in genres}
+        ids = [str(key) for key, name in names.items() if genre_key(name) in wanted]
+        params = {"include_adult": "false", "vote_count.gte": 50}
+        if anime:
+            params.update(with_origin_country="JP", with_genres="16")
+        if ids and not anime:
+            params["with_genres"] = "|".join(ids)
+        data = fetch(f"discover/{category}", page=page, **params)
+        rows = data["results"]
+        next_page = page + 1 if page < min(500, int(data.get("total_pages", 1))) else 0
+        cards = [dict(displayTitle=row.get("title") or row.get("name") or "",
+                     genres=[names[g] for g in row["genre_ids"] if g in names],
+                     yearText=(row.get("release_date") or row.get("first_air_date") or "")[:4],
+                     posterUrl=f"{IMAGE_BASE}/w342{row['poster_path']}" if row.get("poster_path") else "",
+                     url=f"https://www.themoviedb.org/{category}/{int(row['id'])}")
+                for row in rows if row["id"] not in excluded and not row.get("adult")
+                and (category != "tv" or anime or 16 not in row["genre_ids"] or "JP" not in row.get("origin_country", []))]
+
+        return cards, next_page
 
     def search_titles(self, query: str, kind: str = "series") -> list[dict[str, Any]]:
         query = str(query or "").strip()
@@ -594,7 +653,7 @@ class MetadataService:
                 self._rating_queue.clear()
                 self._rating_pending.clear()
 
-    def prefetch(self, shows: list[dict[str, Any]], *, expected_epoch: int | None = None) -> bool:
+    def prefetch(self, shows: list[dict[str, Any]], *, expected_epoch: int | None = None, force=False) -> bool:
         # Один проход без токена вместо чтения файла для каждой папки.
         if not self._downloads or not shows or not self._token():
             return False
@@ -604,16 +663,16 @@ class MetadataService:
             if expected_epoch is not None and expected_epoch != epoch:
                 return False
             pending = {key: show for show in shows if (key := self.cache_key(show))
-                       and (epoch, key) not in self._fetching and not self._recently_failed(key, now)}
+                       and (epoch, key) not in self._fetching and (force or not self._recently_failed(key, now))}
             entries = self._meta["shows"].copy()
         needed = {key: show for key, show in pending.items()
-                  if self._entry_needs_refresh(key, entries.get(key), now)}
+                  if force or self._entry_needs_refresh(key, entries.get(key), now)}
         with self._lock:
             if epoch != self._epoch:
                 return False
             if not self._downloads:
                 return False
-            self._queued.update(needed)
+            self._queued.update({k: dict(v, force_calendar=True) for k, v in needed.items()} if force else needed)
             if self._worker is not None:
                 return True
             if not self._queued:
@@ -632,7 +691,10 @@ class MetadataService:
                 show = self._queued.pop(key)
                 epoch = self._epoch
             try:
-                self.ensure_show(show, epoch=epoch)
+                if show.get("force_calendar"):
+                    self.ensure_show(show, force=True, epoch=epoch)
+                else:
+                    self.ensure_show(show, epoch=epoch)
             except Exception as exc:
                 self.last_error = type(exc).__name__
 
@@ -1307,6 +1369,11 @@ class MetadataService:
         with self._lock:
             manual = dict(self._overrides.get(self._base_key(show)) or {})
         tmdb_id = max(0, parse_int(manual.get("tmdb_id"), 0))
+        if not tmdb_id:
+            tmdb_id = card_links.pick_identity(show)
+        base = self._base_key(show)
+        if not tmdb_id and base.startswith("catalog-tv:"):
+            tmdb_id = parse_int(base.split(":")[-1], 0)
         if tmdb_id > 0:
             source = "manual"
         else:
@@ -1360,6 +1427,7 @@ class MetadataService:
 
         result = {
             "tmdb_id": tmdb_id,
+            "media_type": category,
             "title": str(details.get("name") or details.get("original_name") or show.get("folder") or ""),
             "original_title": str(details.get("original_name") or ""),
             "overview": str(details.get("overview") or ""),
@@ -1376,7 +1444,41 @@ class MetadataService:
             "updated": int(time.time()),
             "source": source,
         }
+        if not movie:
+            old = self.cached(show) or {}
+            if old.get("tmdb_id") != tmdb_id:
+                old = {}
+            if series_status.ongoing(result) or series_status.ongoing(old):
+                result["schedule"] = self._schedule(result, old, token, epoch)
         return result
+
+    def _schedule(self, meta, old, token, epoch):
+        # Only the seasons around the current release, including a season boundary.
+        seasons = {meta.get("last_season"), meta.get("next_season")} - {None, 0}
+        if not seasons and meta.get("seasons"):
+            seasons.add(meta["seasons"])
+        if not seasons:
+            return old.get("schedule", {})
+        schedule = {}
+        for season in sorted(seasons):
+            if epoch != self._epoch or not self._downloads:
+                return old.get("schedule", {})
+            url = f"{TMDB_BASE}/tv/{meta['tmdb_id']}/season/{season}"
+            try:
+                data = http_json(url, {"Authorization": "Bearer " + token}, timeout=self.timeout)
+            except ProviderError:
+                data = None
+            episodes = data.get("episodes") if isinstance(data, dict) else None
+            if not isinstance(episodes, list):
+                meta["schedule_error"] = True
+                schedule[str(season)] = old.get("schedule", {}).get(str(season), {})
+                continue
+            schedule[str(season)] = {
+                str(series_status.number(ep.get("episode_number"))): day
+                for ep in episodes if isinstance(ep, dict) and series_status.number(ep.get("episode_number"))
+                and (day := series_status.air_date(ep.get("air_date")))
+            }
+        return schedule
 
     def ensure_show(self, show: dict[str, Any], force: bool = False, *, epoch: int | None = None) -> dict[str, Any] | None:
         key = self.cache_key(show)

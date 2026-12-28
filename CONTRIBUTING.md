@@ -68,6 +68,7 @@ git diff --no-index -- .\mpv\gui\player.py ..\previous-copy\mpv\gui\player.py
 | Экраны и оформление | `mpv/gui/qml/`, `mpv/gui/theme.py`, `mpv/gui/qml/theme.js` |
 | Точка входа и привязки Qt | `mpv/gui/main.py`, `bridge.py`, `personal.py` |
 | Библиотека, метаданные, представления | `mpv/gui/media.py`, `tmdb.py`, `viewmodel.py`, `library_model.py` |
+| Управление плеером: Qt-слоты, создание сеанса и очередь команд | `mpv/gui/playback_bridge.py` |
 | Воспроизведение и автопереход | `mpv/gui/player.py`, `mpv/gui/night_next.lua` |
 | Установка скриптов и настройки | `install.ps1`, `mpv/mpv.conf`, `mpv/script-opts/`, `mpv/gui/config.py`, `mpv/gui/journal.py` |
 | Резервные копии и проверка данных журнала | `mpv/gui/backup.py`, `journal.py`, `journal_values.py`, `tests/test_personal.py` |

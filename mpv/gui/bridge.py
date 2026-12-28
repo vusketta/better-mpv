@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-from collections import deque
 from contextlib import nullcontext
 import logging
 import math
@@ -16,30 +15,35 @@ import sqlite3
 import threading
 import time
 from typing import Any
-from urllib.parse import urlparse
 
-from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QDateTime, QObject, QTimer, QTimeZone, QUrl, Signal, Slot
 
 from backup import BackupStore, write_atomic
 import links
+import card_links
+import backlog
 import storage_delete
 import matching
+import spoilers
 import viewmodel as vm
+import release_calendar
+from release_notifications import ReleaseAlerts
+from release_discovery import Discovery
+import anilist
 from i18n import tr
 from library_model import LibraryIndex, LibraryRows, card_at
-from personal import PersonalBridge
+from playback_bridge import PlaybackBridge
 from config import APP_VERSION, load_settings, save_library_folders
 from media import (
-    MediaLibrary, clear_intro_skip_cache, end_threshold, library_kind, normalize_key,
+    MediaLibrary, clear_intro_skip_cache, library_kind, normalize_key,
 )
-from player import FILE_ACTIONS
-from player import PlayerError, PlayerManager, default_state
+from player import PlayerManager, default_state
 from thumbs import ThumbnailService
 from theme import DEFAULT_THEME, THEMES
 from tmdb import MetadataService, ProviderError, probe_providers
 
 LIST_PAGES = ("continue", "watchlist", "series", "anime", "movie", "recent", "library")
-VALID_PAGES = LIST_PAGES + ("show", "player", "status", "history", "stats", "storage", "settings")
+VALID_PAGES = LIST_PAGES + ("show", "player", "status", "history", "stats", "picks", "calendar", "storage", "settings")
 
 
 def setup_logger(control_dir: str) -> logging.Logger:
@@ -73,7 +77,7 @@ def setup_logger(control_dir: str) -> logging.Logger:
     return logger
 
 
-class ControlBridge(PersonalBridge):
+class ControlBridge(PlaybackBridge):
     # --- сигналы свойств ---
     pageChanged = Signal()
     navSectionChanged = Signal()
@@ -81,10 +85,11 @@ class ControlBridge(PersonalBridge):
     headerChanged = Signal()
     continueShowsChanged = Signal()
     libraryShowsChanged = Signal()
+    calendarChanged = Signal()
+    animeResults = Signal(int, "QVariantList", bool)
     storageChanged = Signal()
     countsChanged = Signal()
     selectedShowChanged = Signal()
-    playerChanged = Signal()
     thumbnailPreviewChanged = Signal()
     _thumbResult = Signal(object)
     statusChanged = Signal()
@@ -97,16 +102,10 @@ class ControlBridge(PersonalBridge):
     # --- события для QML ---
     toast = Signal(str, str)
     checksFinished = Signal(object)
-    playFileReady = Signal()
-    playFinished = Signal(bool, str)
-    quitFinished = Signal()
-    _commandFinished = Signal(str, str)
     _scanFinished = Signal(object, object, str)
     _moviesChecked = Signal(object, bool, str)
     _statusFinished = Signal(object)
     _cacheFinished = Signal(str, str, object)
-    playerPanelChanged = Signal()
-    slidersReset = Signal()
     rootsChanged = Signal()
     scanActiveChanged = Signal()
 
@@ -137,6 +136,7 @@ class ControlBridge(PersonalBridge):
                 "--script=" + os.path.join(os.path.dirname(os.path.abspath(__file__)), "night_next.lua")
             ], logger=self.logger, external_pipe=external_pipe,
         )
+        self._load_preferred_volume()
         self.started_at = time.time()
         self.checks: dict[str, Any] | None = None
 
@@ -199,14 +199,7 @@ class ControlBridge(PersonalBridge):
         self._last_reconnect_probe = 0.0
 
         self.checksFinished.connect(self._on_checks_finished)
-        self.playFileReady.connect(self._show_play_page)
-        self.playFinished.connect(self._on_play_finished)
-        self.quitFinished.connect(self._on_quit_finished)
-        self._commandFinished.connect(self._on_command_finished)
-        self._pending_commands: deque[tuple[str, dict[str, Any], str | None]] = deque()
-        self._command_active = False
-        self._quit_failed = False
-        self._async_commands = False
+        self._init_playback_controls()
         self._async_scans = False
         self._scan_active = False
         self._scan_pending: set[str] = set()
@@ -220,14 +213,22 @@ class ControlBridge(PersonalBridge):
         self._published_revisions = self.tmdb.revisions()
         self._cacheFinished.connect(self._finish_cache_clear)
         self._panel_source = self._player_view
-        self.playerChanged.connect(self._notify_panel)
         self._roots: list[dict[str, Any]] = []
         self._deletion: tuple[str, str, tuple[Path, ...], tuple[storage_delete.Video, ...]] | None = None
         self._status_active = False
         self._status_pending = False
         self._statusFinished.connect(self._on_status_finished)
         self._closing = False
-        self.busyChanged.connect(self._discard_obsolete_commands)
+        self.alerts = ReleaseAlerts(self)
+        self._discovery = Discovery(self)
+        self.anilist = anilist.Client(self)
+        self.anilist.results.connect(self.animeResults)
+        self.anilist.changed.connect(self.calendarChanged)
+        self._anime_clock = QTimer(self)
+        self._anime_clock.setInterval(30000)
+        self._anime_clock.timeout.connect(self._check_anime)
+        self._anime_time = None
+        self._anime_check = 0
 
     # ------------------------------------------------------------------
     # Инициализация
@@ -382,16 +383,15 @@ class ControlBridge(PersonalBridge):
         if not 0 <= season_index < len(seasons):
             return {}
         episodes = seasons[season_index]["episodes"]
-        return episodes[index] if 0 <= index < len(episodes) else {}
+        if not 0 <= index < len(episodes):
+            return {}
+        return spoilers.protected_episode(episodes[index], self._selected_view.get("kind"),
+                                          self.features.get("spoilers"), self._revealed_spoilers)
 
     @Property("QVariantMap", notify=thumbnailPreviewChanged)
     def thumbnailPreview(self) -> dict[str, Any]:
         """Последний готовый кадр для превью таймлайна."""
         return self._thumbnail_preview
-
-    @Property("QVariantMap", notify=playerChanged)
-    def playbackSummary(self) -> dict[str, Any]:
-        return {k: self._player_view.get(k) for k in ("running", "connected", "paused", "idle", "current")}
 
     @Property("QVariantMap", notify=storageChanged)
     def storage(self):
@@ -559,40 +559,6 @@ class ControlBridge(PersonalBridge):
         self.rescan()
         return ""
 
-    @Property("QVariantMap", notify=playerChanged)
-    def playerTime(self) -> dict[str, Any]:
-        return {key: self._player_view[key] for key in ("position", "positionText", "duration")}
-
-    @Property(bool, notify=playerPanelChanged)
-    def embeddedVideo(self) -> bool:
-        return bool(self._player_raw.get("embedded") and self._player_raw.get("path")
-                    and not self._player_raw.get("idle") and self._player_raw.get("running"))
-
-    @Slot(str)
-    def videoKey(self, key: str) -> None:
-        if not self.embeddedVideo:
-            return
-        if key in {"h-down", "h-up"}:
-            self._command("keydown" if key == "h-down" else "keyup", {"key": "h"})
-        elif key in {"b", "F6", "F7", "F8", "ENTER", "ESC", "UP", "DOWN",
-                                           "LEFT", "RIGHT", "m", "j", "v", "a", "s", "[", "]"}:
-            self._command("keypress", {"key": key})
-
-    @Property("QVariantMap", notify=playerPanelChanged)
-    def playerPanel(self) -> dict[str, Any]:
-        return {key: value for key, value in self._player_view.items()
-                if key not in ("tracks", "position", "positionText", "remainingText")}
-
-    @Property("QVariantMap", notify=playerPanelChanged)
-    def playerIndicator(self) -> dict[str, Any]:
-        return self.playbackSummary
-
-    def _notify_panel(self) -> None:
-        # Изменение времени не перестраивает обложку, меню и дорожки.
-        if self._panel_source is not self._player_view:
-            self._panel_source = self._player_view
-            self.playerPanelChanged.emit()
-
     @Property("QVariantMap", notify=statusChanged)
     def statusOverview(self) -> dict[str, Any]:
         result = self._status.copy()
@@ -616,11 +582,6 @@ class ControlBridge(PersonalBridge):
         return self._selected_view
 
     selectedShow = Property("QVariantMap", _get_selected_show, notify=selectedShowChanged)
-
-    def _get_player(self) -> dict[str, Any]:
-        return self._player_view
-
-    player = Property("QVariantMap", _get_player, notify=playerChanged)
 
     def _get_status(self) -> dict[str, Any]:
         return self._status
@@ -972,6 +933,9 @@ class ControlBridge(PersonalBridge):
             self._facets = facets
             self.filtersChanged.emit()
         self._by_id = {view["id"]: view for view in views}
+        if self.journal.options.get("anime_links"):
+            self._check_anime()
+        self.calendarChanged.emit()
         aliases = {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
         if aliases != getattr(self, "_linked_ids", {}):
             self._linked_ids = aliases
@@ -1002,7 +966,7 @@ class ControlBridge(PersonalBridge):
             self._selected_view = selected
             if not selected and self._page == "show":
                 # Сериал исчез из библиотеки — возвращаемся на список.
-                target = self._return_page if self._return_page in LIST_PAGES + ("player", "history", "stats", "storage") else "continue"
+                target = self._return_page if self._return_page in LIST_PAGES + ("player", "history", "stats", "picks", "calendar", "storage") else "continue"
                 self._selected_id = ""
                 self._set_page_internal(target)
             self.selectedShowChanged.emit()
@@ -1017,11 +981,121 @@ class ControlBridge(PersonalBridge):
         if pairs:
             self._attach_entries(pairs)
 
+    @Property(QObject, constant=True)
+    def discovery(self):
+        return self._discovery
+
+    @Slot()
+    def testNotification(self):
+        if self.alerts.enabled():
+            self.alerts.message.emit("BetterMPV", tr("Проверка уведомлений Windows"))
+
+    def animeIds(self):
+        links = self.journal.options.get("anime_links", {})
+        return {link["media"] for show in self._built_by_id.values()
+                if (link := release_calendar.link_for(show, links))}
+
+    def _check_anime(self, force=False):
+        ids = self.animeIds()
+        if not ids:
+            self._anime_clock.stop()
+            return
+        if not self._anime_clock.isActive():
+            self._anime_clock.start()
+        if force or time.monotonic() >= self._anime_check:
+            self._anime_check = time.monotonic() + 1800
+            self.anilist.refresh(ids, force)
+        now = time.time()
+        clock = (bytes(QTimeZone.systemTimeZoneId()), QDateTime.currentDateTime().date(),
+                 sum(t <= now for item in self.anilist.cache.values() for t in item["times"].values()))
+        if self._anime_time != clock:
+            self._anime_time = clock
+            self.calendarChanged.emit()
+
+    @Slot(str, result=int)
+    def searchAnime(self, text):
+        if self.features["online"] and text.strip():
+            return self.anilist.find(text.strip()[:200])
+        return 0
+
+    @Slot(str, "QVariantMap", result=bool)
+    def bindAnime(self, key, link):
+        show = self._built_by_id.get(key)
+        # QML passes Number fields through QVariantMap as doubles.
+        link = {k: int(v) if type(v) is float and v.is_integer() else v for k, v in link.items()}
+        if not show or show.get("kind") != "anime" or (link and not release_calendar.valid_link(link)):
+            return False
+        return self._store_anime_link(key, show.get("linked_id"), link)
+
+    def _store_anime_link(self, key, linked_id, link):
+        links = dict(self.journal.options.get("anime_links", {}))
+        for alias in (key, linked_id):
+            if alias:
+                if link:
+                    links[alias] = link
+                else:
+                    links.pop(alias, None)
+        if not self._save("anime_links", links):
+            return False
+        self._anime_check = 0
+        self._check_anime()
+        self.calendarChanged.emit()
+        return True
+
+    def _release_rows(self, shows, preferences=None):
+        zone = QTimeZone.systemTimeZone()
+        return release_calendar.rows(shows, self._by_id, self.tmdb.cached, preferences,
+                                     local_time=lambda t: QDateTime.fromSecsSinceEpoch(int(t), zone).toPython(),
+                                     links=self.journal.options.get("anime_links"), cache=self.anilist.cache,
+                                     failed=self.anilist.failed)
+
+    @Property("QVariantList", notify=calendarChanged)
+    def calendarRows(self):
+        return self._release_rows(self._built_by_id, self.journal.options.get("release_tracking"))
+
+    @Slot(str, result="QVariantMap")
+    def releaseInfo(self, key):
+        show = self._built_by_id.get(key)
+        if not show or show.get("kind") not in ("series", "anime"):
+            return {}
+        meta = self.tmdb.cached(show) or {}
+        preferences = self.journal.options.get("release_tracking", {})
+        link = release_calendar.link_for(show, self.journal.options.get("anime_links")) or {}
+        return dict(tracked=release_calendar.tracked(show, meta, preferences),
+                    rows=self._release_rows({key: show}), anime=show.get("kind") == "anime",
+                    link=link, animeError=link.get("media") in self.anilist.failed,
+                    query=meta.get("original_title") or meta.get("title") or show.get("folder") or "",
+                    season=meta.get("next_season") or meta.get("last_season") or 1,
+                    ended=meta.get("status") in ("Ended", "Canceled"),
+                    matched=bool(meta.get("tmdb_id")))
+
+    @Slot(str, bool)
+    def setReleaseTracking(self, key, enabled):
+        show = self._built_by_id.get(key)
+        if not show or show.get("kind") not in ("series", "anime"):
+            return
+        preferences = dict(self.journal.options.get("release_tracking", {}))
+        for alias in release_calendar.tracking_keys(show, self.tmdb.cached(show) or {}):
+            preferences[alias] = enabled
+        if self._save("release_tracking", preferences):
+            self.calendarChanged.emit()
+
+    @Slot()
+    def refreshCalendar(self):
+        if self.features["online"]:
+            shows = [s for s in self._built_by_id.values() if s.get("kind") in ("series", "anime")
+                     and (self.tmdb.cached(s) or {}).get("status") not in ("Ended", "Canceled")]
+            self._check_anime(force=True)
+            if not self.tmdb.prefetch(shows, force=True) and not self.animeIds():
+                self.toast.emit(tr("Нет тайтлов для обновления или не настроен TMDB"), "info")
+
     def _link_metadata(self, show):
         meta = self.tmdb.cached(show) or {}
         override = self.tmdb.override_info(show)["tmdbId"]
         if override:
             return dict(meta, tmdb_id=override)
+        if not meta.get("tmdb_id") and card_links.pick_identity(show):
+            return dict(meta, tmdb_id=card_links.pick_identity(show))
         return meta
 
     def _attach_entries(self, pairs):
@@ -1075,6 +1149,9 @@ class ControlBridge(PersonalBridge):
             saved = self.watchlist
             kind = self.watchlistKind
             views = [v for v in views if v["id"] in saved and (kind == "all" or v["kind"] == kind)]
+            if self.watchlistSort == "priority":
+                priorities = self.watchlistPriorities
+                views.sort(key=lambda v: -backlog.rank(priorities.get(v["id"], backlog.DEFAULT)))
         else:
             views = self._filter_library(views)
         if self._page == "recent":
@@ -1099,7 +1176,9 @@ class ControlBridge(PersonalBridge):
             self._reload_timer.start(max(0, int(delay_ms)))
 
     def _refresh_player_view(self) -> None:
-        view = vm.build_player_view(self._player_raw, self._episode_index, self.tmdb)
+        view = spoilers.protected_player(
+            vm.build_player_view(self._player_raw, self._episode_index, self.tmdb),
+            self._episode_index, self.features.get("spoilers"), self._revealed_spoilers)
         if view != self._player_view:
             self._player_view = view
             self.playerChanged.emit()
@@ -1328,11 +1407,12 @@ class ControlBridge(PersonalBridge):
         self.playerChanged.emit()
         return True
 
-    def _sync_player(self) -> None:
+    def _sync_player(self, remember_volume: bool = False) -> None:
         try:
             raw = self.player_manager.state()
         except Exception:  # noqa: BLE001
             return
+        self._remember_player_volume(raw, remember_volume)
         if raw == self._player_raw:
             return
         if self._update_time_only(raw):
@@ -1342,7 +1422,9 @@ class ControlBridge(PersonalBridge):
         old_paused = self._player_raw.get("paused")
         old_running = bool(self._player_raw.get("running"))
         self._player_raw = raw
-        self._player_view = vm.build_player_view(raw, self._episode_index, self.tmdb)
+        self._player_view = spoilers.protected_player(
+            vm.build_player_view(raw, self._episode_index, self.tmdb),
+            self._episode_index, self.features.get("spoilers"), self._revealed_spoilers)
         self.playerChanged.emit()
         self._update_header()
         self._request_current_episode_ratings(raw)
@@ -1355,12 +1437,7 @@ class ControlBridge(PersonalBridge):
         else:
             self._sync_media_title()
         if playing_changed:
-            if not raw.get("running"):
-                self._pending_commands.clear()
-            elif old_playing_path:
-                self._pending_commands = deque(
-                    cmd for cmd in self._pending_commands if cmd[0] not in FILE_ACTIONS
-                )
+            self._discard_commands_for_media_change(bool(raw.get("running")), old_playing_path)
             self._schedule_library_reload(600)
         if self._page == "status" and old_running != bool(raw.get("running")):
             self._refresh_status()
@@ -1421,8 +1498,12 @@ class ControlBridge(PersonalBridge):
                 subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
             else:
                 subtitle = tr("В библиотеке: {}  ·  Видеофайлов: {}").format(total, episodes)
+        elif self._page == "picks":
+            title, subtitle = tr("Рекомендации"), ""
         elif self._page == "history":
             title, subtitle = tr("История просмотра"), tr("По дням · первый запуск и общее время просмотра")
+        elif self._page == "calendar":
+            title, subtitle = tr("Календарь"), tr("Оригинальные премьеры · Время на этом компьютере")
         elif self._page == "stats":
             title, subtitle = tr("Статистика"), tr("Время просмотра без пауз и перемоток")
         elif self._page == "show":
@@ -1479,11 +1560,11 @@ class ControlBridge(PersonalBridge):
         self._page = page
         if page in LIST_PAGES:
             self._nav_section = page
-        elif page in ("player", "status", "history", "stats", "storage", "settings"):
+        elif page in ("player", "status", "history", "stats", "picks", "calendar", "storage", "settings"):
             self._nav_section = page
         elif page == "show":
             self._nav_section = self._return_page if self._return_page in LIST_PAGES else ""
-            if self._return_page in ("library", "player", "status", "history", "stats", "storage", "settings"):
+            if self._return_page in ("library", "player", "status", "history", "stats", "picks", "calendar", "storage", "settings"):
                 self._nav_section = self._return_page
         if page != old_page:
             self.pageChanged.emit()
@@ -1492,7 +1573,7 @@ class ControlBridge(PersonalBridge):
 
     @Slot(str)
     def navigate(self, page: str) -> None:
-        if page not in LIST_PAGES + ("player", "status", "history", "stats", "storage", "settings"):
+        if page not in LIST_PAGES + ("player", "status", "history", "stats", "picks", "calendar", "storage", "settings"):
             return
         if page in ("history", "stats"):
             if self.journal.flush():
@@ -1531,7 +1612,7 @@ class ControlBridge(PersonalBridge):
             return
         if self._page in LIST_PAGES:
             self._return_page = self._page
-        elif self._page in ("player", "status", "history", "stats", "storage", "settings"):
+        elif self._page in ("player", "status", "history", "stats", "picks", "calendar", "storage", "settings"):
             self._return_page = self._page
         self._selected_id = show_id
         self._selected_view = view
@@ -1578,7 +1659,7 @@ class ControlBridge(PersonalBridge):
     @Slot()
     def goBack(self) -> None:
         target = self._return_page
-        if target not in LIST_PAGES + ("player", "status", "history", "stats", "storage", "settings"):
+        if target not in LIST_PAGES + ("player", "status", "history", "stats", "picks", "calendar", "storage", "settings"):
             target = "continue"
         self._selected_id = ""
         self._selected_view = {}
@@ -1684,6 +1765,79 @@ class ControlBridge(PersonalBridge):
     def openPirateBayForCurrent(self) -> bool:
         query = self._tracker_current_query()
         return self.openPirateBaySearch(query if links.clean_query(query) else "")
+
+    @Slot(str, result="QVariantMap")
+    def titleLinkInfo(self, show_id: str) -> dict[str, Any]:
+        view = self._by_id.get(str(show_id or ""))
+        if not view:
+            return {}
+        custom = card_links.custom_url(view, self.journal.options)
+        return {"customUrl": custom, "defaultSource": self.downloadSource,
+                "tmdbAvailable": bool(card_links.tmdb_url(view, links.clean_query))}
+
+    @Slot(str, result=bool)
+    def openTitleTmdb(self, show_id: str) -> bool:
+        view = self._by_id.get(str(show_id or ""))
+        url = card_links.tmdb_url(view, links.clean_query) if view else ""
+        return self._open_tracker_url(url) if url else False
+
+    def _title_link_view(self, show_id: str) -> dict[str, Any]:
+        view = self._by_id.get(str(show_id or "")) or {}
+        # Explicit opening/editing uses the latest manual URL even if a background
+        # library scan has not yet published its refreshed card.
+        manual = card_links.manual_key(view)
+        if manual:
+            entry = self.journal.manual_entry(manual)
+            if entry is not None:
+                return dict(view, manualUrl=entry.get("url") or "")
+        return view
+
+    @Slot(str, result=str)
+    def titleDownloadUrl(self, show_id: str) -> str:
+        return card_links.custom_url(self._title_link_view(show_id), self.journal.options)
+
+    @Slot(str, result=bool)
+    def openTitleDownload(self, show_id: str) -> bool:
+        view = self._title_link_view(show_id)
+        if not view:
+            return False
+        custom = card_links.custom_url(view, self.journal.options)
+        if custom:
+            return self._open_tracker_url(custom)
+        query = card_links.search_title(view, self.downloadSource)
+        factory = links.rutracker_search_url if self.downloadSource == "rutracker" else links.piratebay_search_url
+        return self._open_tracker_url(factory(query))
+
+    @Slot(str, str, result=bool)
+    def setTitleDownloadUrl(self, show_id: str, url: str) -> bool:
+        view = self._by_id.get(str(show_id or ""))
+        if not view:
+            return False
+        target = card_links.web_url(url)
+        if target is None:
+            self.toast.emit(tr('Укажите корректную ссылку http(s)://…'), "error")
+            return False
+        try:
+            manual = card_links.manual_key(view)
+            if manual:
+                if not self.journal.set_manual_download_url(manual, target):
+                    return False
+                self._reload_library()
+            else:
+                keys = card_links.scanned_keys(view)
+                if not keys:
+                    return False
+                saved = card_links.saved_links(self.journal.options)
+                for key in keys[1:]:
+                    saved.pop(key, None)
+                saved[keys[0]] = target
+                self.journal.save(card_links.PREFERENCES, saved)
+        except sqlite3.Error:
+            self.toast.emit(tr('Не удалось сохранить ссылку'), "error")
+            return False
+        self._download_revision += 1
+        self.optionsChanged.emit()
+        return True
 
     @Slot(str, result="QVariantMap")
     def metadataInfo(self, show_id: str) -> dict[str, Any]:
@@ -1838,17 +1992,7 @@ class ControlBridge(PersonalBridge):
 
     @staticmethod
     def _manual_url(raw: str) -> str | None:
-        text = str(raw or "").strip()
-        if not text:
-            return ""
-        if len(text) > 2048:
-            return None
-        if "://" not in text:
-            text = "https://" + text
-        parsed = urlparse(text)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return None
-        return text
+        return card_links.web_url(raw, allow_bare=True)
 
     @Slot(str, result="QVariantMap")
     def manualEntry(self, entry_id: str) -> dict[str, Any]:
@@ -1856,6 +2000,13 @@ class ControlBridge(PersonalBridge):
 
     @Slot(str, str, str, str, bool, result=str)
     def saveManualEntry(self, entry_id: str, kind: str, title: str, url: str, watched: bool) -> str:
+        return self._save_manual_entry(entry_id, kind, title, url, watched)
+
+    @Slot(str, str, str, bool, result=str)
+    def saveBacklogEntry(self, kind: str, title: str, url: str, watched: bool) -> str:
+        return self._save_manual_entry("", kind, title, url, watched, bookmark=True)
+
+    def _save_manual_entry(self, entry_id, kind, title, url, watched, bookmark=False):
         kind = str(kind or "").strip().lower()
         if kind not in ("series", "anime", "movie"):
             self.toast.emit(tr('Выберите тип записи'), "error")
@@ -1875,13 +2026,31 @@ class ControlBridge(PersonalBridge):
             if is_update:
                 self.journal.save_manual(entry_id, kind, title, target_url, bool(watched))
             else:
-                entry_id = self.journal.add_manual(kind, title, target_url, bool(watched))
+                # Reuse an exact existing manual title rather than overwriting its watch state or URL.
+                existing = [entry for entry in self.journal.manual_entries()
+                            if entry["kind"] == kind and entry["title"].casefold() == title.casefold()] if bookmark else []
+                if len(existing) > 1:
+                    self.toast.emit(tr('Найдено несколько записей. Выберите нужную в библиотеке.'), "error")
+                    return ""
+                if len(existing) == 1:
+                    entry_id = existing[0]["id"]
+                    key = getattr(self, "_linked_ids", {}).get(entry_id, entry_id)
+                    if key not in self.watchlist:
+                        if not self._save("watchlist", [*self.journal.options.get("watchlist", []), entry_id]):
+                            return ""
+                    self._refresh_watchlist()
+                    self.toast.emit(tr('Запись уже в библиотеке. Ссылка и прогресс сохранены.'), "success")
+                    return entry_id
+                entry_id = self.journal.add_manual(kind, title, target_url, bool(watched), bookmark=bookmark)
         except sqlite3.Error:
             self.logger.exception("manual entry save failed")
             self.toast.emit(tr('Не удалось сохранить запись'), "error")
             return ""
+        if bookmark:
+            self.optionsChanged.emit()
         self._reload_library()
-        self.toast.emit(tr('Запись обновлена') if is_update else tr('Добавлено в библиотеку'), "success")
+        self.toast.emit(tr('Запись обновлена') if is_update else
+                        tr('Добавлено в отложенное') if bookmark else tr('Добавлено в библиотеку'), "success")
         return entry_id
 
     @Slot(str, result=bool)
@@ -1902,7 +2071,7 @@ class ControlBridge(PersonalBridge):
     @Slot(str, result=bool)
     def openManualUrl(self, entry_id: str) -> bool:
         entry = self.journal.manual_entry(str(entry_id or "")) or {}
-        url = str(entry.get("url") or "").strip()
+        url = card_links.web_url(entry.get("url"))
         if not url:
             self.toast.emit(tr('Ссылка не указана'), "error")
             return False
@@ -1977,11 +2146,19 @@ class ControlBridge(PersonalBridge):
         return True
 
     def _restore_backup_state(self) -> None:
+        self._load_preferred_volume()
+        self._discovery.cancel()
+        self.anilist.invalidate()
+        self._anime_check = 0
+        self.calendarChanged.emit()
         saved = self.journal.options
         saved_features = saved.get("features") if isinstance(saved.get("features"), dict) else {}
         features = {name: bool(saved_features.get(name, default))
                     for name, default in self._defaults.items()}
         self.settings["features"] = features
+        self._revealed_spoilers.clear()
+        self._refresh_spoilers()
+        self._download_revision += 1
         theme_id = saved.get("theme") if isinstance(saved.get("theme"), str) else DEFAULT_THEME
         self._theme.set_theme(theme_id if theme_id in THEMES else DEFAULT_THEME)
         self._filters = {}
@@ -1994,6 +2171,7 @@ class ControlBridge(PersonalBridge):
         self._history_to = ""
         self._history_kind = "all"
         self.tmdb.allow_downloads(features.get("online", True))
+        self._check_anime()
         self._apply_style()
         self._sync_levels(self._player_raw)
         self._update_plan()
@@ -2198,353 +2376,6 @@ class ControlBridge(PersonalBridge):
         self._status = status
         self.statusChanged.emit()
 
-    # ------------------------------------------------------------------
-    # Плеер
-    # ------------------------------------------------------------------
-
-    def _resume_target(self, path: str) -> tuple[float, dict[str, Any] | None]:
-        hit = self._episode_index.get(normalize_key(path))
-        if not hit:
-            return 0.0, None
-        ep = hit["episode"]
-        pr = ep.get("progress")
-        threshold = end_threshold(self.settings)
-        position = 0.0
-        if pr:
-            dur = float(pr.get("duration") or 0.0)
-            pos = float(pr.get("position") or 0.0)
-            if not pr.get("finished") and not (dur > 0 and pos >= dur - threshold):
-                position = max(0.0, pos)
-        return position, hit
-
-    def _validate_play(self, path: str, show_id: str | None) -> tuple[str, float, str] | None:
-        path = str(path or "")
-        if not path:
-            self.toast.emit(tr('Не указан видеофайл'), "error")
-            return None
-        hit = self._episode_index.get(normalize_key(path))
-        if not hit:
-            self.toast.emit(tr('Видео не найдено в библиотеке'), "error")
-            return None
-        if show_id and hit["show"]["id"] != show_id:
-            self.toast.emit(tr('Файл не относится к выбранному видео'), "error")
-            return None
-        if hit["show"].get("offline"):
-            self.toast.emit(tr("Видеофайл недоступен. Подключите диск и обновите библиотеку."), "error")
-            return None
-        actual = hit["episode"]["path"]
-        position, _ = self._resume_target(actual)
-        return actual, position, hit["show"]["id"]
-
-    def _start_play(self, actual_path: str, position: float, show_id: str) -> None:
-        if self._player_busy:
-            return
-        self._player_busy = True
-        self._style_path = self._level_path = ""
-        self._player_busy_text = tr('Открываю видео…')
-        self.busyChanged.emit()
-        threading.Thread(
-            target=self._play_worker, args=(actual_path, self.resume_start(position), show_id),
-            name="native-player-play", daemon=True,
-        ).start()
-
-    @Slot()
-    def _show_play_page(self) -> None:
-        if self._closing:
-            return
-        self._selected_id = ""
-        self._selected_view = {}
-        self.selectedShowChanged.emit()
-        self._set_page_internal("player")
-        self._update_header()
-
-    def _play_worker(self, path: str, position: float, show_id: str) -> None:
-        try:
-            available = os.path.isfile(path)
-            if self._closing:
-                return
-            if not available:
-                self.playFinished.emit(False, tr("Видеофайл недоступен. Подключите диск и обновите библиотеку."))
-                return
-            self.playFileReady.emit()
-            self.logger.info("play request: %s @ %.3f", os.path.basename(path), position)
-            self.player_manager.play(path, position)
-            if self._closing:
-                return
-            self.playFinished.emit(True, "")
-        except Exception as exc:  # noqa: BLE001
-            self.logger.exception("play failed")
-            if self._closing:
-                return
-            self.playFinished.emit(False, str(exc) or tr('Не удалось открыть видео'))
-
-    @Slot(bool, str)
-    def _on_play_finished(self, ok: bool, message: str) -> None:
-        self._player_busy = False
-        self._player_busy_text = ""
-        self.busyChanged.emit()
-        self._sync_player()
-        self._sync_media_title(force=True)
-        if not ok:
-            self.toast.emit(message or tr('Не удалось открыть видео'), "error")
-        self._schedule_library_reload(650)
-        if self._page == "status":
-            self._refresh_status()
-
-    @Slot(result="QVariantList")
-    def playbackEpisodes(self):
-        current = self._player_view.get("current") or {}
-        show = self._by_id.get(current.get("showId"))
-        if not show or show["kind"] == "movie":
-            return []
-        return [{key: ep.get(key) for key in ("path", "label", "episodeTitle", "filename",
-                                              "finished", "missing", "offline")}
-                for season in show["seasons"] for ep in season["episodes"]]
-
-    @Slot(str)
-    def playShow(self, show_id: str) -> None:
-        if self._player_busy:
-            return
-        show = self._built_by_id.get(show_id)
-        if not show:
-            return
-        p = show.get("progress")
-        if p:
-            path = p.get("resume_path") or ""
-        else:
-            episodes = show.get("episodes") or []
-            path = next((ep["path"] for ep in episodes if not ep.get("missing")), "")
-        validated = self._validate_play(path, show_id)
-        if validated:
-            actual, position, sid = validated
-            self._start_play(actual, position, sid)
-
-    @Slot(str)
-    def playShowNext(self, show_id: str) -> None:
-        if self._player_busy:
-            return
-        show = self._built_by_id.get(show_id)
-        if not show:
-            return
-        p = show.get("progress") or {}
-        path = p.get("next_path") or ""
-        validated = self._validate_play(path, show_id)
-        if validated:
-            actual, position, sid = validated
-            self._start_play(actual, position, sid)
-
-    @Slot(str, str, bool)
-    def playEpisode(self, path: str, show_id: str, restart: bool) -> None:
-        if self._player_busy:
-            return
-        validated = self._validate_play(path, show_id)
-        if not validated:
-            return
-        actual, position, sid = validated
-        if restart:
-            position = 0.0
-        self._start_play(actual, position, sid)
-
-    @Slot()
-    def launchPlayer(self) -> None:
-        if self._player_busy:
-            return
-        self._player_busy = True
-        self._player_busy_text = tr('Запускаю mpv…')
-        self.busyChanged.emit()
-        threading.Thread(target=self._launch_worker, name="native-player-launch", daemon=True).start()
-
-    def _launch_worker(self) -> None:
-        try:
-            self.player_manager.launch()
-            if self._closing:
-                return
-            self.playFinished.emit(True, "")
-        except Exception as exc:  # noqa: BLE001
-            self.logger.exception("launch failed")
-            if self._closing:
-                return
-            self.playFinished.emit(False, str(exc) or tr('Не удалось запустить mpv'))
-
-    @Slot()
-    def quitMpv(self) -> None:
-        if self._player_busy:
-            return
-        self._player_busy = True
-        self._player_busy_text = tr('Закрываю mpv…')
-        self.busyChanged.emit()
-        threading.Thread(target=self._quit_worker, name="native-player-quit", daemon=True).start()
-
-    def _quit_worker(self) -> None:
-        self._quit_failed = False
-        try:
-            self.player_manager.quit()
-        except Exception:  # noqa: BLE001
-            self._quit_failed = True
-            self.logger.exception("quit failed")
-        if self._closing:
-            return
-        self.quitFinished.emit()
-
-    def _on_quit_finished(self) -> None:
-        self._player_busy = False
-        self._player_busy_text = ""
-        self.busyChanged.emit()
-        self._sync_player()
-        if self._quit_failed or self._player_raw.get("running"):
-            self.toast.emit(tr('Не удалось закрыть mpv'), "error")
-            return
-        self.toast.emit(tr('mpv закрыт'), "success")
-        if self._page == "player":
-            # QML перерисует страницу по playerState; заголовок обновляем сразу.
-            self._update_header()
-        self._schedule_library_reload(300)
-
-    def enable_async_commands(self) -> None:
-        """Для GUI с циклом событий. Прямые вызовы без GUI остаются синхронными."""
-        self._async_commands = True
-
-    def _discard_obsolete_commands(self) -> None:
-        if self._player_busy:
-            # При смене файла или закрытии не переносим команды на новый файл.
-            self._pending_commands.clear()
-
-    def _enqueue_command(self, action: str, params: dict[str, Any]) -> None:
-        # Только абсолютные позиции и громкость можно заменить более свежим значением.
-        if action in ("seek", "volume", "sub_delay") and self._pending_commands and self._pending_commands[-1][0] == action:
-            self._pending_commands.pop()
-        self._pending_commands.append((action, params, self._command_path(action)))
-        self._run_next_command()
-
-    def _run_next_command(self) -> None:
-        if self._command_active or self._closing or not self._pending_commands:
-            return
-        self._command_active = True
-        threading.Thread(
-            target=self._command_worker, args=self._pending_commands.popleft(),
-            name="native-player-command", daemon=True,
-        ).start()
-
-    def _command_path(self, action: str) -> str | None:
-        return (self._player_raw.get("path") or "") if action in FILE_ACTIONS else None
-
-    def _command_worker(self, action: str, params: dict[str, Any], expected_path: str | None) -> None:
-        if self._closing:
-            return
-        if self._player_busy:
-            self._commandFinished.emit(action, "")
-            return
-        error = ""
-        try:
-            self.player_manager.command(action, params, expected_path=expected_path)
-        except Exception as exc:
-            self.logger.exception("player command failed: %s", action)
-            error = str(exc) or tr('Команда не выполнена')
-        if not self._closing:
-            self._commandFinished.emit(action, error)
-
-    @Slot(str, str)
-    def _on_command_finished(self, action: str, error: str) -> None:
-        self._command_active = False
-        if self._closing or self._player_busy:
-            return
-        if error:
-            self.toast.emit(error, "error")
-        self._sync_player()
-        if error and action in ("seek", "volume"):
-            self.slidersReset.emit()
-        if not error and action in ("seek", "seek_by", "next_episode", "audio", "subtitle"):
-            self._schedule_library_reload(500 if action == "next_episode" else 900)
-        self._run_next_command()
-
-    def _command(self, action: str, params: dict[str, Any] | None = None) -> None:
-        if self._player_busy:
-            return
-        if self._async_commands:
-            if not self._closing:
-                self._enqueue_command(action, params or {})
-            return
-        try:
-            self.player_manager.command(action, params or {}, expected_path=self._command_path(action))
-        except PlayerError as exc:
-            self.toast.emit(str(exc) or tr('Команда не выполнена'), "error")
-            return
-        except Exception as exc:  # noqa: BLE001
-            self.logger.exception("player command failed: %s", action)
-            self.toast.emit(str(exc) or tr('Команда не выполнена'), "error")
-            return
-        self._sync_player()
-        if action in ("seek", "seek_by", "next_episode", "audio", "subtitle"):
-            self._schedule_library_reload(900 if action != "next_episode" else 500)
-
-    @Slot()
-    def togglePause(self) -> None:
-        self._command("play_pause")
-
-    @Slot(float)
-    def seek(self, position: float) -> None:
-        self._command("seek", {"position": float(position)})
-
-    @Slot(float)
-    def seekBy(self, delta: float) -> None:
-        self._command("seek_by", {"delta": float(delta)})
-
-    @Slot(float)
-    def setVolume(self, value: float) -> None:
-        self._command("volume", {"value": float(value)})
-
-    @Slot()
-    def toggleMute(self) -> None:
-        self._command("mute_toggle")
-
-    @Slot(int)
-    def selectAudio(self, track_id: int) -> None:
-        self._remember_selected("audio", track_id)
-        self._command("audio", {"id": int(track_id)})
-
-    @Slot(str)
-    def selectSubtitle(self, raw_id: str) -> None:
-        text = str(raw_id)
-        self._remember_selected("sub", text)
-        if text in ("no", "off", "", "0"):
-            self._command("subtitle", {"id": "no"})
-        else:
-            try:
-                track_id = int(text)
-            except ValueError:
-                return
-            self._command("subtitle", {"id": track_id})
-
-    @Slot()
-    def toggleSubtitles(self) -> None:
-        self._command("subtitles_toggle")
-
-    @Slot(str)
-    def playerAction(self, command: str) -> None:
-        if command in ("blur", "night", "sleep"):
-            self._command(command)
-
-    @Slot()
-    def skipAccept(self) -> None:
-        self._command("skip_accept")
-
-    @Slot()
-    def skipCancel(self) -> None:
-        self._command("skip_cancel")
-
-    @Slot()
-    def nextEpisode(self) -> None:
-        self._command("next_episode")
-        self._schedule_library_reload(700)
-
-    @staticmethod
-    def _same_path(first: str, second: str) -> bool:
-        first = str(first or "")
-        second = str(second or "")
-        if not first or not second:
-            return first == second
-        return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
-
     def _playing_path(self) -> str:
         raw = self._player_raw
         if not raw.get("running") or raw.get("idle"):
@@ -2627,6 +2458,10 @@ class ControlBridge(PersonalBridge):
         if self._closing:
             return
         self._closing = True
+        self.alerts.pending.stop()
+        self._discovery.cancel()
+        self.anilist.invalidate()
+        self._anime_clock.stop()
         self._thumb_seq += 1
         with self._media_title_lock:
             self._media_title_seq += 1
@@ -2640,7 +2475,7 @@ class ControlBridge(PersonalBridge):
             self.journal.flush()
         except Exception:
             self.logger.exception("Cannot save session")
-        self._pending_commands.clear()
+        self._clear_pending_commands()
         if self._reload_timer is not None:
             self._reload_timer.stop()
         try:

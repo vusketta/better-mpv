@@ -1,0 +1,50 @@
+from datetime import datetime, timezone, timedelta
+from unittest import TestCase
+from unittest.mock import patch
+
+import anilist
+from release_calendar import rows, valid_link
+
+
+class AniListTests(TestCase):
+    def setUp(self):
+        self.stamp = int(datetime(2030, 1, 1, 22, 30, tzinfo=timezone.utc).timestamp())
+        self.link = dict(media=21, first=101, season=2, episode=1, localSeason=1, localEpisode=13)
+        self.show = dict(id="a", kind="anime", episodes=[dict(season=1, episode=14, path="14.mkv")])
+        self.meta = dict(ongoing=True, schedule={"2": {"2": "2030-01-01"}})
+
+    def calendar(self, offset, delta=-1):
+        zone = timezone(timedelta(hours=offset))
+        return rows({"a": self.show}, {"a": dict(displayTitle="Test", posterUrl="")},
+                    lambda _: self.meta, links={"a": self.link}, now=self.stamp + delta,
+                    cache={"21": {"times": {"102": self.stamp, "100": self.stamp - 10}}},
+                    local_time=lambda t: datetime.fromtimestamp(t, zone))
+
+    def test_timezone_boundary_and_absolute_numbering(self):
+        east, = self.calendar(7)
+        west, = self.calendar(-5)
+        self.assertEqual((east["day"], east["clock"]), ("2030-01-02", "05:30"))
+        self.assertEqual((west["day"], west["clock"]), ("2030-01-01", "17:30"))
+        self.assertEqual((east["season"], east["episode"], east["path"]), (2, 2, "14.mkv"))
+        self.assertFalse(east["aired"])
+        self.assertTrue(self.calendar(7, 0)[0]["aired"])
+
+    def test_fallback_and_collision(self):
+        self.meta["schedule"]["1"] = {"14": "2029-12-30"}
+        first, second = self.calendar(7)
+        self.assertEqual((first["clock"], first["path"]), ("", ""))
+        self.assertEqual(second["path"], "14.mkv")
+        self.show["episodes"] *= 2
+        self.assertFalse(self.calendar(7)[1]["path"])
+
+    def test_link_validation(self):
+        self.assertTrue(valid_link(self.link))
+        for bad in (False, 0, "2", 1.1, -3, 100000):
+            self.assertFalse(valid_link(dict(self.link, first=bad)))
+
+    def test_payload_and_bad_response(self):
+        media = dict(id=21, airingSchedule=dict(nodes=[dict(episode=102, airingAt=self.stamp)]))
+        with patch("anilist.request", return_value={"Media": media}):
+            self.assertEqual(anilist.schedule(21), {"102": self.stamp})
+            with self.assertRaises(ValueError):
+                anilist.schedule(42)

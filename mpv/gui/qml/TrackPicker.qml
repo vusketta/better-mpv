@@ -63,6 +63,10 @@ Rectangle {
                 text: off ? picker.tr('Выкл') : [modelData.langLabel, modelData.name].filter(Boolean).join(' · ')
                 Accessible.name: text
                 Accessible.checked: selected
+                readonly property bool labelTruncated: trackLabel.truncated
+                ToolTip.visible: (hovered || visualFocus) && labelTruncated
+                ToolTip.delay: 450
+                ToolTip.text: text
                 background: Rectangle {
                     radius: T.radius
                     color: option.down ? app.theme.colors.raised : option.hovered ? app.theme.colors.hover : option.selected ? app.theme.colors.tint : T.transparent
@@ -70,6 +74,7 @@ Rectangle {
                 }
                 contentItem: RowLayout {
                     Text {
+                        id: trackLabel
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         textFormat: Text.PlainText
