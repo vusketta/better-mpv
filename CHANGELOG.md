@@ -1,8 +1,10 @@
 # История изменений BetterMPV
 
-## [v1.3.0](https://github.com/vusketta/better-mpv/releases/tag/v1.3.0)
+## [v1.3.0](https://github.com/vusketta/better-mpv/releases/tag/v1.3.0) — 28 декабря 2026 года
 
-Windows: исходный ZIP с проверкой запуска после распаковки. При обновлении сохраните резервную копию настроек и истории.
+[Скачать ZIP для Windows](https://github.com/vusketta/better-mpv/releases/download/v1.3.0/BetterMPV-v1.3.0-39c8550bd1f5-windows.zip) · [Контрольная сумма SHA-256](https://github.com/vusketta/better-mpv/releases/download/v1.3.0/BetterMPV-v1.3.0-39c8550bd1f5-windows.zip.sha256)
+
+Перед обновлением сохраните резервную копию настроек и истории. [Как обновить BetterMPV](docs/windows-distribution.md)
 
 ### Исправления после проверки на Windows
 

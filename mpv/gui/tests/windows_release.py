@@ -107,7 +107,13 @@ def installed(profile, phase):
                 if phase == "seed":
                     snapshot.write_text(json.dumps(data), encoding="utf-8")
                 else:
-                    assert data == json.loads(snapshot.read_bytes()), "journal changed"
+                    expected_data = json.loads(snapshot.read_bytes())
+                    # Pre-1.3 backups have no manual links or confirmed EOF events.
+                    expected_data.setdefault("links", [])
+                    expected_data.setdefault("rejected", [])
+                    for session in expected_data["sessions"]:
+                        session.setdefault("eof_confirmed", False)
+                    assert data == expected_data, "journal changed"
                     assert app.languageId == "en"
                     assert app.previewBackup(str(profile / "original.json"))
                     app.setRewind(5)
