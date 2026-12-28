@@ -32,7 +32,7 @@ class PickRankingTests(unittest.TestCase):
         self.assertEqual(ranked[0]["reason"], "ratings")
 
     def test_recent_rotation_stays_in_relevance_band(self):
-        rows = [view(f"drama{i}") for i in range(9)] + [view("irrelevant", genres=("Horror",))]
+        rows = [view(f"drama{i}") for i in range(picks.BATCH * 2 + 1)] + [view("irrelevant", genres=("Horror",))]
         first = picks.choose(rows, {"drama"}, {}, (), set(), 19)
         second = picks.choose(rows, {"drama"}, {}, [c["identity"] for c in first], set(), 20)
         self.assertEqual(first, picks.choose(rows, {"drama"}, {}, (), set(), 19))
@@ -117,3 +117,126 @@ class PickEngineTests(unittest.TestCase):
         self.assertEqual(cards, [])
         self.assertTrue(error)
         self.assertEqual(nxt, 0)
+
+
+class RotationTests(unittest.TestCase):
+    req = PickEngineTests.req
+
+    def test_strict_no_repeats_until_explicit_restart(self):
+        rows = [view(str(i), genres=("Drama" if i < 3 else "Horror",)) for i in range(15)]
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+        from dataclasses import replace
+        returned = []
+        for i in range(1, 13):
+            req = replace(self.req(i, external=False, views=rows), favorites=("Drama",),
+                          locale="ru-RU" if i % 2 else "en-US")
+            engine.latest = i
+            cards, error, nxt = engine._build(req)
+            self.assertFalse(error)
+            engine.accepted(req, cards, refresh=True)
+            returned.extend(c["key"] for c in cards)
+        self.assertEqual(len(returned), 15)
+        self.assertEqual(len(set(returned)), 15)
+        self.assertEqual(nxt, 0)
+        engine.restart(False, "series")
+        self.assertTrue(engine._build(req)[0])
+
+    def test_long_run_of_duplicate_provider_pages_advances_once_to_end(self):
+        pages = []
+        def discover(*args, page, **kwargs):
+            pages.append(page)
+            return [remote(2 if page == 36 else 1)], page + 1 if page < 36 else 0
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0, discover_picks=discover), lambda *args: None)
+        results = []
+        for i in range(1, 80):
+            req = self.req(i)  # refresh even when the previous page was entirely filtered
+            engine.latest = i
+            cards, error, nxt = engine._build(req)
+            self.assertFalse(error)
+            engine.accepted(req, cards, refresh=True)
+            results.extend(c["identity"] for c in cards)
+            if not nxt:
+                break
+        self.assertEqual(results, ["tmdb:tv:1", "tmdb:tv:2"])
+        self.assertEqual(pages, list(range(1, 37)))
+
+    def test_new_online_filter_bypasses_one_slow_stale_online_call(self):
+        from dataclasses import replace
+        started, release, done = threading.Event(), threading.Event(), threading.Event()
+        results = []
+        def discover(category, *args, **kwargs):
+            if category == "tv":
+                started.set()
+                release.wait(3)
+            return [remote(91, category)], 0
+        def emit(*args):
+            results.append(args)
+            done.set()
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0, discover_picks=discover), emit)
+        try:
+            engine.submit(self.req(1))
+            self.assertTrue(started.wait(1))
+            engine.submit(replace(self.req(2), kind="movie"))
+            self.assertTrue(done.wait(1), "new filter blocked behind old network call")
+            self.assertEqual(results[0][0], 2)
+            self.assertFalse(engine.has_seen(True, "series"))
+        finally:
+            release.set()
+            engine.close()
+
+    def test_related_liked_seed_then_discover_with_buffered_next(self):
+        from dataclasses import replace
+        calls = []
+        def related(category, seed, **kwargs):
+            calls.append(("related", seed))
+            return [remote(i) for i in range(10, 30)], 2
+        def discover(*args, **kwargs):
+            calls.append(("discover", kwargs["page"]))
+            return [remote(i, genres=("Comedy",)) for i in range(30, 50)], 0
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0, discover_picks=discover,
+                                              related_picks=related), lambda *args: None)
+        req = replace(self.req(1, views=[view("liked", tmdbId=91), view("hated", tmdbId=92)]),
+                      ratings={"liked": 9, "hated": 2})
+        engine.latest = 1
+        cards, error, _ = engine._build(req)
+        self.assertFalse(error)
+        self.assertEqual(calls, [("related", 91)])
+        self.assertTrue(all(c["reason"] == "similar" and c["reasonTitle"] == "liked" for c in cards))
+        engine.accepted(req, cards)
+        engine._build(req, warm=True, anticipated=cards)
+        self.assertEqual(calls, [("related", 91), ("discover", 1)])
+        req = replace(req, number=2)
+        engine.latest = 2
+        more, _, _ = engine._build(req)
+        self.assertFalse({c["identity"] for c in cards} & {c["identity"] for c in more})
+        self.assertEqual(len(calls), 2)  # Foreground next uses reservoir without network.
+
+    def test_latest_of_three_runs_when_either_busy_slot_frees(self):
+        from dataclasses import replace
+        started = [threading.Event(), threading.Event()]
+        release = [threading.Event(), threading.Event()]
+        finished = threading.Event()
+        results = []
+        def discover(category, *args, anime=False, **kwargs):
+            i = 0 if category == "movie" else 1 if anime else -1
+            if i >= 0:
+                started[i].set()
+                release[i].wait(4)
+            return [remote(36, category)], 0
+        def emit(*args):
+            results.append(args)
+            finished.set()
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0, discover_picks=discover), emit)
+        try:
+            for i, kind in enumerate(("movie", "anime")):
+                engine.submit(replace(self.req(i + 1), kind=kind))
+                self.assertTrue(started[i].wait(1))
+            engine.submit(self.req(3))
+            self.assertEqual(engine.running[True], 2)
+            release[1].set()
+            self.assertTrue(finished.wait(1), "latest request waited for both stale jobs")
+            self.assertEqual([r[0] for r in results], [3])
+        finally:
+            release[0].set()
+            release[1].set()
+            engine.close()

@@ -647,6 +647,8 @@ ApplicationWindow {
         calendarState = {offset: 0, list: true, kind: '', target: target}
         app.navigate('calendar')
     }
+    // The recommendation filters live only for this window; no user settings are written.
+    property var picksState: null
     property var calendarState: ({offset: 0, list: false, kind: ''})
     Component { id: calendarPage; CalendarPage { stateStore: win.calendarState } }
     Component { id: stats; ScrollingPage { page: Component { StatsPage {} } } }

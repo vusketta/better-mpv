@@ -3,169 +3,199 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import 'theme.js' as T
 
-Rectangle {
+// A small, poster-first library item. The geometry is identical while loading,
+// when artwork is missing, and after the thumbnail arrives.
+Item {
     id: card
     property var entry: null
+    property string posterPath: ''
     property bool busy: false
-    property real artWidth: 200
     readonly property bool available: !!entry && !busy
     readonly property bool external: !!entry && !!entry.url
     readonly property bool bookmarked: !!entry && !external && !!app.watchlist[entry.key]
+    readonly property string cardIdentity: entry ? entry.identity || '' : ''
+    readonly property string titleText: entry ? entry.title || '' : ''
     signal openRequested()
     signal addRequested(bool watched, bool bookmark)
     signal dismissRequested()
     signal revealRequested(var item)
-    function tr(source) { return app.translations[source] || source }
-
-    radius: T.radiusLg
-    color: app.theme.colors.panel
-    border.color: activeFocus ? app.theme.colors.accent : app.theme.colors.raised
-    implicitHeight: content.implicitHeight + 20
-    activeFocusOnTab: !!entry
-    Accessible.role: Accessible.Button
-    Accessible.name: entry ? entry.title : tr('Загрузка…')
-    onActiveFocusChanged: if (activeFocus) revealRequested(card)
-    Keys.onReturnPressed: if (available) external ? addRequested(false, false) : openRequested()
-    Keys.onEnterPressed: if (available) external ? addRequested(false, false) : openRequested()
-    Keys.onSpacePressed: if (available) external ? addRequested(false, false) : openRequested()
-
+    onAvailableChanged: if (!available && menu.opened) menu.close()
+    onCardIdentityChanged: if (menu.opened) menu.close()
+    function tr(s) { return app.translations[s] || s }
     function reasonText() {
-        if (!entry) return ""
-        if (entry.reason === "favorite")
-            return tr("Любимый жанр: ") + entry.reasonGenre
-        if (entry.reason === "ratings")
-            return tr("По вашей истории: ") + entry.reasonGenre
-        return entry.reason === "popular" ? tr("Популярное в TMDB") : tr("Из библиотеки")
+        if (!entry) return ''
+        if (entry.reason === 'similar' && entry.reasonTitle)
+            return tr('Похоже на: ') + entry.reasonTitle
+        if (entry.reason === 'favorite' && entry.reasonGenre)
+            return tr('Любимый жанр: ') + entry.reasonGenre
+        if (entry.reason === 'ratings' && entry.reasonGenre)
+            return tr('По вашей истории: ') + entry.reasonGenre
+        return entry.reason === 'popular' ? tr('Популярное в TMDB') : tr('Ещё не смотрели')
     }
+    implicitHeight: content.implicitHeight
+    opacity: busy && entry ? 0.62 : 1
 
-    ColumnLayout {
+    Column {
         id: content
-        width: Math.max(0, card.width - 20)
-        anchors.top: parent.top
-        anchors.topMargin: 10
-        anchors.horizontalCenter: parent.horizontalCenter
-        spacing: 7
-
+        width: parent.width
+        spacing: 5
         Poster {
             id: art
-            Layout.alignment: Qt.AlignHCenter
-            Layout.preferredWidth: Math.min(content.width, card.artWidth)
-            Layout.preferredHeight: Layout.preferredWidth * 1.5
-            path: card.entry ? card.entry.poster : ""
-            title: card.entry ? card.entry.title : ""
+            objectName: 'pick-art'
+            width: parent.width
+            height: Math.round(width * 1.5)
+            path: card.posterPath
+            title: card.titleText
             imageRadius: T.radius
-            Tag {
-                visible: !!card.entry && !!card.entry.rating
-                x: 8; y: 8
-                glyph: "star"
-                text: card.entry ? card.entry.rating : ""
-                ink: app.theme.colors.gold
+            maxSourceWidth: 342
+            Item {
+                // A stage for missing art rather than showing the previous film.
+                visible: !art.path
+                anchors.fill: parent
+                clip: true
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: app.theme.colors.panelAlt }
+                        GradientStop { position: 1; color: app.theme.colors.selected }
+                    }
+                }
+                Repeater {
+                    model: 3
+                    Rectangle {
+                        required property int index
+                        width: art.width * (1.05 - index * 0.17)
+                        height: width
+                        radius: width / 2
+                        x: art.width * 0.57 + index * 12
+                        y: -width * 0.48 + index * 7
+                        color: 'transparent'
+                        border.width: 1
+                        border.color: app.theme.colors.selectedBorder
+                        opacity: 0.32
+                    }
+                }
+                UiIcon {
+                    anchors.centerIn: parent
+                    visible: !card.entry
+                    glyph: 'movie'
+                    size: 32
+                    color: app.theme.colors.faint
+                }
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: 16
+                    text: card.titleText
+                    textFormat: Text.PlainText
+                    color: app.theme.colors.ink2
+                    font.family: T.display
+                    font.pixelSize: Math.min(28, art.width / 7.6)
+                    maximumLineCount: 4
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    elide: Text.ElideRight
+                }
             }
             MouseArea {
+                id: coverHover
                 anchors.fill: parent
                 enabled: card.available
+                hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: card.openRequested()
             }
-        }
-        Text {
-            objectName: 'pick-title'
-            Layout.fillWidth: true
-            Layout.preferredHeight: 44
-            lineHeightMode: Text.FixedHeight
-            lineHeight: 20
-            verticalAlignment: Text.AlignVCenter
-            text: card.entry ? card.entry.title : ""
-            textFormat: Text.PlainText
-            color: app.theme.colors.ink
-            font.family: T.family
-            font.pixelSize: 17
-            font.bold: true
-            maximumLineCount: 2
-            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
-            elide: Text.ElideRight
-            ToolTip.visible: truncated && titleHover.hovered
-            ToolTip.text: text
-            HoverHandler { id: titleHover }
-        }
-        Text {
-            Layout.fillWidth: true
-            text: card.entry ? [card.entry.year, card.entry.genres].filter(Boolean).join(" · ") : ""
-            textFormat: Text.PlainText
-            color: app.theme.colors.muted
-            font.family: T.family
-            font.pixelSize: 13
-            elide: Text.ElideRight
-            HoverHandler { id: metaHover }
-            ToolTip.visible: truncated && metaHover.hovered
-            ToolTip.text: text
-        }
-        Text {
-            objectName: 'pick-reason'
-            Layout.fillWidth: true
-            text: card.reasonText()
-            textFormat: Text.PlainText
-            color: app.theme.colors.accent
-            font.family: T.family
-            font.pixelSize: 13
-            elide: Text.ElideRight
-            ToolTip.visible: truncated && whyHover.hovered
-            ToolTip.text: text
-            HoverHandler { id: whyHover }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 5
-            UiButton {
-                id: primaryAction
-                objectName: 'pick-primary'
-                onActiveFocusChanged: if (activeFocus) card.revealRequested(primaryAction)
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                enabled: card.available
-                primary: true
-                text: card.external ? card.tr("Добавить") : card.tr("Открыть")
-                ToolTip.visible: hovered && card.external
-                ToolTip.text: card.tr("Добавить в библиотеку")
-                onClicked: card.external ? card.addRequested(false, false) : card.openRequested()
+            Tag {
+                visible: !!card.entry && !!card.entry.rating
+                x: 8; y: 8
+                glyph: 'star'
+                text: card.entry ? card.entry.rating || '' : ''
+                ink: app.theme.colors.gold
             }
-            UiButton {
-                id: bookmarkAction
+            IconButton {
+                id: bookmark
                 objectName: 'pick-bookmark'
-                onActiveFocusChanged: if (activeFocus) card.revealRequested(bookmarkAction)
-                Layout.preferredWidth: 44
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 7
+                visible: !!card.entry
                 enabled: card.available
+                implicitWidth: 34; implicitHeight: 34
                 glyph: card.bookmarked ? 'bookmark' : 'bookmark_border'
                 checked: card.bookmarked
-                Accessible.name: card.tr("Отложить")
-                ToolTip.visible: hovered
-                ToolTip.text: card.tr("Отложить")
-                onClicked: card.addRequested(false, true)
+                hint: card.tr(card.bookmarked ? 'Убрать из отложенного' : 'Отложить')
+                onActiveFocusChanged: if (activeFocus) card.revealRequested(bookmark)
+                onClicked: if (card.available) card.addRequested(false, true)
             }
             UiButton {
+                id: primary
+                objectName: 'pick-primary'
+                anchors.left: parent.left; anchors.bottom: parent.bottom
+                anchors.margins: 7
+                visible: !!card.entry
+                enabled: card.available
+                glyph: card.external ? 'add' : 'arrow_forward'
+                readonly property string actionText: card.tr(card.external ? 'Добавить' : 'Открыть')
+                text: card.external || hovered || visualFocus ? actionText : ''
+                width: text ? Math.min(implicitWidth, art.width - 14) : 33
+                height: 32
+                Accessible.name: actionText + ': ' + card.titleText
+                ToolTip.visible: hovered
+                ToolTip.text: card.external ? card.tr('Добавить в библиотеку') : card.titleText
+                onActiveFocusChanged: if (activeFocus) card.revealRequested(primary)
+                onClicked: if (card.available) card.external ? card.addRequested(false, false) : card.openRequested()
+            }
+        }
+        RowLayout {
+            width: parent.width; height: 38
+            spacing: 3
+            Item {
+                Layout.fillWidth: true; Layout.fillHeight: true
+                Rectangle {
+                    visible: !card.entry
+                    width: parent.width * 0.74; height: 10; y: 7
+                    radius: 4; color: app.theme.colors.raised
+                }
+                Text {
+                    objectName: 'pick-title'
+                    anchors.fill: parent
+                    text: card.titleText
+                    textFormat: Text.PlainText
+                    color: app.theme.colors.ink
+                    font.family: T.family
+                    font.pixelSize: 15
+                    font.weight: Font.Bold
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: 19
+                    maximumLineCount: 2
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    elide: Text.ElideRight
+                    HoverHandler { id: titleHover }
+                    ToolTip.visible: truncated && titleHover.hovered
+                    ToolTip.text: text
+                }
+            }
+            IconButton {
                 id: more
                 objectName: 'pick-more'
-                onActiveFocusChanged: if (activeFocus) card.revealRequested(more)
-                Layout.preferredWidth: 44
+                Layout.preferredWidth: 31; Layout.preferredHeight: 30
+                Layout.alignment: Qt.AlignTop
+                visible: !!card.entry
                 enabled: card.available
+                flatStyle: true
+                hint: card.tr('Действия')
                 glyph: 'more_horiz'
-                Accessible.name: card.tr("Действия")
-                ToolTip.visible: hovered && !menu.visible
-                ToolTip.text: card.tr("Действия")
+                onActiveFocusChanged: if (activeFocus) card.revealRequested(more)
                 onClicked: menu.open()
                 Popup {
                     id: menu
                     parent: more
-                    x: more.width - width
-                    y: -height - 5
+                    x: more.width - width; y: -height - 5
                     width: 218
-                    padding: 8
-                    margins: 10
-                    modal: true
-                    focus: true
+                    padding: 8; margins: 8
+                    modal: true; focus: true
                     onOpened: watchedAction.forceActiveFocus()
-                    onClosed: if (more.visible) more.forceActiveFocus()
+                    onClosed: if (more.visible && more.enabled) more.forceActiveFocus()
                     background: Rectangle {
                         radius: T.radius
                         color: app.theme.colors.panelAlt
@@ -177,32 +207,59 @@ Rectangle {
                             id: watchedAction
                             objectName: 'pick-watched'
                             Layout.fillWidth: true
-                            flatStyle: true
-                            alignStart: true
-                            glyph: "visibility"
-                            text: card.tr("Уже смотрел")
-                            onClicked: { menu.close(); card.addRequested(true, false) }
+                            flatStyle: true; alignStart: true
+                            glyph: 'visibility'; text: card.tr('Уже смотрел')
+                            onClicked: { menu.close(); if (card.available) card.addRequested(true, false) }
                         }
                         UiButton {
                             objectName: 'pick-hidden'
                             Layout.fillWidth: true
-                            flatStyle: true
-                            alignStart: true
-                            glyph: "visibility_off"
-                            text: card.tr("Не интересно")
-                            onClicked: { menu.close(); card.dismissRequested() }
+                            flatStyle: true; alignStart: true
+                            glyph: 'visibility_off'; text: card.tr('Не интересно')
+                            onClicked: { menu.close(); if (card.available) card.dismissRequested() }
                         }
                         UiButton {
-                            Layout.fillWidth: true
                             visible: card.external
-                            flatStyle: true
-                            alignStart: true
-                            glyph: "open_in_new"
-                            text: "TMDB"
-                            onClicked: { menu.close(); card.openRequested() }
+                            Layout.fillWidth: true
+                            flatStyle: true; alignStart: true
+                            glyph: 'open_in_new'; text: 'TMDB'
+                            onClicked: { menu.close(); if (card.available) card.openRequested() }
                         }
                     }
                 }
+            }
+        }
+        Text {
+            width: parent.width; height: 17
+            text: card.entry ? [card.entry.year, card.entry.genres].filter(Boolean).join(' · ') : ''
+            textFormat: Text.PlainText
+            font.family: T.family; font.pixelSize: 12
+            color: app.theme.colors.muted
+            elide: Text.ElideRight
+            HoverHandler { id: metaHover }
+            ToolTip.visible: truncated && metaHover.hovered
+            ToolTip.text: text
+        }
+        RowLayout {
+            width: parent.width; height: 18
+            spacing: 5
+            UiIcon {
+                visible: !!card.entry
+                glyph: card.entry && card.entry.reason === 'similar' ? 'grain' : 'auto_awesome'
+                size: 14
+                color: app.theme.colors.accent
+            }
+            Text {
+                objectName: 'pick-reason'
+                Layout.fillWidth: true
+                text: card.reasonText()
+                textFormat: Text.PlainText
+                font.family: T.family; font.pixelSize: 12
+                color: app.theme.colors.ink2
+                elide: Text.ElideRight
+                HoverHandler { id: whyHover }
+                ToolTip.visible: truncated && whyHover.hovered
+                ToolTip.text: text
             }
         }
     }

@@ -126,11 +126,11 @@ class PersonalTests(unittest.TestCase):
 
     def test_discover_excludes_library(self):
         service = self.app.tmdb
-        genres = {"genres": [{"id": 18, "name": "Drama"}]}
         titles = {"results": [{"id": i, "title": str(i), "genre_ids": [18]} for i in (1, 2)]}
         with patch.object(service, "_token", return_value="test"), patch(
-                "tmdb.http_json", side_effect=[genres, titles]) as http:
+                "tmdb.http_json", return_value=titles) as http:
             cards, next_page = service.discover_picks("movie", ["drama"], {1}, page=2)
+        http.assert_called_once()  # No preliminary genre-list round trip.
         self.assertIn("page=2", http.call_args.args[0])
         self.assertEqual(next_page, 0)
         self.assertIn("with_genres=18", http.call_args.args[0])
@@ -258,6 +258,11 @@ class PersonalTests(unittest.TestCase):
         request()
         self.assertEqual([v["key"] for v in rows[-1]], ["a", "b"])
         self.assertTrue(self.app.hidePick("a"))
+        request()
+        self.assertEqual(rows[-1], [])  # refresh alone cannot repeat b
+        self.assertTrue(self.app.hasSeenPicks(False, "series"))
+        self.app.restartPicks(False, "series")
+        self.assertFalse(self.app.hasSeenPicks(False, "series"))
         request()
         self.assertEqual([v["key"] for v in rows[-1]], ["b"])
         self.assertEqual(self.app.myRatings, {})

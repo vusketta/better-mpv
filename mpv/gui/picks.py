@@ -1,18 +1,21 @@
 """Bounded, asynchronous recommendation batches. No network or DB on the GUI request path."""
 from collections import Counter, OrderedDict, defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+import json
+import pick_cache
 import random
 import re
 import threading
 import time
 
 import card_links
-from tmdb import genre_key
+from tmdb import MissingPickToken, genre_key
 
-BATCH = 3
+BATCH = 8
 RECENT = 24
-CACHE_PAGES = 30
-CACHE_SECONDS = 20 * 60
+MAX_DECKS = 9
+RESERVOIR = 160
+MAX_FETCH = 2
 _PROVIDER = re.compile(r"https://www[.]themoviedb[.]org/(movie|tv)/([1-9][0-9]{0,15})")
 
 
@@ -81,7 +84,10 @@ def score_card(row, favorite, learned, key):
     if row.get("url"):
         quality = (quality * votes + 6.5 * 100) / (votes + 100)
     score = affinity + (quality - 6.5) * .085 if rating else affinity
-    if favorite_hits:
+    if row.get("seedTitle"):
+        score += .50
+        reason, genre = "similar", ""
+    elif favorite_hits:
         reason, genre = "favorite", labels[sorted(favorite_hits)[0]]
     elif positive:
         g = max(positive, key=lambda x: (learned[x], x))
@@ -97,7 +103,7 @@ def make_card(item):
                 kind=row.get("kind", ""), year=row.get("yearText", ""),
                 genres=" · ".join(row.get("genres") or ()), url=row.get("url", ""),
                 poster=row.get("posterUrl", ""), rating=f"{rating:.1f}" if 0 < rating <= 10 else "",
-                reason=reason, reasonGenre=genre)
+                reason=reason, reasonGenre=genre, reasonTitle=row.get("seedTitle", ""))
 
 
 def unique_candidates(rows, hidden, excluded=()):
@@ -123,7 +129,7 @@ def choose(rows, favorite, learned, recent, seen, seed, limit=BATCH):
     scored.sort(key=lambda t: (-t[0], t[2]))
     rng = random.Random(seed)
     shown = []
-    used_genres = Counter()
+    used_genres, used_sources = Counter(), Counter()
     recent = set(recent)
     while scored and len(shown) < limit:
         best = scored[0][0]
@@ -142,17 +148,20 @@ def choose(rows, favorite, learned, recent, seen, seed, limit=BATCH):
         # Sample only within a relevance band, not the entire library.
         # Large tied libraries remain varied without evaluating every title's
         # presentation/overlap on the GUI's Python interpreter for each pick.
-        pool = fresh or wider or band
+        # Every third slot explores a slightly wider *relevant* neighborhood.
+        pool = (wider if len(shown) % 3 == 2 and wider else fresh or wider or band)
         if len(pool) > 96:
             pool = rng.sample(pool, 96)
         def priority(item):
             value, tags = item[:2]
             overlap = sum(min(2, used_genres[g]) for g in tags) / max(1, len(tags))
-            return value - .13 * overlap + rng.uniform(0, .13)
+            source = item[3].get('seedTitle') or ''
+            return value - .13 * overlap - .18 * min(3, used_sources[source]) + rng.uniform(0, .13)
         winner = max(pool, key=priority)
         scored.remove(winner)
         shown.append(make_card(winner))
         used_genres.update(winner[1])
+        used_sources[winner[3].get('seedTitle') or ''] += 1
     return shown
 
 
@@ -169,151 +178,314 @@ class Request:
     hidden: tuple
     pending: frozenset
     page: int
+    cache_epoch: int | None = None
+
+
+def seed_titles(req, salt):
+    """Select positive evidence only; send IDs, never the history/ratings themselves."""
+    items = {}
+    kind = "movie" if req.kind == "movie" else "tv"
+    prefix = f"tmdb:{kind}:"
+    for row in req.views:
+        if row.get("kind") != req.kind:
+            continue
+        score = req.ratings.get(row.get("linkedId"), req.ratings.get(row.get("id"), 0))
+        watched = row.get("watchedCount") or row.get("manualWatched")
+        if (score and score < 7) or (not score and not watched):
+            continue
+        key = identity(row)
+        if key.startswith(prefix) and key[len(prefix):].isdigit():
+            number = int(key[len(prefix):])
+            items[number] = (score or 6, row.get("displayTitle") or "")
+    rng = random.Random(salt)
+    ranked = sorted(sorted(items), key=lambda k: (items[k][0], rng.random()), reverse=True)
+    return {i: items[i][1] for i in ranked[:4]}
+
+
+@dataclass
+class Deck:
+    key: tuple
+    sources: deque
+    # Source cursors live independently from cached pages; evicting artwork,
+    # pages or previously shown candidates never rewinds the TMDB traversal.
+    busy: set = field(default_factory=set)
+    rows: OrderedDict = field(default_factory=OrderedDict)
+    calls: int = 0
 
 
 class Engine:
-    """One running + one replaceable pending job per lane, with latest-wins publication."""
-    def __init__(self, service, publish):
+    """Bounded latest-wins workers with a per-source cursor and a warm candidate pool."""
+    def __init__(self, service, publish, poster_publish=None):
         self.service = service
         self.publish = publish
+        self.art = pick_cache.PosterQueue(service, poster_publish) if poster_publish else None
         self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)
         self.latest = 0
         self.closed = False
         self.pending = {}
-        self.running = set()
+        self.running = {}  # at most two online jobs and one local
         self.recent = defaultdict(lambda: deque(maxlen=RECENT))
         self.seen = defaultdict(set)
-        self.pages = OrderedDict()  # only accessed by the online worker
+        self.decks = OrderedDict()
         self.epoch = random.SystemRandom().getrandbits(64)
+        self.impressions = pick_cache.Impressions(service) if hasattr(service, 'cache_dir') else None
 
     def valid(self, number):
         with self.lock:
             return not self.closed and self.latest == number
 
+    def current(self, req):
+        return self.valid(req.number) and (not req.external or req.cache_epoch is None
+                                           or self.service.cache_epoch == req.cache_epoch)
+
     def cancel(self, number):
-        with self.lock:
+        with self.changed:
             self.latest = number
             self.pending.clear()
+            self.changed.notify_all()
+        if self.art:
+            self.art.cancel()
 
     def close(self):
-        with self.lock:
+        with self.changed:
             self.closed = True
             self.pending.clear()
+            self.changed.notify_all()
+        if self.art:
+            self.art.close()
+
+    def forget_cache(self):
+        with self.lock:
+            self.decks.clear()
+            if self.impressions:
+                self.impressions = pick_cache.Impressions(self.service)
+
+    def restart(self, external, kind):
+        with self.lock:
+            self.seen.pop((external, kind), None)
+            if self.impressions:
+                self.impressions.record((external, kind), (), reset=True)
+            if external:
+                self.decks = OrderedDict((k, v) for k, v in self.decks.items() if k[0] != kind)
+
+    def has_seen(self, external, kind):
+        with self.lock:
+            return bool(self.seen.get((external, kind)))
 
     def submit(self, request):
         lane = request.external
-        with self.lock:
+        if lane and request.cache_epoch is None:
+            request = replace(request, cache_epoch=self.service.cache_epoch)
+        with self.changed:
             if self.closed:
                 return
             self.latest = request.number
             self.pending.clear()
             self.pending[lane] = request
-            if lane not in self.running:
-                self.running.add(lane)
+            self.changed.notify_all()
+            running = self.running.get(lane, 0)
+            if running < (2 if lane else 1):
+                self.running[lane] = running + 1
                 threading.Thread(target=self._run, args=(lane,), daemon=True,
                                  name="picks-online" if lane else "picks-local").start()
 
     def _run(self, lane):
-        while True:
-            with self.lock:
-                request = self.pending.pop(lane, None)
-                if request is None or self.closed:
-                    self.running.discard(lane)
-                    return
-            try:
-                cards, error, next_page = self._build(request)
-            except Exception:
-                # A failed/malformed provider response must always release
-                # the spinner; no provider payload/tokens in error messages.
-                cards, error, next_page = [], "Проверьте токен TMDB и подключение к сети" if lane else "Не удалось обновить рекомендации", 0
-            if self.valid(request.number):
+        try:
+            while True:
+                with self.lock:
+                    request = self.pending.pop(lane, None)
+                    if request is None or self.closed:
+                        return
                 try:
-                    self.publish(request.number, cards, error, next_page)
-                except RuntimeError:
-                    # Qt owner can be destroyed between the final generation
-                    # check and signal delivery during shutdown.
-                    with self.lock:
-                        self.running.discard(lane)
-                    return
+                    cards, error, nxt = self._build(request)
+                    if self.art and cards and request.external:
+                        self.art.resolve(cards)
+                except MissingPickToken:
+                    cards, error, nxt = [], "Токен TMDB не найден", 0
+                except Exception:
+                    # No credentials or raw provider payloads in the UI.
+                    cards, error, nxt = [], ("Проверьте токен TMDB и подключение к сети" if lane
+                                             else "Не удалось обновить рекомендации"), 0
+                if self.current(request):
+                    try:
+                        self.publish(request.number, cards, error, nxt)
+                    except RuntimeError:
+                        return
+                    if lane and nxt and cards and not error and self.current(request):
+                        # One speculative fetch *after* emission. A newer filter can
+                        # use the second slot while this network call is in flight.
+                        try:
+                            preview, _, _ = self._build(request, warm=True, anticipated=cards)
+                            if self.art and self.current(request):
+                                self.art.resolve(preview)
+                                self.art.schedule(preview, speculative=True)
+                        except Exception:
+                            pass
+        finally:
+            # Atomically retire, including a request arriving between pop and exit.
+            with self.lock:
+                count = self.running[lane] - 1
+                if count:
+                    self.running[lane] = count
+                else:
+                    del self.running[lane]
+                if lane in self.pending and not self.closed:
+                    self.running[lane] = count + 1
+                    threading.Thread(target=self._run, args=(lane,), daemon=True,
+                                     name="picks-online" if lane else "picks-local").start()
 
-    def _page(self, request, category, preferred, page):
-        key = (request.locale, self.service.cache_epoch, request.kind, tuple(preferred), page)
-        now = time.monotonic()
-        old = self.pages.get(key)
-        if old and now - old[0] < CACHE_SECONDS:
-            self.pages.move_to_end(key)
-            return old[1], old[2]
-        rows, next_page = self.service.discover_picks(
-            category, preferred, set(), anime=request.kind == "anime",
-            page=page, locale=request.locale)
-        # Cache raw results, never a filtered snapshot of library contents.
-        self.pages[key] = (time.monotonic(), [dict(row) for row in rows], next_page)
-        self.pages.move_to_end(key)
-        while len(self.pages) > CACHE_PAGES:
-            self.pages.popitem(last=False)
-        return self.pages[key][1:]
+    def _deck(self, req, favorite, learned):
+        preferred = sorted(favorite, key=lambda g: (-learned.get(g, 0), g))[:3]
+        preferred += [g for g, weight in sorted(learned.items(), key=lambda p: (-p[1], p[0]))
+                      if weight > .05 and g not in preferred][:3 - len(preferred)]
+        seeds = seed_titles(req, self.epoch) if hasattr(self.service, "related_picks") else {}
+        sources = list(seeds)
+        # Interleave watched anchors with broad genre discovery, including on
+        # empty profiles. Each source follows its own monotonic provider cursor.
+        sources.insert(min(1, len(sources)), 0)
+        key = (req.kind, req.locale, self.service.cache_epoch, tuple(preferred), tuple(seeds))
+        with self.lock:
+            deck = self.decks.get(key)
+            if deck is None:
+                deck = self.decks[key] = Deck(key, deque((s, 1, 0.) for s in sources))
+            self.decks.move_to_end(key)
+            while len(self.decks) > MAX_DECKS:
+                self.decks.popitem(last=False)
+        return deck, seeds
 
-    def _build(self, req):
+    def _load(self, deck, source, page):
+        kind, locale, epoch, genres, _ = deck.key
+        category = "movie" if kind == "movie" else "tv"
+        # Do not store seed titles, local IDs, ratings, tokens or local paths.
+        key = json.dumps((kind, locale, source, () if source else genres, page), ensure_ascii=False)
+        saved = pick_cache.read_page(self.service, key)
+        if saved and saved[0]:
+            return saved[1:]
+        try:
+            if source:
+                rows, nxt = self.service.related_picks(category, source, anime=kind == "anime",
+                                                       page=page, locale=locale)
+            else:
+                rows, nxt = self.service.discover_picks(category, genres, set(), anime=kind == "anime",
+                                                        page=page, locale=locale)
+        except MissingPickToken:
+            raise
+        except Exception:
+            if saved:
+                return saved[1:]
+            raise
+        pick_cache.write_page(self.service, key, rows, nxt, epoch)
+        return rows, nxt
+
+    def _step(self, req, deck, seeds, warm):
+        """Reserve one cursor; stale/cancelled responses cannot change UI impressions."""
+        with self.changed:
+            while self.current(req) and deck.key[2] == self.service.cache_epoch:
+                now = time.monotonic()
+                claim = next((v for v in deck.sources if v[2] <= now), None)
+                if claim:
+                    deck.sources.remove(claim)
+                    source, page, _ = claim
+                    deck.busy.add(source)
+                    break
+                if deck.busy and not warm:
+                    self.changed.wait(.10)
+                    continue
+                if deck.sources:
+                    raise RuntimeError("Provider temporarily unavailable")
+                return False
+            else:
+                return False
+        try:
+            rows, nxt = self._load(deck, source, page)
+        except Exception:
+            with self.changed:
+                deck.busy.discard(source)
+                deck.sources.append((source, page, time.monotonic() + 1.))
+                self.changed.notify_all()
+            raise
+        with self.changed:
+            deck.busy.discard(source)
+            if type(nxt) is int and page < nxt <= 500:
+                deck.sources.append((source, nxt, 0.))
+            if not self.closed and deck.key[2] == self.service.cache_epoch:
+                for r in rows:
+                    k = identity(r)
+                    if k and k not in deck.rows:
+                        deck.rows[k] = dict(r, kind=req.kind, seedTitle=seeds.get(source, ""))
+                    # Retain recently fetched items; prioritize discarding cards
+                    # already delivered if a long-lived deck reaches its bound.
+                    if len(deck.rows) > RESERVOIR:
+                        seen = self.seen[(True, req.kind)]
+                        victim = next((v for v in deck.rows if v in seen), next(iter(deck.rows)))
+                        del deck.rows[victim]
+                deck.calls += 1
+            self.changed.notify_all()
+        return True
+
+    def _build(self, req, *, warm=False, anticipated=()):
         favorite, learned = profile(req.views, req.kind, req.ratings, req.favorites)
         hidden = canonical_hidden(req.hidden) | set(req.pending)
-        category = "movie" if req.kind == "movie" else "tv"
-        group = (req.external, req.kind, req.locale)
+        group = (req.external, req.kind)
         with self.lock:
-            seen = set() if req.page == 1 else set(self.seen[group])
-            recent = tuple(self.recent[group])
-        if req.external:
-            if not req.online:
-                return [], "Включите онлайн-метаданные", 0
-            excluded = {k for row in req.views for k in signals(row) if k.startswith("tmdb:")}
-            preferred = sorted(favorite, key=lambda g: (-learned.get(g, 0), g))[:3]
-            preferred += [g for g, weight in sorted(learned.items(), key=lambda p: (-p[1], p[0]))
-                          if weight > .05 and g not in preferred][:3 - len(preferred)]
-            rows = []
-            next_provider = 1
-            # Reuse cached pages on each visit; pull a new page only as needed.
-            # Up to two network misses per request, then return partial results
-            # and an honest continuation so the event loop never chases pages.
-            misses = 0
-            max_provider = min(500, max(2, req.page * 2, len(recent) // BATCH + 2))
-            while next_provider and next_provider <= max_provider:
-                if not self.valid(req.number):
-                    return [], "", 0
-                provider_page = next_provider
-                key = (req.locale, self.service.cache_epoch, req.kind, tuple(preferred), provider_page)
-                entry = self.pages.get(key)
-                if not entry or time.monotonic() - entry[0] >= CACHE_SECONDS:
-                    if misses >= 2:
-                        break
-                    misses += 1
-                found, next_provider = self._page(req, category, preferred, provider_page)
-                rows.extend(dict(r, kind=req.kind) for r in found)
-                usable = unique_candidates(rows, hidden, excluded)
-                unseen = [r for r in usable if identity(r) not in seen and identity(r) not in recent]
-                if len(unseen) >= BATCH * 2:
-                    break
-            candidates = unique_candidates(rows, hidden, excluded)
-            available = [r for r in candidates if identity(r) not in seen]
-            more_online = bool(next_provider)
-        else:
+            seen, recent = set(self.seen[group]), tuple(self.recent[group])
+        if anticipated:
+            ids = [r["identity"] for r in anticipated]
+            recent += tuple(i for i in ids if i not in seen)
+            seen.update(ids)
+        carry = self.impressions.snapshot(group) if self.impressions else ()
+        def not_recent(row):
+            return not carry or pick_cache.Impressions.fingerprint(identity(row)) not in carry
+
+        more = False
+        if not req.external:
             raw = [r for r in req.views if r.get("kind") == req.kind
                    and not r.get("missing") and not r.get("offline") and not r.get("watchedCount")
                    and not r.get("manualWatched") and not req.ratings.get(r.get("id"))
                    and not req.ratings.get(r.get("linkedId"))]
-            available = [r for r in unique_candidates(raw, hidden) if identity(r) not in seen]
-            more_online = False
-        cards = choose(available, favorite, learned, recent, set(), self.epoch ^ req.number)
-        # On an empty filtered provider page preserve continuation to the next
-        # cached/remote page; never pretend the whole catalog was exhausted.
-        return cards, "", min(500, req.page + 1) if (more_online or len(available) > len(cards)) and req.page < 500 else 0
+            available = unique_candidates(raw, hidden, seen)
+        else:
+            if not req.online:
+                return [], "Включите онлайн-метаданные", 0
+            excluded = seen | {k for row in req.views for k in signals(row) if k.startswith("tmdb:")}
+            deck, seeds = self._deck(req, favorite, learned)
+            failure = None
+            for i in range((1 if warm else MAX_FETCH) + 1):
+                with self.lock:
+                    rows = list(deck.rows.values())
+                    more = bool(deck.sources or deck.busy)
+                    calls = deck.calls
+                available = unique_candidates(rows, hidden, excluded)
+                # First foreground batch returns immediately when even a partial
+                # result exists. Warm reserve is independent of the UI page token.
+                if (not self.current(req) or not more or i == (1 if warm else MAX_FETCH)
+                        or (not warm and any(map(not_recent, available)))
+                        or (warm and calls > 1 and sum(map(not_recent, available)) >= BATCH * 3)):
+                    break
+                try:
+                    if not self._step(req, deck, seeds, warm):
+                        break
+                except MissingPickToken:
+                    raise
+                except Exception as exc:
+                    failure = exc
+            if failure and not available:
+                raise failure
+        # Unlike strict in-session suppression, previous runs only demote
+        # impressions: a tiny finite library can still be browsed on restart.
+        fresh = [r for r in available if not_recent(r)] if carry else available
+        cards = choose(fresh or available, favorite, learned, recent, set(), self.epoch ^ len(seen))
+        return cards, "", req.page + 1 if more or len(available) > len(cards) else 0
 
-    def accepted(self, request, cards, *, refresh):
-        """Commit impression history only after the current GUI receives the result."""
-        group = (request.external, request.kind, request.locale)
+    def accepted(self, request, cards, *, refresh=False):
+        """Only delivered titles are impressions. Refresh is not a history reset."""
+        group = (request.external, request.kind)
         with self.lock:
-            if self.closed or request.number != self.latest:
+            if not self.current(request):
                 return
-            if refresh:
-                self.seen[group].clear()
             ids = [row["identity"] for row in cards]
             self.seen[group].update(ids)
             self.recent[group].extend(ids)
+            if self.impressions and ids:
+                self.impressions.record(group, ids)

@@ -5,271 +5,417 @@ import 'theme.js' as T
 
 Item {
     id: picks
+    objectName: 'recommendation-shelf'
     property var cards: []
     property var history: []
     property var forward: []
     property var suppressed: new Set()
-    property int request: 0
+    property var posters: ({})
+    property int request: -1
     property string kind: 'series'
     property bool external: false
+    property bool autoSource: false
     property string shownScope: ''
-    readonly property string scope: (external ? 'online:' : 'local:') + kind
+    readonly property string scope: (external ? 'online:' : 'local:') + kind + ':' +
+        app.languageId + ':' + app.favoriteGenres.slice().sort().join('|')
     readonly property bool scopeReady: shownScope === scope
     property int requestedPage: 1
     property int nextPage: 0
-    property bool loading: false
-    property string status: ''
-    property bool failed: false
+    property bool loading: true
+    property bool exhausted: false
+    property bool emptyPage: false
+    readonly property bool canReplay: cards.length > 0 && scopeReady && !forward.length && exhausted && !failed
     property bool replaceHistory: true
-    readonly property real artBudget: Math.max(100, Math.min(290, (scroller.height - 180) * 2 / 3))
-    function tr(source) { return app.translations[source] || source }
+    property string errorText: ''
+    readonly property bool failed: errorText !== ''
+    readonly property int columns: Math.max(1, Math.min(7, Math.floor((shelf.width + 12) / 216)))
+    function tr(s) { return app.translations[s] || s }
 
-    // Always retain the last successful batch. If source/type changes, make
-    // old actions inert until results for the selected filters arrive.
     function requestBatch(page, replace) {
+        request = -1
         app.cancelPicks()
         requestedPage = page
         replaceHistory = replace
         loading = true
-        failed = false
-        status = tr('Загрузка…')
-        debounce.restart()
+        errorText = ''
+        request = app.requestPicks(external, kind, page)
     }
     function refresh() { requestBatch(1, true) }
-    function visibleRows(rows) {
-        return rows.filter(row => !suppressed.has(row.identity))
+    function switchSource(online, type) {
+        autoSource = false
+        if (external === online && kind === type) return
+        external = online
+        kind = type
+        if (picks.Window.window)
+            picks.Window.window.picksState = {external: online, kind: type}
+        refresh()
+    }
+    function restart() {
+        app.restartPicks(external, kind)
+        history = []
+        forward = []
+        // Keep the shelf readable while the explicit replay is being prepared.
+        shownScope = ''
+        refresh()
+    }
+    function visibleRows(rows) { return rows.filter(row => !suppressed.has(row.identity)) }
+    function showRemembered(rows) {
+        cards = visibleRows(rows)
+        app.warmPickPosters(cards)
+        scroller.contentY = 0
+        errorText = ''
+        emptyPage = false
     }
     function next() {
-        if (loading) return
+        if (loading || !scopeReady) return
         if (forward.length) {
-            history = history.concat([cards])
-            cards = visibleRows(forward[0])
+            history = history.concat([cards]).slice(-12)
+            showRemembered(forward[0])
             forward = forward.slice(1)
-            status = ''
         } else if (nextPage) requestBatch(nextPage, false)
     }
     function back() {
-        if (loading || !history.length) return
+        if (loading || !scopeReady || !history.length) return
         forward = [cards].concat(forward)
-        cards = visibleRows(history[history.length - 1])
+        showRemembered(history[history.length - 1])
         history = history.slice(0, -1)
-        status = ''
-        failed = false
     }
     function remove(row) {
+        if (!row || !scopeReady) return
         suppressed.add(row.identity)
         cards = visibleRows(cards)
-        history = history.map(visibleRows).filter(group => group.length)
-        forward = forward.map(visibleRows).filter(group => group.length)
-        if (!cards.length && !loading) {
-            if (nextPage || forward.length) next()
-            else status = tr('Нет подходящих вариантов')
-        }
+        history = history.map(visibleRows).filter(batch => batch.length)
+        forward = forward.map(visibleRows).filter(batch => batch.length)
+        if (!cards.length && !loading && (nextPage || forward.length)) next()
     }
     function add(row, watched, bookmark) {
-        if (!row) return
+        if (!row || !scopeReady) return
         if (row.url) {
             const key = app.addPick(row.kind || kind, row.title, row.url, watched, bookmark)
             if (!key) return
             if (watched) rating.ask(key, row.title)
             remove(row)
-        } else if (bookmark) {
-            app.toggleWatchlist(row.key)
-        } else if (watched && app.hidePick(row.key)) {
+        } else if (bookmark) app.toggleWatchlist(row.key)
+        else if (watched && app.hidePick(row.key)) {
             rating.ask(row.key, row.title)
             remove(row)
         }
     }
 
-    Timer {
-        id: debounce
-        interval: 170
-        onTriggered: picks.request = app.requestPicks(picks.external, picks.kind, picks.requestedPage)
-    }
     RatingDialog { id: rating }
-    Component.onCompleted: refresh()
-    // The bridge generation is invalidated even if network has not returned.
+    Component.onCompleted: {
+        const saved = picks.Window.window ? picks.Window.window.picksState : null
+        autoSource = !saved
+        external = !!app.features.online && (!saved || saved.external)
+        kind = saved ? saved.kind : 'series'
+        refresh()
+    }
     Component.onDestruction: app.cancelPicks()
     Connections {
         target: app
-        function onPicksReady(number, rows, error, nextPage) {
+        function onPicksReady(number, rows, error, followingPage) {
             if (number !== picks.request) return
             picks.loading = false
             if (error) {
-                picks.failed = true
-                picks.status = error
+                // A fresh profile with no TMDB credentials is useful locally.
+                // A user-selected online source always explains the failure.
+                if (picks.autoSource && picks.external && error === picks.tr('Токен TMDB не найден')) {
+                    picks.switchSource(false, picks.kind)
+                    return
+                }
+                picks.errorText = error
                 return
             }
+            picks.autoSource = false
             const incoming = picks.visibleRows(rows)
-            if (picks.replaceHistory) {
+            if (!picks.scopeReady) {
                 picks.history = []
                 picks.forward = []
-            } else if (incoming.length && picks.cards.length) {
-                picks.history = picks.history.concat([picks.cards]).slice(-50)
-            }
-            if (picks.replaceHistory || incoming.length || !picks.cards.length)
                 picks.cards = incoming
+            } else if (incoming.length) {
+                if (picks.cards.length)
+                    picks.history = picks.history.concat([picks.cards]).slice(-12)
+                if (picks.replaceHistory) picks.forward = []
+                picks.cards = incoming
+            }
             picks.shownScope = picks.scope
-            picks.nextPage = nextPage
-            picks.status = incoming.length ? '' : picks.tr('Нет подходящих вариантов')
-            picks.failed = false
+            picks.nextPage = followingPage
+            picks.emptyPage = !incoming.length && followingPage > 0
+            picks.exhausted = !followingPage && (incoming.length > 0 || app.hasSeenPicks(picks.external, picks.kind))
+            picks.errorText = ''
+            if (incoming.length) scroller.contentY = 0
+        }
+        function onPickPosterReady(identity, source, localUrl) {
+            if (!identity || !source || !localUrl) return
+            const key = identity + '|' + source
+            if (picks.posters[key] === localUrl) return
+            // A thumbnail changes one image binding, never the keyboard focus or shelf model.
+            const fresh = Object.assign({}, picks.posters)
+            if (Object.keys(fresh).length >= 128) delete fresh[Object.keys(fresh)[0]]
+            fresh[key] = localUrl
+            picks.posters = fresh
         }
         function onLanguageChanged() { picks.refresh() }
     }
 
+    component Choice: Button {
+        id: choice
+        implicitWidth: label.implicitWidth + 26
+        implicitHeight: 34
+        hoverEnabled: true
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: text
+        contentItem: Text {
+            id: label
+            text: choice.text
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+            color: choice.checked ? app.theme.colors.accent : app.theme.colors.ink2
+            font.family: T.family; font.pixelSize: 13
+            font.weight: choice.checked ? Font.Bold : Font.Medium
+        }
+        background: Rectangle {
+            radius: 7
+            color: choice.checked ? app.theme.colors.selected :
+                       choice.hovered ? app.theme.colors.hover : T.transparent
+            border.width: choice.visualFocus ? 2 : 1
+            border.color: choice.visualFocus ? app.theme.colors.ink :
+                                choice.checked ? app.theme.colors.selectedBorder : T.transparent
+        }
+    }
     ColumnLayout {
         anchors.fill: parent
-        spacing: 7
-
+        anchors.bottomMargin: 8
+        spacing: 8
         RowLayout {
             Layout.fillWidth: true
+            spacing: 6
+            Rectangle {
+                implicitWidth: sources.implicitWidth + 6
+                implicitHeight: 40
+                color: app.theme.colors.panel
+                radius: T.radius
+                Row {
+                    id: sources; anchors.centerIn: parent; spacing: 2
+                    Choice { objectName: 'picks-online'; text: picks.tr('Найти новое'); checked: picks.external
+                        onClicked: picks.switchSource(true, picks.kind) }
+                    Choice { objectName: 'picks-local'; text: picks.tr('Из библиотеки'); checked: !picks.external
+                        onClicked: picks.switchSource(false, picks.kind) }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            Row {
+                spacing: 2
+                Choice { objectName: 'picks-movie'; text: picks.tr('Фильмы'); checked: picks.kind === 'movie'
+                    onClicked: picks.switchSource(picks.external, 'movie') }
+                Choice { objectName: 'picks-series'; text: picks.tr('Сериалы'); checked: picks.kind === 'series'
+                    onClicked: picks.switchSource(picks.external, 'series') }
+                Choice { objectName: 'picks-anime'; text: picks.tr('Аниме'); checked: picks.kind === 'anime'
+                    onClicked: picks.switchSource(picks.external, 'anime') }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 12
+            Text {
+                text: picks.tr('Любимые жанры')
+                font.family: T.family; font.pixelSize: 12
+                color: app.theme.colors.muted
+            }
+            ListView {
+                id: genres
+                Layout.fillWidth: true
+                Layout.preferredHeight: 34
+                orientation: ListView.Horizontal
+                clip: true; spacing: 5
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.horizontal: ScrollBar { height: 3 }
+                model: app.pickGenreChoices((app.facets.genre || []).concat(app.favoriteGenres,
+                    app.languageId === 'en' ? ['Drama','Comedy','Thriller','Animation','Documentary'] :
+                    ['драма','комедия','триллер','мультфильм','документальный']))
+                delegate: Choice {
+                    required property string modelData
+                    required property int index
+                    objectName: 'pick-genre'
+                    height: 29
+                    text: modelData
+                    checked: app.favoriteGenres.length > 0 && app.isFavoriteGenre(modelData)
+                    onActiveFocusChanged: if (activeFocus) genres.positionViewAtIndex(index, ListView.Contain)
+                    onClicked: { app.toggleGenre(modelData); picks.refresh() }
+                }
+            }
+        }
+        Rectangle { Layout.fillWidth: true; height: 1; color: app.theme.colors.line }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Rectangle {
+                Layout.preferredWidth: 3
+                Layout.preferredHeight: 29
+                radius: 1.5; color: app.theme.colors.accent
+            }
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 2
+                spacing: 0
                 Text {
                     Layout.fillWidth: true
-                    text: picks.tr("Для вас")
+                    text: picks.tr('Для вас')
                     color: app.theme.colors.ink
-                    font.family: T.display
-                    font.pixelSize: 23
-                    font.bold: true
+                    font.family: T.display; font.pixelSize: 22; font.bold: true
                     elide: Text.ElideRight
                 }
                 Text {
-                    Layout.fillWidth: true
                     objectName: 'picks-status'
-                    text: picks.status || picks.tr("На основе жанров, просмотров и ваших оценок")
+                    Layout.fillWidth: true
+                    text: picks.loading ? picks.tr(picks.cards.length ? 'Обновляем подборку…' : 'Загрузка…') :
+                          picks.failed ? picks.errorText : picks.emptyPage ?
+                          picks.tr('На этой странице нет новых вариантов. Можно посмотреть дальше.') : picks.exhausted && !picks.forward.length && picks.cards.length ?
+                          picks.tr('Все варианты показаны') : picks.tr(picks.external ?
+                          'Новое за пределами библиотеки' : 'Непросмотренное из вашей библиотеки')
                     color: picks.failed ? app.theme.colors.gold : app.theme.colors.muted
-                    font.family: T.family
-                    font.pixelSize: 13
-                    elide: Text.ElideRight
-                    ToolTip.visible: truncated && explainHover.hovered
+                    font.family: T.family; font.pixelSize: 12
+                    textFormat: Text.PlainText; elide: Text.ElideRight
+                    ToolTip.visible: truncated && statusHover.hovered
                     ToolTip.text: text
-                    HoverHandler { id: explainHover }
+                    HoverHandler { id: statusHover }
                 }
             }
-            UiButton {
-                visible: picks.failed
-                text: picks.tr('Повторить')
-                onClicked: picks.requestBatch(picks.requestedPage, picks.replaceHistory)
+            IconButton {
+                objectName: 'picks-refresh'
+                visible: !picks.canReplay && (picks.loading || !!picks.cards.length)
+                implicitWidth: 36; implicitHeight: 36
+                glyph: 'refresh'; flatStyle: true
+                hint: picks.tr('Новая подборка')
+                enabled: !picks.loading && (!picks.scopeReady || !picks.exhausted || picks.failed)
+                onClicked: picks.refresh()
             }
-            UiButton {
+            IconButton {
                 objectName: 'picks-back'
+                visible: picks.loading || !!picks.cards.length || !!picks.history.length
+                implicitWidth: 36; implicitHeight: 36
                 glyph: 'arrow_back'
-                text: picks.tr('Назад')
+                hint: picks.tr('Предыдущая подборка')
                 enabled: !picks.loading && picks.scopeReady && picks.history.length > 0
                 onClicked: picks.back()
             }
             UiButton {
                 objectName: 'picks-next'
+                visible: !picks.canReplay && (picks.loading || !!picks.cards.length)
+                implicitHeight: 36
                 glyph: 'arrow_forward'
                 text: picks.tr('Показать ещё')
                 enabled: !picks.loading && picks.scopeReady && (picks.forward.length > 0 || picks.nextPage > 0)
                 onClicked: picks.next()
             }
             UiButton {
-                objectName: 'picks-refresh'
-                glyph: 'refresh'
-                text: picks.tr("Обновить")
+                objectName: 'picks-restart'
+                visible: picks.canReplay
                 enabled: !picks.loading
-                onClicked: picks.refresh()
+                implicitHeight: 36
+                glyph: 'replay'
+                text: picks.tr('Показать заново')
+                onClicked: picks.restart()
+            }
+            UiButton {
+                objectName: 'picks-retry'
+                visible: picks.failed && picks.cards.length > 0
+                implicitHeight: 36; text: picks.tr('Повторить')
+                onClicked: picks.requestBatch(picks.requestedPage, picks.replaceHistory)
             }
         }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 5
-            UiButton { objectName: 'picks-local'; text: picks.tr('Из библиотеки'); checked: !picks.external
-                onClicked: { if (picks.external) { picks.external = false; picks.refresh() } } }
-            UiButton { objectName: 'picks-online'; text: picks.tr('Найти новое'); checked: picks.external
-                onClicked: { if (!picks.external) { picks.external = true; picks.refresh() } } }
-            Item { Layout.fillWidth: true }
-            UiButton { objectName: 'picks-movie'; text: picks.tr('Фильмы'); checked: picks.kind === 'movie'
-                onClicked: { if (picks.kind !== 'movie') { picks.kind = 'movie'; picks.refresh() } } }
-            UiButton { objectName: 'picks-series'; text: picks.tr('Сериалы'); checked: picks.kind === 'series'
-                onClicked: { if (picks.kind !== 'series') { picks.kind = 'series'; picks.refresh() } } }
-            UiButton { objectName: 'picks-anime'; text: picks.tr('Аниме'); checked: picks.kind === 'anime'
-                onClicked: { if (picks.kind !== 'anime') { picks.kind = 'anime'; picks.refresh() } } }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Text {
-                text: picks.tr('Любимые жанры')
-                font.family: T.family
-                font.pixelSize: 13
-                color: app.theme.colors.ink2
-            }
-            ListView {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 48
-                orientation: ListView.Horizontal
+        Item {
+            Layout.fillWidth: true; Layout.fillHeight: true
+            Flickable {
+                id: scroller
+                objectName: 'picks-scroll'
+                anchors.fill: parent
+                visible: picks.loading || picks.cards.length > 0
                 clip: true
-                spacing: 5
-                ScrollBar.horizontal: ScrollBar {}
-                model: app.pickGenreChoices((app.facets.genre || []).concat(app.favoriteGenres,
-                    app.languageId === 'en' ? ['Drama','Comedy','Thriller','Animation','Documentary'] :
-                    ['драма','комедия','триллер','мультфильм','документальный']))
-                delegate: UiButton {
-                    required property string modelData
-                    objectName: 'pick-genre'
-                    text: modelData
-                    checked: app.favoriteGenres.length > 0 && app.isFavoriteGenre(modelData)
-                    onClicked: { app.toggleGenre(modelData); picks.refresh() }
+                contentWidth: width
+                contentHeight: shelf.implicitHeight
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { width: 5 }
+                function reveal(item) {
+                    const top = item.mapToItem(scroller.contentItem, 0, 0).y
+                    if (top + item.height > contentY + height)
+                        contentY = Math.max(0, Math.min(contentHeight - height, top + item.height - height + 5))
+                    else if (top < contentY) contentY = Math.max(0, top - 5)
                 }
-            }
-        }
-        Flickable {
-            id: scroller
-            objectName: 'picks-scroll'
-            function reveal(item) {
-                const top = item.mapToItem(scroller.contentItem, 0, 0).y
-                const bottom = top + item.height
-                if (bottom > contentY + height)
-                    contentY = Math.min(contentHeight - height, bottom - height + 6)
-                else if (top < contentY)
-                    contentY = Math.max(0, top - 6)
-            }
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            contentWidth: width
-            contentHeight: Math.max(height, grid.implicitHeight + 4)
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { width: 6 }
-            GridLayout {
-                id: grid
-                width: Math.min(Math.max(0, scroller.width - 7), 3 * Math.max(224, picks.artBudget + 32) + 24)
-                anchors.horizontalCenter: parent.horizontalCenter
-                columns: width >= 650 ? 3 : width >= 410 ? 2 : 1
-                columnSpacing: 12
-                rowSpacing: 12
-                Repeater {
-                    model: picks.cards.length ? picks.cards.length : picks.loading ? 3 : 0
-                    PickCard {
-                        id: card
-                        required property int index
-                        entry: picks.cards[index] || null
-                        busy: picks.shownScope !== picks.scope
-                        artWidth: picks.artBudget
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: Math.max(0, (grid.width - (grid.columns - 1) * grid.columnSpacing) / grid.columns)
-                        Layout.maximumWidth: Layout.preferredWidth
-                        onRevealRequested: function(item) { scroller.reveal(item) }
-                        onOpenRequested: {
-                            if (entry.url) Qt.openUrlExternally(entry.url)
-                            else app.openShow(entry.key)
+                Grid {
+                    id: shelf
+                    objectName: 'picks-grid'
+                    width: Math.max(0, scroller.width - 9)
+                    columns: picks.columns
+                    columnSpacing: 12; rowSpacing: 17
+                    // A fixed-size eight-item batch; a count model preserves controls/focus
+                    // between poster arrivals (and we never instantiate an entire catalogue).
+                    Repeater {
+                        model: picks.cards.length || (picks.loading ? Math.min(6, picks.columns) : 0)
+                        PickCard {
+                            required property int index
+                            width: Math.max(1, Math.floor((shelf.width - (picks.columns - 1) * shelf.columnSpacing) / picks.columns))
+                            entry: picks.cards[index] || null
+                            busy: !picks.scopeReady
+                            posterPath: entry ? (entry.poster || picks.posters[entry.identity + '|' + entry.posterSource] || '') : ''
+                            onRevealRequested: item => scroller.reveal(item)
+                            onOpenRequested: {
+                                if (!available) return
+                                if (entry.url) Qt.openUrlExternally(entry.url)
+                                else app.openShow(entry.key)
+                            }
+                            onAddRequested: (watched, bookmark) => picks.add(entry, watched, bookmark)
+                            onDismissRequested: if (available && app.hidePick(entry.url || entry.key)) picks.remove(entry)
                         }
-                        onAddRequested: function(watched, bookmark) { picks.add(entry, watched, bookmark) }
-                        onDismissRequested: if (app.hidePick(entry.url || entry.key)) picks.remove(entry)
                     }
                 }
             }
-            EmptyState {
+            ColumnLayout {
+                objectName: 'picks-empty'
+                visible: !picks.loading && !picks.cards.length
                 anchors.centerIn: parent
-                width: Math.min(parent.width, 420)
-                visible: !picks.loading && !picks.cards.length && !picks.failed
-                iconName: "auto_awesome"
-                title: picks.tr("Нет подходящих вариантов")
-                text: picks.external ? picks.tr("Поменяйте жанры или покажите ещё") : picks.tr("Попробуйте другой тип или найдите новое")
+                width: Math.min(450, parent.width - 24)
+                spacing: 9
+                UiIcon {
+                    Layout.alignment: Qt.AlignHCenter
+                    size: 31; color: app.theme.colors.accent
+                    glyph: picks.failed ? 'cloud_off' : picks.exhausted ? 'done_all' : 'movie_filter'
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: picks.tr(picks.failed ? 'Не удалось загрузить подборку' : picks.emptyPage ?
+                                   'Пока нет новых вариантов' : picks.exhausted ?
+                                   'Все варианты показаны' : 'Нет вариантов для этих фильтров')
+                    font.family: T.display; font.pixelSize: 25; font.bold: true
+                    wrapMode: Text.Wrap
+                    color: app.theme.colors.ink
+                }
+                Text {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
+                    text: picks.failed ? picks.errorText : picks.tr(picks.emptyPage ?
+                                'На этой странице нет новых вариантов. Можно посмотреть дальше.' : picks.exhausted ?
+                                'В этой подборке больше нет новых вариантов.' : 'Попробуйте другой тип контента или смените источник.')
+                    font.family: T.family; font.pixelSize: 14
+                    wrapMode: Text.Wrap
+                    color: app.theme.colors.muted
+                }
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    UiButton {
+                        objectName: 'picks-empty-retry'
+                        visible: picks.failed || picks.exhausted || picks.emptyPage
+                        text: picks.tr(picks.failed ? 'Повторить' : picks.emptyPage ? 'Показать ещё' : 'Показать заново')
+                        onClicked: picks.failed ? picks.requestBatch(picks.requestedPage, picks.replaceHistory)
+                                                : picks.emptyPage ? picks.next() : picks.restart()
+                    }
+                    UiButton {
+                        objectName: 'picks-empty-switch'
+                        text: picks.tr(picks.external ? 'Из библиотеки' : 'Найти новое')
+                        onClicked: picks.switchSource(!picks.external, picks.kind)
+                    }
+                }
             }
         }
     }

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import series_status
+import pick_cache
 import anime_titles
 import card_links
 from episode_metadata import clean_title as _clean_title, merge_ratings, omdb_rows
@@ -61,7 +62,26 @@ def genre_key(genre):
     return _GENRE_EN.get(name, name)
 
 
+# Stable genre IDs from TMDB's movie/TV genre lists. Keeping both labels here
+# removes an entire network round trip before the first recommendation.
+_PICK_GENRES = {number: (ru[:1].upper() + ru[1:], _GENRE_EN[ru].title())
+                for number, ru in (
+    (28, "боевик"), (12, "приключения"), (16, "мультфильм"), (35, "комедия"),
+    (80, "криминал"), (99, "документальный"), (18, "драма"), (10751, "семейный"),
+    (14, "фэнтези"), (36, "история"), (27, "ужасы"), (10402, "музыка"),
+    (9648, "детектив"), (10749, "мелодрама"), (878, "фантастика"),
+    (10770, "телевизионный фильм"), (53, "триллер"), (10752, "военный"),
+    (37, "вестерн"), (10759, "боевик и приключения"), (10762, "детский"),
+    (10763, "новости"), (10764, "реалити-шоу"), (10765, "нф и фэнтези"),
+    (10766, "мыльная опера"), (10767, "ток-шоу"), (10768, "война и политика"))}
+_PICK_IMAGE_PATH = re.compile(r"/[A-Za-z0-9_-]{1,120}[.](?:jpg|jpeg|png|webp)")
+
+
 class ProviderError(Exception):
+    pass
+
+
+class MissingPickToken(ProviderError):
     pass
 
 
@@ -197,7 +217,6 @@ class MetadataService:
         self._rating_fetching: dict[tuple[str, int], list[int]] = {}
         self._rating_failed: dict[tuple[str, int], float] = {}
         self._rating_pending: dict[str, dict[str, Any]] = {}
-        self._discover_genres = {}
         self.last_error: str | None = None
         self.generation = 0  # растёт после каждого успешного обновления метаданных
 
@@ -497,50 +516,64 @@ class MetadataService:
                 "hasOverride": bool(tmdb_id > 0 or title)}
 
     def discover_picks(self, category, genres, excluded, anime=False, page=1, locale=None):
+        return self._pick_page(category, genres, excluded, anime, page, locale, 0)
+
+    def related_picks(self, category, seed_id, *, anime, page, locale):
+        if type(seed_id) is not int or not 0 < seed_id < 10**16:
+            raise ValueError("Invalid recommendation seed")
+        return self._pick_page(category, (), (), anime, page, locale, seed_id)
+
+    def _pick_page(self, category, genres, excluded, anime, page, locale, seed_id):
         if category not in ("movie", "tv") or type(page) is not int or not 1 <= page <= 500:
             raise ValueError("Invalid discovery request")
-        token = self._token()
-        if not token:
-            raise ProviderError(tr('Токен TMDB не найден'))
-
         locale = locale or self.locale
         if locale not in ("ru-RU", "en-US"):
             raise ValueError("Invalid discovery locale")
-
-        def fetch(path, **params):
-            query = urllib.parse.urlencode(dict(language=locale, **params))
-            return http_json(f"{TMDB_BASE}/{path}?{query}", {"Authorization": "Bearer " + token},
-                             timeout=self.timeout)
-
-        key = (locale, category)
-        with self._lock:
-            cached = self._discover_genres.get(key)
-        if cached and time.monotonic() - cached[0] < 86400:
-            names = cached[1]
+        token = self._token()
+        if not token:
+            raise MissingPickToken("Токен TMDB не найден")
+        names = {i: labels[locale == "en-US"] for i, labels in _PICK_GENRES.items()}
+        params = dict(language=locale, page=page)
+        if seed_id:
+            path = f"{category}/{seed_id}/recommendations"
         else:
-            names = {row["id"]: row["name"] for row in fetch(f"genre/{category}/list")["genres"]}
-            with self._lock:
-                self._discover_genres[key] = (time.monotonic(), names)
-        wanted = {genre_key(g) for g in genres}
-        ids = [str(key) for key, name in names.items() if genre_key(name) in wanted]
-        params = {"include_adult": "false", "vote_count.gte": 50}
-        if anime:
-            params.update(with_origin_country="JP", with_genres="16")
-        if ids and not anime:
-            params["with_genres"] = "|".join(ids)
-        data = fetch(f"discover/{category}", page=page, **params)
-        rows = data["results"]
-        next_page = page + 1 if page < min(500, int(data.get("total_pages", 1))) else 0
-        cards = [dict(displayTitle=row.get("title") or row.get("name") or "",
-                     genres=[names[g] for g in row["genre_ids"] if g in names],
-                     yearText=(row.get("release_date") or row.get("first_air_date") or "")[:4],
-                     rating=max(0.0, min(10.0, parse_float(row.get("vote_average"), 0.0))),
-                     votes=max(0, parse_int(row.get("vote_count"), 0)),
-                     posterUrl=f"{IMAGE_BASE}/w342{row['poster_path']}" if row.get("poster_path") else "",
-                     url=f"https://www.themoviedb.org/{category}/{int(row['id'])}")
-                for row in rows if row["id"] not in excluded and not row.get("adult")
-                and (category != "tv" or anime or 16 not in row["genre_ids"] or "JP" not in row.get("origin_country", []))]
-
+            path = f"discover/{category}"
+            params.update({"include_adult": "false", "vote_count.gte": 50})
+            wanted = {genre_key(g) for g in genres}
+            ids = [str(i) for i, name in names.items() if genre_key(name) in wanted]
+            if anime:
+                params.update(with_origin_country="JP", with_genres="16")
+            elif ids:
+                params["with_genres"] = "|".join(ids)
+        query = urllib.parse.urlencode(params)
+        data = http_json(f"{TMDB_BASE}/{path}?{query}", {"Authorization": "Bearer " + token},
+                         timeout=min(4., self.timeout))
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise ProviderError("Invalid recommendation response")
+        cards = []
+        for row in data["results"][:20]:
+            if not isinstance(row, dict) or row.get("adult") or row.get("media_type", category) != category:
+                continue
+            number = row.get("id")
+            title = row.get("title") or row.get("name")
+            if (type(number) is not int or not 0 < number < 10**16 or number in excluded
+                    or not isinstance(title, str) or not title.strip()):
+                continue
+            tags = row.get("genre_ids") or []
+            if not isinstance(tags, list):
+                continue
+            japanese_animation = 16 in tags and "JP" in (row.get("origin_country") or [])
+            if category == "tv" and ((not anime and japanese_animation)
+                                     or (anime and seed_id and not japanese_animation)):
+                continue
+            image = row.get("poster_path") or ""
+            cards.append(dict(displayTitle=title[:250], genres=[names[g] for g in tags if type(g) is int and g in names],
+                              yearText=str(row.get("release_date") or row.get("first_air_date") or "")[:4],
+                              rating=max(0., min(10., parse_float(row.get("vote_average"), 0.))),
+                              votes=max(0, parse_int(row.get("vote_count"), 0)),
+                              posterUrl=f"{IMAGE_BASE}/w342{image}" if isinstance(image, str) and _PICK_IMAGE_PATH.fullmatch(image) else "",
+                              url=f"https://www.themoviedb.org/{category}/{number}"))
+        next_page = page + 1 if page < min(500, parse_int(data.get("total_pages"), 1)) else 0
         return cards, next_page
 
     def search_titles(self, query: str, kind: str = "series") -> list[dict[str, Any]]:
@@ -1359,6 +1392,7 @@ class MetadataService:
     def _download_image(self, url: str, filename: str, epoch: int) -> bool:
         # Загрузка в отдельную папку. Очистка кэша не ждёт сеть и отменяет
         # публикацию старого результата, в том числе самого файла картинки.
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.cache_dir) as tmp:
             image = Path(tmp) / filename
             if not _download_file(url, image):
@@ -1574,6 +1608,7 @@ class MetadataService:
     def clear_cache(self) -> None:
         with self._disk_lock:
             self.meta_path.unlink(missing_ok=True)
+            (self.cache_dir / pick_cache.META_NAME).unlink(missing_ok=True)
             with self._lock:
                 self._invalidate_requests()
                 self._pending_writes = 0

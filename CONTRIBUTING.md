@@ -69,7 +69,7 @@ git diff --no-index -- .\mpv\gui\player.py ..\previous-copy\mpv\gui\player.py
 | Точка входа и привязки Qt | `mpv/gui/main.py`, `bridge.py`, `personal.py` |
 | Библиотека, прогресс и представления | `mpv/gui/media.py`, `viewmodel.py`, `progress_view.py`, `library_model.py` |
 | Метаданные и оценки серий | `mpv/gui/tmdb.py`, `episode_metadata.py`, `rating_heatmap.py`, `spoilers.py` |
-| Рекомендации и ссылки карточек | `mpv/gui/picks.py`, `card_links.py`, `links.py` |
+| Рекомендации и ссылки карточек | `mpv/gui/picks.py`, `pick_cache.py`, `card_links.py`, `links.py` |
 | Персональный календарь и уведомления | `mpv/gui/anilist.py`, `release_calendar.py`, `release_discovery.py`, `release_notifications.py` |
 | Предпочтения аудио и субтитров | `mpv/gui/series_tracks.py` |
 | Управление плеером: Qt-слоты, создание сеанса и очередь команд | `mpv/gui/playback_bridge.py` |

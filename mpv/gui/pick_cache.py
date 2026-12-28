@@ -1,0 +1,340 @@
+"""Small, disposable local caches for public TMDB recommendation metadata/art."""
+from collections import OrderedDict, defaultdict, deque
+from contextlib import closing
+import json
+import hashlib
+import http.client
+import re
+import sqlite3
+import threading
+import time
+import os
+import tempfile
+import urllib.error
+import urllib.request
+
+# Only public CDN art is admitted; URLs from manual cards or query parameters
+# must never become arbitrary downloads, file names or cache entries.
+ART = re.compile(r"https://image[.]tmdb[.]org/t/p/w342/([a-zA-Z0-9_-]{1,120}[.](?:jpg|jpeg|png|webp))")
+ART_FILES = 240
+ART_BYTES = 48 * 1024 * 1024
+META_NAME = "pick-pages-v1.sqlite"
+FRESH = 6 * 3600
+STALE = 7 * 86400
+
+
+def read_page(service, key):
+    if not hasattr(service, "cache_dir"):
+        return None
+    path = service.cache_dir / META_NAME
+    try:
+        with service._disk_lock:
+            if not path.is_file():
+                return None
+            with closing(sqlite3.connect(path)) as db:
+                row = db.execute("SELECT stamp, data FROM pages WHERE key = ?", (key,)).fetchone()
+        if row and 0 <= time.time() - row[0] <= STALE and len(row[1]) <= 128000:
+            cards, nxt = json.loads(row[1])
+            if isinstance(cards, list) and all(isinstance(r, dict) for r in cards) and type(nxt) is int:
+                return time.time() - row[0] < FRESH, cards, nxt
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        pass
+    return None
+
+
+def write_page(service, key, cards, nxt, epoch):
+    if not hasattr(service, "cache_dir"):
+        return
+    try:
+        data = json.dumps([cards, nxt], ensure_ascii=False, separators=(",", ":"))
+        if len(data) > 128000:
+            return
+        with service._disk_lock:
+            if service.cache_epoch != epoch:
+                return
+            service.cache_dir.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(service.cache_dir / META_NAME)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS pages (key TEXT PRIMARY KEY, stamp REAL, data TEXT)")
+                db.execute("INSERT OR REPLACE INTO pages VALUES(?,?,?)", (key, time.time(), data))
+                db.execute("DELETE FROM pages WHERE key IN (SELECT key FROM pages ORDER BY stamp DESC LIMIT -1 OFFSET 40)")
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        pass
+
+
+class Impressions:
+    """Soft, bounded 48h rotation across launches; no paths, titles, ratings or provider sync."""
+    def __init__(self, service):
+        self.service = service
+        self.lock = threading.Lock()
+        self.carry = {}
+        self.recent = {}
+        self.pending = {}
+        self.writing = False
+
+    @staticmethod
+    def fingerprint(key):
+        return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+
+    def snapshot(self, group):
+        with self.lock:
+            if group in self.carry:
+                return self.carry[group]
+        keys = []
+        service = self.service
+        path = service.cache_dir / META_NAME
+        try:
+            with service._disk_lock:
+                if path.is_file():
+                    with closing(sqlite3.connect(path)) as db:
+                        row = db.execute("SELECT data FROM impressions WHERE scope=?", (str(group),)).fetchone()
+                        if row:
+                            now = time.time()
+                            keys = [(k, t) for k, t in json.loads(row[0])[-64:]
+                                    if isinstance(k, str) and 0 <= now - t < 48 * 3600]
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            pass
+        with self.lock:
+            self.recent.setdefault(group, deque(keys, maxlen=64))
+            return self.carry.setdefault(group, frozenset(k for k, _ in keys))
+
+    def record(self, group, keys, *, reset=False):
+        with self.lock:
+            if reset:
+                self.carry[group] = frozenset()
+                self.recent[group] = deque(maxlen=64)
+            history = self.recent.setdefault(group, deque(maxlen=64))
+            now = time.time()
+            history.extend((self.fingerprint(k), now) for k in keys)
+            self.pending[group] = (self.service.cache_epoch, list(history))
+            if not self.writing:
+                self.writing = True
+                threading.Thread(target=self._run, name="pick-impressions", daemon=True).start()
+
+    def _run(self):
+        while True:
+            with self.lock:
+                if not self.pending:
+                    self.writing = False
+                    return
+                group, (epoch, history) = self.pending.popitem()
+            service = self.service
+            try:
+                with service._disk_lock:
+                    if service.cache_epoch != epoch:
+                        continue
+                    service.cache_dir.mkdir(parents=True, exist_ok=True)
+                    with closing(sqlite3.connect(service.cache_dir / META_NAME)) as db, db:
+                        db.execute("CREATE TABLE IF NOT EXISTS impressions (scope TEXT PRIMARY KEY, data TEXT)")
+                        db.execute("INSERT OR REPLACE INTO impressions VALUES (?,?)",
+                                   (str(group), json.dumps(history)))
+            except (OSError, sqlite3.Error):
+                pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+_transport = threading.local()
+_ART_LIMIT = 2 * 1024 * 1024
+_CDN = "image.tmdb.org"
+
+
+def _close_connection():
+    connection = getattr(_transport, "connection", None)
+    if connection is not None:
+        connection.close()
+        _transport.connection = None
+
+
+def read_art_bytes(source):
+    """Reuse TLS on the single approved CDN. Configured proxies keep stdlib proxy handling."""
+    if not ART.fullmatch(source):
+        return b""
+    headers = {"Accept": "image/*", "User-Agent": "BetterMPV/1.0"}
+    if not hasattr(_transport, "proxy"):
+        proxies = urllib.request.getproxies()
+        _transport.proxy = bool(proxies.get('https') or proxies.get('all'))
+    if _transport.proxy:
+        req = urllib.request.Request(source, headers=headers)
+        try:
+            with urllib.request.build_opener(_NoRedirect).open(req, timeout=4) as response:
+                return response.read(_ART_LIMIT + 1)
+        except urllib.error.HTTPError as error:
+            error.close()
+            return b""
+    # http.client performs the normal hostname/certificate verification. It
+    # never follows redirects. Only retry a dropped *reused* keep-alive once.
+    reused = getattr(_transport, "connection", None) is not None
+    for attempt in range(2 if reused else 1):
+        try:
+            connection = getattr(_transport, "connection", None)
+            if connection is None:
+                connection = _transport.connection = http.client.HTTPSConnection(_CDN, timeout=4)
+            connection.request("GET", source[len("https://" + _CDN):], headers=headers)
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    _close_connection()
+                    return b""
+                data = response.read(_ART_LIMIT + 1)
+                if len(data) > _ART_LIMIT:
+                    _close_connection()
+                return data
+        except (OSError, http.client.HTTPException):
+            _close_connection()
+            if attempt or not reused:
+                return b""
+    return b""
+
+
+def download_art(service, source, filename, epoch):
+    """Fixed CDN/path only, no redirects; validate the decoded thumbnail before publishing."""
+    match = ART.fullmatch(source)
+    if not match or filename != "pick-w342-" + match[1] or epoch != service.cache_epoch:
+        return False
+    try:
+        data = read_art_bytes(source)
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    if not 0 < len(data) <= _ART_LIMIT or epoch != service.cache_epoch:
+        return False
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QImageReader
+    buf = QBuffer()
+    buf.setData(QByteArray(data))
+    buf.open(QIODevice.ReadOnly)
+    reader = QImageReader(buf)
+    size = reader.size()
+    if (bytes(reader.format()).lower() not in (b"png", b"jpg", b"jpeg", b"webp")
+            or not 0 < size.width() <= 684 or not 0 < size.height() <= 2048 or reader.read().isNull()):
+        return False
+    with service._disk_lock:
+        if epoch != service.cache_epoch:
+            return False
+        service.image_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=service.image_dir, suffix=".part", delete=False) as tmp:
+            tmpname = tmp.name
+            try:
+                tmp.write(data)
+                tmp.close()
+                os.replace(tmpname, service.image_dir / filename)
+            finally:
+                try:
+                    os.unlink(tmpname)
+                except FileNotFoundError:
+                    pass
+    return True
+
+
+class PosterQueue:
+    """Replace queued stale work, coalesce duplicate URLs, cap workers and disk use."""
+    def __init__(self, service, publish):
+        self.service = service
+        self.publish = publish
+        self.lock = threading.RLock()
+        self.pending = OrderedDict()
+        self.active = set()
+        self.listeners = defaultdict(set)
+        self.primary = []
+        self.spec = []
+        self.workers = 0
+        self.closed = False
+
+    def resolve(self, cards):
+        # Called by the catalog worker, not the UI.
+        for card in cards:
+            source = card.get("poster", "")
+            match = ART.fullmatch(source) if isinstance(source, str) else None
+            if not match:
+                card['poster'] = ''
+                continue
+            card["posterSource"] = source
+            path = self.service.image_dir / ("pick-w342-" + match[1])
+            card["poster"] = path.as_uri() if path.is_file() else ""
+
+    def schedule(self, cards, *, speculative=False):
+        epoch = self.service.cache_epoch
+        with self.lock:
+            if self.closed:
+                return
+            if speculative:
+                self.spec = list(cards[:4])
+            else:
+                self.primary = list(cards[:16])
+            self._schedule_locked(epoch)
+
+    def _schedule_locked(self, epoch):
+        queue = OrderedDict()
+        listeners = defaultdict(set)
+        for card in self.primary + self.spec:
+            if not isinstance(card, dict) or card.get("poster"):
+                continue
+            source = card.get("posterSource", "")
+            if not isinstance(source, str) or not ART.fullmatch(source):
+                continue
+            job = epoch, source
+            queue[job] = None
+            listeners[job].add(str(card.get("identity", "")))
+        with self.lock:
+            if self.closed:
+                return
+            self.pending = OrderedDict((j, None) for j in queue if j not in self.active)
+            self.listeners = listeners
+            for _ in range(min(len(self.pending), 3 - self.workers)):
+                self.workers += 1
+                threading.Thread(target=self._run, name="pick-art", daemon=True).start()
+
+    def cancel(self):
+        with self.lock:
+            self.pending.clear()
+            self.primary.clear()
+            self.spec.clear()
+            self.listeners.clear()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.cancel()
+
+    def _run(self):
+        while True:
+            with self.lock:
+                if not self.pending or self.closed:
+                    self.workers -= 1
+                    _close_connection()
+                    return
+                (epoch, source), _ = self.pending.popitem(last=False)
+                self.active.add((epoch, source))
+            try:
+                filename = "pick-w342-" + ART.fullmatch(source)[1]
+                path = self.service.image_dir / filename
+                cached = path.is_file()
+                ok = epoch == self.service.cache_epoch and (cached or download_art(self.service, source, filename, epoch))
+                if ok and not cached:
+                    self._trim()
+            except Exception:
+                # A corrupt image, truncated HTTP response or decoder failure
+                # is isolated to its own job; never strand one of three workers.
+                ok = False
+            finally:
+                with self.lock:
+                    self.active.discard((epoch, source))
+                    targets = self.listeners.pop((epoch, source), ()) if not self.closed else ()
+            if ok and self.service.cache_epoch == epoch:
+                for key in targets:
+                    try:
+                        self.publish(epoch, key, source, path.as_uri())
+                    except Exception:
+                        pass
+
+    def _trim(self):
+        # Verify the bound after actual downloads only, never on disk hits.
+        with self.service._disk_lock:
+            files = sorted(((p.stat(), p) for p in self.service.image_dir.glob("pick-w342-*")
+                            if p.is_file()), key=lambda pair: pair[0].st_mtime, reverse=True)
+            size = 0
+            for i, (info, path) in enumerate(files):
+                size += info.st_size
+                if i >= ART_FILES or size > ART_BYTES:
+                    path.unlink(missing_ok=True)

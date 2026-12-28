@@ -2231,6 +2231,10 @@ class ControlBridge(PlaybackBridge):
         target = str(target or "").strip().lower()
         if target not in ("intro_skip", "posters", "all"):
             return
+        if target in ("posters", "all"):
+            self.cancelPicks()
+            if self._picks_engine is not None:
+                self._picks_engine.forget_cache()
         self._cache_busy = target
         self.busyChanged.emit()
         if self._async_scans:

@@ -34,6 +34,8 @@ class PersonalBridge(QObject):
 
     picksReady = Signal(int, "QVariantList", str, int)
     _picksResult = Signal(int, object, str, int)
+    pickPosterReady = Signal(str, str, str)
+    _pickArtResult = Signal(int, str, str, str)
 
     @Property("QVariantMap", notify=optionsChanged)
     def myRatings(self):
@@ -146,6 +148,27 @@ class PersonalBridge(QObject):
         if self._picks_engine is not None:
             self._picks_engine.cancel(self._pick_request)
 
+    @Slot(bool, str, result=bool)
+    def hasSeenPicks(self, external, kind):
+        return self._picks_engine is not None and self._picks_engine.has_seen(external, kind)
+
+    @Slot(bool, str)
+    def restartPicks(self, external, kind):
+        self.cancelPicks()
+        if self._picks_engine is not None:
+            self._picks_engine.restart(external, kind)
+
+    @Slot("QVariantList")
+    def warmPickPosters(self, cards):
+        engine = self._picks_engine
+        if engine is not None and engine.art and not self._closing and self.features["online"]:
+            engine.art.schedule(cards)
+
+    @Slot(int, str, str, str)
+    def _finish_pick_art(self, epoch, key, source, url):
+        if not self._closing and self.features["online"] and epoch == self.tmdb.cache_epoch:
+            self.pickPosterReady.emit(key, source, url)
+
     @Slot(bool, str, result=int)
     @Slot(bool, str, int, result=int)
     def requestPicks(self, external, kind, page=1):
@@ -154,7 +177,7 @@ class PersonalBridge(QObject):
         if self._closing or kind not in ("series", "anime", "movie"):
             return number
         if self._picks_engine is None:
-            self._picks_engine = picks.Engine(self.tmdb, self._picksResult.emit)
+            self._picks_engine = picks.Engine(self.tmdb, self._picksResult.emit, self._pickArtResult.emit)
         # _publish_views replaces whole snapshots. No SQLite or full list
         # traversal in this UI slot (including when TMDB is unavailable).
         now = time.monotonic()
@@ -164,7 +187,7 @@ class PersonalBridge(QObject):
         request = picks.Request(number, external, kind, self.tmdb.locale, self.features["online"],
                                 self._all_views, self.journal.options.get("myRatings", {}),
                                 tuple(self.favoriteGenres), tuple(self.journal.options.get("hiddenPicks", [])),
-                                frozenset(self._pick_added), max(1, min(500, page)))
+                                frozenset(self._pick_added), max(1, page), self.tmdb.cache_epoch)
         self._pick_snapshot = request
         self._picks_engine.submit(request)
         return number
@@ -172,11 +195,14 @@ class PersonalBridge(QObject):
     @Slot(int, object, str, int)
     def _finish_picks(self, number, cards, error, next_page):
         request = self._pick_snapshot
-        if self._closing or request is None or number != self._pick_request:
+        if (self._closing or request is None or number != self._pick_request
+                or not self._picks_engine.current(request)):
             return
         if not error:
             self._picks_engine.accepted(request, cards, refresh=request.page == 1)
         self.picksReady.emit(number, cards, tr(error) if error else "", next_page)
+        if request.external and number == self._pick_request and cards:
+            self.warmPickPosters(cards)
 
     def _init_personal(self):
         self._pick_request = 0
@@ -184,6 +210,7 @@ class PersonalBridge(QObject):
         self._pick_added = {}
         self._picks_engine = None
         self._picksResult.connect(self._finish_picks, Qt.QueuedConnection)
+        self._pickArtResult.connect(self._finish_pick_art, Qt.QueuedConnection)
         self.journal = Journal(self.settings["control_dir"], self.settings.get("watch_time_file"))
         self.library.journal = self.journal
         self.settings["language"] = i18n.read_preference(self.settings["control_dir"])
@@ -299,6 +326,8 @@ class PersonalBridge(QObject):
             return
         if key == "online":
             self._discovery.cancel()
+            if not enabled:
+                self.cancelPicks()
         self.settings["features"] = values
         self.optionsChanged.emit()
         if key == "spoilers":

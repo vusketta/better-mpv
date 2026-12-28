@@ -13,9 +13,15 @@ from PySide6.QtTest import QTest
 from bridge import ControlBridge
 from media import normalize_key
 from player import default_state
+from picks import BATCH
 
 
 class PersonalTests(WindowTests):
+    def start_local_picks(self):
+        # Exercise the user's explicit source selection without a real online cold start.
+        self.window.setProperty("picksState", {"external": False, "kind": "series"})
+        self.app.navigate("picks")
+
     def pick_titles(self):
         return [item.property("text") for item in walk(self.window.contentItem())
                 if item.objectName() == "pick-title" and item.property("text")]
@@ -30,22 +36,22 @@ class PersonalTests(WindowTests):
         pages = []
         def discover(*args, page, **kwargs):
             pages.append(page)
-            ids = [1, 2, 3, 4] if page == 1 else [3, 4, 5, 6]
+            ids = range(1, BATCH + 1) if page == 1 else range(BATCH - 1, 2 * BATCH + 1)
             return [dict(displayTitle=f"Pick {i}", yearText="", genres=[],
                          url=f"https://www.themoviedb.org/tv/{i}") for i in ids], 2 if page == 1 else 0
-        self.app.navigate("picks")
+        self.start_local_picks()
         QTest.qWait(120)
         with patch.object(self.app.tmdb, "discover_picks", side_effect=discover):
             self.click(self.find("objectName", "picks-online"))
             more = self.find("objectName", "picks-next")
             back = self.find("objectName", "picks-back")
             self.assertFalse(back.isEnabled())
-            self.wait_for(lambda: len(self.pick_titles()) == 3 and more.isEnabled() and pages)
+            self.wait_for(lambda: len(self.pick_titles()) == BATCH and more.isEnabled() and pages)
             first = self.pick_titles()
             self.click(more)
-            self.wait_for(lambda: len(self.pick_titles()) == 3 and not set(first) & set(self.pick_titles()))
+            self.wait_for(lambda: len(self.pick_titles()) == BATCH and not set(first) & set(self.pick_titles()))
             second = self.pick_titles()
-            self.assertEqual(len(set(first + second)), 6)
+            self.assertEqual(len(set(first + second)), BATCH * 2)
             self.assertTrue(back.isEnabled())
             self.click(back)
             self.assertEqual(self.pick_titles(), first)
@@ -72,12 +78,12 @@ class PersonalTests(WindowTests):
         template = self.app._all_views[0]
         self.app._all_views = [dict(template, id=str(i), kind="series", watchedCount=0,
                                     displayTitle="Очень длинное русское название сериала " + str(i))
-                               for i in range(6)]
-        self.app.navigate("picks")
-        self.wait_for(lambda: len(self.pick_titles()) == 3)
+                               for i in range(2 * BATCH)]
+        self.start_local_picks()
+        self.wait_for(lambda: len(self.pick_titles()) == BATCH)
         first = self.pick_titles()
         self.click(self.find("objectName", "picks-next"))
-        self.wait_for(lambda: len(self.pick_titles()) == 3 and not set(first) & set(self.pick_titles()))
+        self.wait_for(lambda: len(self.pick_titles()) == BATCH and not set(first) & set(self.pick_titles()))
         for action in ("pick-watched", "pick-hidden"):
             self.click_pick_action("pick-more")
             self.click(self.find("objectName", action))
@@ -91,7 +97,7 @@ class PersonalTests(WindowTests):
         self.click(back)
         self.assertEqual(self.pick_titles(), first)
         self.click(self.find("objectName", "picks-next"))
-        self.assertEqual(len(self.pick_titles()), 1)
+        self.assertEqual(len(self.pick_titles()), BATCH - 2)
         self.click(self.find("objectName", "picks-anime"))
         self.wait_for(lambda: not self.pick_titles())
         self.assertFalse(back.isEnabled())
@@ -102,11 +108,11 @@ class PersonalTests(WindowTests):
         template = app._all_views[0]
         app._all_views = [dict(template, id=f"synthetic-{i}", displayTitle=f"Local {i}",
                                watchedCount=0, kind="series") for i in range(10000)]
-        app.navigate("picks")
-        self.wait_for(lambda: len(self.pick_titles()) == 3)
+        self.start_local_picks()
+        self.wait_for(lambda: len(self.pick_titles()) == BATCH)
         initial = self.pick_titles()
         self.click(self.find("objectName", "picks-refresh"))
-        self.wait_for(lambda: len(self.pick_titles()) == 3 and self.pick_titles() != initial)
+        self.wait_for(lambda: len(self.pick_titles()) == BATCH and self.pick_titles() != initial)
         self.assertFalse(set(initial) & set(self.pick_titles()))
         current = self.pick_titles()
         started = threading.Event()
