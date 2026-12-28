@@ -119,24 +119,32 @@ class WindowTests(WindowTests):
             badges[1].mapRectToScene(badges[1].boundingRect())))
 
     def test_theme_picker_changes_theme_live_and_saves(self):
+        def click_theme(name):
+            # At high DPI the second row can start below the viewport.
+            target = self.find("objectName", "theme-" + name)
+            target.forceActiveFocus(Qt.TabFocusReason)
+            center = target.mapToScene(target.boundingRect().center())
+            self.assertTrue(self.window.contentItem().boundingRect().contains(center))
+            self.click(target)
+
         app = self.app
         self.assertEqual(app.theme.themeId, "amber")
         self.click(self.find("section", "settings"))
         self.click(self.find("objectName", "settings-tab-3"))
         card = self.find("objectName", "theme-amber")
         self.assertTrue(card.property("active"))
-        self.click(self.find("objectName", "theme-discord"))
+        click_theme("discord")
         self.assertEqual(app.theme.themeId, "discord")
         self.assertEqual(app.journal.options.get("theme"), "discord")
         self.assertEqual(self.window.property("color").name(), "#313338")
         self.assertTrue(self.find("objectName", "theme-discord").property("active"))
         self.assertFalse(self.find("objectName", "theme-amber").property("active"))
-        self.click(self.find("objectName", "theme-opencode"))
+        click_theme("opencode")
         self.assertEqual(app.theme.themeId, "opencode")
         self.assertEqual(self.window.property("color").name(), "#0f0f10")
         self.assertEqual(app.theme.sky["stops"][0], "#0f0f10")
         self.assertEqual(app.theme.chartInks[0], "#ff8a3d")
-        self.click(self.find("objectName", "theme-graphite"))
+        click_theme("graphite")
         self.assertEqual(app.theme.themeId, "graphite")
         self.assertEqual(app.journal.options.get("theme"), "graphite")
         self.assertFalse(app.setTheme("missing"))
