@@ -775,7 +775,10 @@ class PersonalBridge(QObject):
                     return {}, {}
                 show, ep = missing[path]
             title = self.tmdb.episode_title(show, ep["season"], ep["episode"]) if show["kind"] != "movie" else ""
-            return self._by_id.get(show["id"], {}), dict(ep, label=tr(ep["label"]), episodeTitle=title)
+            row = dict(ep, label=tr(ep["label"]), episodeTitle=title)
+            if not ep.get("episode"):
+                row["numberText"] = f"{show['episodes'].index(ep) + 1:02d}"
+            return self._by_id.get(show["id"], {}), row
 
         return self.journal.history(self._by_id, self._history_limit,
                                     self._history_from, self._history_to, self._history_kind, resolve=resolve,

@@ -509,7 +509,11 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
                             cardStatus=tr('Просмотрено') if progress["finished"] else tr('{}% фильма').format(progress['percentInt']),
                             caption=tr('Просмотрено') if progress["finished"] else progress["caption"],
                             statusLine=tr('Просмотрено') if progress["finished"] else progress["statusLine"])
-    newest = max(reversed(episodes), key=lambda e: e.get("added", 0), default={})
+    # Prefer the last episode for equal timestamps, as in the full episode view.
+    newest_index = max(reversed(range(len(episodes))), key=lambda i: episodes[i].get("added", 0), default=-1)
+    newest = episodes[newest_index] if newest_index >= 0 else {}
+    newest_label = (spoilers.safe_label(dict(newest, numberText=f"{newest_index + 1:02d}"))
+                    if newest and not movie else "")
     newest_title = _episode_title(tmdb, show, newest.get("season"), newest.get("episode")) if newest and not movie else ""
     if movie:
         restart_label = progress["restartLabel"] if progress else ""
@@ -587,8 +591,8 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "added": show.get("added", 0),
         "newestLabel": newest.get("label", ""),
         "newestTitle": newest_title,
-        "newestSpoilerLabel": spoilers.safe_label(newest_view or {}) if newest_view and not movie else "",
-        "newestUnfinished": bool(newest_view and not movie and not spoilers.finished(newest_view)),
+        "newestSpoilerLabel": newest_label,
+        "newestUnfinished": bool(newest and not movie and not spoilers.finished(newest)),
         "addedText": time.strftime("%d.%m.%Y", time.localtime(show["added"])) if show.get("added") else "",
         "episodeCountText": episode_count_text,
         "seasonCount": season_count,
