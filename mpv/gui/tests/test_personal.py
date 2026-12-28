@@ -262,6 +262,11 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual([v["key"] for v in rows[-1]], ["b"])
         self.assertEqual(self.app.myRatings, {})
 
+    def test_recommendation_genres_use_canonical_identity(self):
+        self.assertEqual(self.app.pickGenreChoices(
+            ["Драма", "драма", "Drama", "  фантастика ", "Science Fiction", "Comedy", "комедия", "Mystery", ""]),
+            ["Драма", "фантастика", "Comedy", "Mystery"])
+
     def test_collections_and_intersection(self):
         app = self.app
         self.assertTrue(app.editCollection("create", "", "Synthetic"))

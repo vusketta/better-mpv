@@ -159,6 +159,23 @@ class PersonalTests(WindowTests):
         self.click(self.find("text", "Сбросить"))
         self.assertNotIn(key, self.app.myRatings)
 
+    def test_recommendations_show_each_genre_only_once(self):
+        from ui_fixture import walk
+        from tmdb import genre_key
+        app = self.app
+        app.journal.save("favoriteGenres", ["Драма", "Drama", "комедия"])
+        app.optionsChanged.emit()
+        self.window.resize(1400, 900)
+        app.navigate("picks")
+        QTest.qWait(120)
+        chips = [item.property("text") for item in walk(self.window.contentItem())
+                 if item.objectName() == "pick-genre"]
+        self.assertTrue(chips)
+        keys = [genre_key(chip) for chip in chips]
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(keys.count("drama"), 1)
+        self.assertEqual(keys.count("comedy"), 1)
+
     def test_recommendations_page(self):
         self.app.navigate("library")
         for width, height in [(1020, 700), (1400, 900)]:

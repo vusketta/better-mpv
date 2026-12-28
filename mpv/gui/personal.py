@@ -64,6 +64,22 @@ class PersonalBridge(QObject):
     def favoriteGenres(self):
         return self.journal.options.get("favoriteGenres", [])
 
+    @Slot("QVariantList", result="QVariantList")
+    def pickGenreChoices(self, choices):
+        # A saved favourite or a library facet can use a different locale or
+        # capitalization than the default genre chips. Retain the first label,
+        # but use the same canonical identity as recommendation ranking.
+        result, seen = [], set()
+        for value in choices:
+            if not isinstance(value, str):
+                continue
+            label = value.strip()
+            key = genre_key(label)
+            if key and key not in seen:
+                seen.add(key)
+                result.append(label)
+        return result
+
     @Slot(str)
     def toggleGenre(self, genre):
         current = self.favoriteGenres

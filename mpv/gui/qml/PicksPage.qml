@@ -205,11 +205,12 @@ Item {
                 clip: true
                 spacing: 5
                 ScrollBar.horizontal: ScrollBar {}
-                model: Array.from(new Set((app.facets.genre || []).concat(app.favoriteGenres,
+                model: app.pickGenreChoices((app.facets.genre || []).concat(app.favoriteGenres,
                     app.languageId === 'en' ? ['Drama','Comedy','Thriller','Animation','Documentary'] :
-                    ['драма','комедия','триллер','мультфильм','документальный'])))
+                    ['драма','комедия','триллер','мультфильм','документальный']))
                 delegate: UiButton {
                     required property string modelData
+                    objectName: 'pick-genre'
                     text: modelData
                     checked: app.favoriteGenres.length > 0 && app.isFavoriteGenre(modelData)
                     onClicked: { app.toggleGenre(modelData); picks.refresh() }
