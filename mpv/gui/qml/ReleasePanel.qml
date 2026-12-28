@@ -45,7 +45,7 @@ ColumnLayout {
         return locale.toString(d, d.getFullYear() === now.getFullYear() ? 'd MMMM' : 'd MMM yyyy')
     }
     function openCalendar(r) {
-        panel.Window.window.openReleaseCalendar(r ? r.day : '', r ? r.showId : '')
+        panel.Window.window.openReleaseCalendar(r)
     }
 
     AnimeDialog { id: anime; info: panel.info; showId: panel.showId }

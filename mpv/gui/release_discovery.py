@@ -230,7 +230,7 @@ class Discovery(QObject):
         old = self.cache.get(key, (0, {}))[1]
 
         def worker():
-            rows, errors, more = [], [], False
+            rows, errors, pages = [], [], {}
             for source in ("anime", "series"):
                 if kind and source != kind:
                     continue
@@ -242,17 +242,19 @@ class Discovery(QObject):
                     elif token:
                         batch, extra = series_page(day, upcoming, page, token, language == "en")
                     else:
-                        errors.append("token")
-                        continue
-                    rows.extend(batch)
-                    more |= extra
+                        batch = None
                 except Exception:
-                    errors.append("AniList" if source == "anime" else "TMDB")
-                    rows.extend(r for r in old.get("rows", []) if r["kind"] == source)
-                    more |= old.get("more", False)
+                    batch = None
+                if batch is None:
+                    errors.append("AniList" if source == "anime" else ("TMDB" if token else "token"))
+                    batch = [r for r in old.get("rows", []) if r["kind"] == source]
+                    extra = old.get("pages", {}).get(source, False)
+                rows.extend(batch)
+                pages[source] = extra
             rows.sort(key=lambda r: (r["day"], r["clock"] or "99", r["title"].casefold()))
             try:
-                self.completed.emit((serial, key, dict(rows=rows, errors=errors, more=more)))
+                state = dict(rows=rows, errors=errors, more=any(pages.values()), pages=pages)
+                self.completed.emit((serial, key, state))
             except RuntimeError:
                 pass
 

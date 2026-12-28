@@ -28,7 +28,10 @@ def compare_schedule(previous, rows, today, features):
         aired = bool(row["aired"] and day <= today.isoformat())
         old = previous.get(key)
         # A provider fallback or change of PC time zone isn't a postponement.
-        value = [day, stamp, aired]
+        source = row.get("animeId", 0) if stamp else row.get("tmdbId", 0)
+        if old and len(old) > 3 and bool(stamp) == bool(old[1]) and old[3] != source:
+            old = None
+        value = [day, stamp, aired, source]
         current[key] = value
         if not old or old[2]:
             if old and old[2]:

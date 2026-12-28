@@ -642,8 +642,9 @@ ApplicationWindow {
     Component { id: storage; StoragePage {} }
     Component { id: recommendations; PicksPage {} }
     Component { id: history; HistoryPage {} }
-    function openReleaseCalendar(day, showId) {
-        calendarState = {offset: 0, list: true, kind: '', target: day, showId: showId}
+    function openReleaseCalendar(r) {
+        const target = r ? {showId: r.showId, season: r.season, episode: r.episode} : null
+        calendarState = {offset: 0, list: true, kind: '', target: target}
         app.navigate('calendar')
     }
     property var calendarState: ({offset: 0, list: false, kind: ''})
