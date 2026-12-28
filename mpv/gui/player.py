@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from i18n import tr
 import picture
+import series_tracks
 import copy
 import ctypes
 import json
@@ -33,7 +34,7 @@ SUB_DEFAULTS = {"sub-font": "Segoe UI", "sub-font-size": 40, "sub-color": "#FFFF
 # Cold D3D11 shader compilation may hold up mpv's IPC for many seconds.
 # Limit the extended budget to a picture preset command and its confirmation.
 SHADER_COMMAND_TIMEOUT = 45.0
-FILE_ACTIONS = frozenset({"picture_preset", "picture_deband", "levels", "sub_style", "sub_delay", "seek", "seek_by", "speed", "speed_hold_start", "audio", "subtitle", "night_plan", "visibility", "subtitles_toggle", "skip_accept", "skip_cancel", "next_episode"})
+FILE_ACTIONS = frozenset({"series_track", "series_restore_tracks", "picture_preset", "picture_deband", "levels", "sub_style", "sub_delay", "seek", "seek_by", "speed", "speed_hold_start", "audio", "subtitle", "night_plan", "visibility", "subtitles_toggle", "skip_accept", "skip_cancel", "next_episode"})
 # Общий канал вручную запущенного mpv: его открывает open_gui.lua при F9,
 # чтобы центр мог подключиться к уже идущему просмотру.
 EXTERNAL_IPC_PIPE = r"\\.\pipe\better-mpv-gui"
@@ -62,6 +63,10 @@ class PlayerError(Exception):
     pass
 
 
+class StaleTrackError(PlayerError):
+    """A track command belongs to a file which is no longer loaded."""
+
+
 class IpcError(PlayerError):
     pass
 
@@ -82,6 +87,11 @@ class MpvIpc:
         self._pending_lock = threading.Lock()
         self._pending: dict[int, dict[str, Any]] = {}
         self._counter = 0
+        self._file_lock = threading.Lock()
+        self._file_token = secrets.token_hex(8)
+        self._file_generation = 0
+        # A newly attached IPC may already be watching an open external mpv.
+        self._file_loaded = None
         self._wake_reader = threading.Event()
         self.closed = threading.Event()
         self.last_error: str | None = None
@@ -109,6 +119,10 @@ class MpvIpc:
         self._reader = threading.Thread(target=self._read_loop, name=f"ipc-{self.name}-reader", daemon=True)
         self._reader.start()
 
+    def file_state(self):
+        with self._file_lock:
+            return f"{self._file_token}:{self._file_generation}", self._file_loaded
+
     def _consume(self, buffer: bytes, chunk: bytes) -> bytes:
         buffer += chunk
         while b"\n" in buffer:
@@ -122,6 +136,12 @@ class MpvIpc:
                 continue
             if not isinstance(message, dict):
                 continue
+            event = message.get("event")
+            if event in ("start-file", "file-loaded", "end-file"):
+                with self._file_lock:
+                    if event == "start-file":
+                        self._file_generation += 1
+                    self._file_loaded = event == "file-loaded"
             request_id = message.get("request_id")
             if type(request_id) is int:
                 with self._pending_lock:
@@ -308,6 +328,8 @@ def default_state() -> dict[str, Any]:
         "vid": "no",
         "sub_visibility": False,
         "tracks": [],
+        "tracks_ready": None,
+        "file_token": None,
         "vf_active": False,
         "pictureSupported": False,
         "picturePresets": [],
@@ -625,6 +647,7 @@ class PlayerManager:
             self._state_revision += 1
 
     def _query_state(self, ipc: MpvIpc, *, timeout: float = 3.0) -> dict[str, Any]:
+        before = ipc.file_state() if isinstance(ipc, MpvIpc) else (None, None)
         prop = ipc.get_properties((
             "sub-delay", "user-data/night-next", "path", "filename", "media-title", "idle-active", "time-pos", "duration",
             "volume", "speed", "track-list", "user-data/better_mpv/sleep_remaining",
@@ -634,6 +657,8 @@ class PlayerManager:
             "user-data/better_mpv/watch_time", "current-vo", "glsl-shaders", "deband",
         ), timeout=timeout).get
 
+        after = ipc.file_state() if isinstance(ipc, MpvIpc) else before
+        track_ready = before == after and after[1] is not False
         path = prop("path")
         if not isinstance(path, str):
             path = ""
@@ -664,6 +689,9 @@ class PlayerManager:
                     "default": bool(track.get("default")),
                     "forced": bool(track.get("forced")),
                     "codec": track.get("codec") or "",
+                    "hearing-impaired": bool(track.get("hearing-impaired")),
+                    "visual-impaired": bool(track.get("visual-impaired")),
+                    "commentary": bool(track.get("commentary")),
                 })
 
         sleep_remaining = prop("user-data/better_mpv/sleep_remaining")
@@ -701,6 +729,8 @@ class PlayerManager:
             "vid": vid if vid is not None else "no",
             "sub_visibility": bool(prop("sub-visibility")),
             "tracks": tracks,
+            "tracks_ready": track_ready and isinstance(tracks_raw, list),
+            "file_token": after[0],
             "vf_active": _has_label(prop("vf"), "censor_blur"),
             "levels": _has_label(prop("af"), LEVEL_LABEL),
             "delay": _number(prop("sub-delay")),
@@ -898,7 +928,10 @@ class PlayerManager:
             ipc = self._require_ipc()
             shader_deadline = None
             try:
-                if action in FILE_ACTIONS:
+                if action in ("series_track", "series_restore_tracks"):
+                    params = {**params, "_expected_path": path}
+                    self._check_track_file(ipc, params)
+                elif action in FILE_ACTIONS:
                     self._check_path(ipc, path)
                 if action in ('picture_preset', 'picture_deband'):
                     params = {**params, '_expected_path': path}
@@ -953,6 +986,50 @@ class PlayerManager:
         # File-local options revert automatically on the next file.
         self._speed_hold = None
 
+    def _check_track_file(self, ipc, params):
+        try:
+            self._check_path(ipc, params["_expected_path"])
+        except IpcError:
+            raise
+        except PlayerError as exc:
+            raise StaleTrackError(str(exc)) from exc
+        if isinstance(ipc, MpvIpc):
+            token, loaded = ipc.file_state()
+            if loaded is False or (params.get("file_token") is not None and token != params["file_token"]):
+                raise StaleTrackError(tr("Файл в плеере уже сменился"))
+
+    def _series_track_options(self, ipc, action, params):
+        # Resolve against the live demuxer catalog rather than an old numeric ID.
+        self._check_track_file(ipc, params)
+        props = ipc.get_properties(("track-list", "aid", "sid", "sub-visibility"))
+        tracks = props.get("track-list")
+        if not isinstance(tracks, list):
+            raise StaleTrackError(tr("Файл в плеере уже сменился"))
+        if action == "series_restore_tracks":
+            selected = series_tracks.choices(tracks, params.get("preferences"), props.get("aid"))
+        else:
+            kind = params.get("kind")
+            if kind == "visibility":
+                selected = {"visibility": not bool(props.get("sub-visibility"))}
+            elif kind in ("audio", "sub"):
+                identity = series_tracks.preference_for(tracks, kind, params.get("id"))
+                if not identity or identity != params.get("preference"):
+                    raise StaleTrackError(tr("Файл в плеере уже сменился"))
+                selected = {kind: params["id"]}
+                if kind == "sub" and params["id"] != "no":
+                    selected["visibility"] = True
+            else:
+                raise ValueError("Invalid series track kind")
+        for kind, value in selected.items():
+            name = {"audio": "aid", "sub": "sid", "visibility": "sub-visibility"}[kind]
+            self._check_track_file(ipc, params)
+            # Do not let a numeric stream ID become the default for another title.
+            ipc.command(["set_property", "file-local-options/" + name, value])
+            self._check_track_file(ipc, params)
+            actual = ipc.get_property(name)
+            if value != "auto" and actual != value and not (value == "no" and actual is False):
+                raise PlayerError(tr("Не удалось выбрать дорожку"))
+
     def _dispatch(self, ipc: MpvIpc, action: str, params: dict[str, Any], *,
                   shader_deadline: float | None = None) -> None:
         if action == "language":
@@ -999,6 +1076,8 @@ class PlayerManager:
             ipc.command(["set_property", "volume", round(value, 2)])
         elif action == "mute_toggle":
             ipc.command(["cycle", "mute"])
+        elif action in ("series_track", "series_restore_tracks"):
+            self._series_track_options(ipc, action, params)
         elif action == "audio":
             track_id = int(_number(params.get("id"), 0))
             if track_id <= 0:

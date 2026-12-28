@@ -343,7 +343,8 @@ class PlaybackTests(WindowTests):
         self.assertTrue(option.property("labelTruncated"))
         self.click(option)
         self.click(self.find("text", "Выкл"))
-        self.assertEqual(self.commands, [("audio", {"id": 3}), ("subtitle", {"id": "no"})])
+        self.assertEqual([(action, params["kind"], params["id"]) for action, params in self.commands],
+                         [("series_track", "audio", 3), ("series_track", "sub", "no")])
         self.app._player_busy = True
         self.app.busyChanged.emit()
         self.click(self.find("section", "library"))

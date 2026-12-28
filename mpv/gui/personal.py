@@ -1,6 +1,7 @@
 """Qt bindings for the local journal, library facets and episode transitions."""
 import i18n
 import picture
+import series_tracks
 import card_links
 import backlog
 from i18n import tr
@@ -189,6 +190,12 @@ class PersonalBridge(QObject):
         self._facets = {}
         self._style_path = ""
         self._track_path = ""
+        self._series_session = None
+        self._series_catalog = ()
+        self._series_baseline = {}
+        self._series_choices = {}
+        self._series_suppress = False
+        self._series_epoch = 0
         self._picture_session = None
         self._previous_tracks = {}
         self._restoring = {}
@@ -289,6 +296,7 @@ class PersonalBridge(QObject):
             self.setFilter("collection", "")
         if key == "tracks":
             self._track_path = ""
+            self._reset_series_tracks(invalidate=True)
         if key == "online":
             self.tmdb.allow_downloads(enabled)
             self.anilist.invalidate()
@@ -514,6 +522,119 @@ class PersonalBridge(QObject):
         if "deband" in saved and saved["deband"] != raw.get("pictureDeband"):
             self._command("picture_deband", {"enabled": saved["deband"]})
 
+    @staticmethod
+    def _series_hit(hit):
+        return bool(hit and hit["show"].get("kind") in ("series", "anime"))
+
+    def _reset_series_tracks(self, *, invalidate=False):
+        self._series_session = None
+        self._series_suppress = False
+        self._series_catalog = ()
+        self._series_baseline = {}
+        self._series_choices = {}
+        if invalidate:
+            self._series_epoch += 1
+
+    def _series_selection(self, kind, value=None):
+        raw = self._player_raw
+        hit = self._episode_index.get(normalize_key(raw.get("path")))
+        if not self._series_hit(hit) or not self.features["tracks"]:
+            return None
+        if not raw.get("connected") or raw.get("idle") or raw.get("tracks_ready") is False:
+            return {}
+        result = {"kind": kind, "file_token": raw.get("file_token"),
+                  "epoch": self._series_epoch, "show": hit["show"]["id"]}
+        if kind != "visibility":
+            pref = series_tracks.preference_for(raw.get("tracks"), kind, value)
+            if not pref:
+                return {}
+            result.update(id=value, preference=pref)
+        self._series_suppress = True
+        return result
+
+    @Slot(str, object, object)
+    def _save_confirmed_series_track(self, path, params, raw):
+        if (not self.features["tracks"] or self._series_epoch != params.get("epoch")
+                or not isinstance(raw, dict) or normalize_key(raw.get("path")) != normalize_key(path)
+                or raw.get("file_token") != params.get("file_token") or not raw.get("connected") or raw.get("idle")
+                or raw.get("tracks_ready") is False):
+            return
+        hit = self._episode_index.get(normalize_key(path))
+        if not self._series_hit(hit) or hit["show"]["id"] != params.get("show"):
+            return
+        kind = params["kind"]
+        if kind == "visibility":
+            value = raw.get("sub_visibility")
+            if type(value) is not bool:
+                return
+            update = {kind: value}
+        else:
+            pref = series_tracks.selected(raw, kind)
+            if pref != params.get("preference"):
+                return
+            update = {kind: pref}
+            if kind == "sub" and pref["id"] != "no":
+                update["visibility"] = bool(raw.get("sub_visibility"))
+        self._series_suppress = True
+        key = "tracks/" + hit["show"]["id"]
+        saved = series_tracks.clean(self.journal.options.get(key))
+        if any(saved.get(k) != v for k, v in update.items()):
+            self._save(key, {**saved, **update})
+
+    def _observe_series_tracks(self, raw, hit, path):
+        if raw.get("tracks_ready") is False or not raw.get("tracks"):
+            return
+        session = (raw.get("pid"), raw.get("file_token"), path, hit["show"]["id"])
+        # While an async worker or queued IPC may be mutating the tracks, the
+        # observed values are not proof of an explicit choice.
+        if self._command_active or self._pending_commands:
+            self._series_suppress = True
+            return
+        key = "tracks/" + hit["show"]["id"]
+        saved = series_tracks.clean(self.journal.options.get(key))
+        current = series_tracks.current(raw)
+        catalog = series_tracks.catalog(raw)
+        goal = series_tracks.choices(raw["tracks"], saved, raw.get("aid"))
+
+        def restore():
+            self._series_suppress = True
+            self._command("series_restore_tracks", {"preferences": saved, "file_token": raw.get("file_token"),
+                                                   "epoch": self._series_epoch})
+
+        if session != self._series_session:
+            self._series_session = session
+            self._series_baseline = current
+            self._series_catalog = catalog
+            self._series_choices = goal
+            if goal:
+                restore()
+            return
+
+        if catalog != self._series_catalog:
+            # Late external subtitles or a changed demuxer catalog may make
+            # an unavailable preference available. Never learn automatic changes.
+            previous = self._series_choices
+            self._series_catalog = catalog
+            self._series_baseline = current
+            self._series_choices = goal
+            self._series_suppress = False
+            if goal and (goal != previous or any(
+                    goal[kind] != "auto" and goal[kind] != (current[kind] or {}).get("id")
+                    for kind in ("audio", "sub") if kind in goal)):
+                restore()
+            return
+
+        if self._series_suppress:
+            self._series_suppress = False
+        else:
+            changes = series_tracks.changed(self._series_baseline, current)
+            if changes:
+                # External mpv/UOSC changes on a stable catalog remain supported.
+                saved = {**saved, **changes}
+                self._save(key, saved)
+        self._series_baseline = current
+        self._series_choices = series_tracks.choices(raw["tracks"], saved, raw.get("aid"))
+
     def _observe_playback(self):
         raw = self._player_raw
         night = raw.get("night") or {}
@@ -551,7 +672,13 @@ class PersonalBridge(QObject):
             self._ingest_watch_time()
         if not hit or self._player_busy or not self.features["tracks"]:
             self._track_path = ""
+            self._reset_series_tracks()
             return
+        if self._series_hit(hit):
+            self._track_path = ""
+            self._observe_series_tracks(raw, hit, path)
+            return
+        self._reset_series_tracks()
         if not raw.get("tracks"):
             return
         name = "tracks/" + key
@@ -591,6 +718,10 @@ class PersonalBridge(QObject):
     @Slot(str)
     def forgetTracks(self, key):
         if key and self._save("tracks/" + key, {}):
+            # Invalidate any outstanding explicit confirmation and baseline
+            # while leaving currently playing tracks unchanged.
+            self._series_epoch += 1
+            self._series_suppress = True
             self.toast.emit(tr('Выбор дорожек сброшен для следующих серий'), "success")
 
     @Slot(str, result="QVariantMap")

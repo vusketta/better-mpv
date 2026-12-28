@@ -2164,6 +2164,7 @@ class ControlBridge(PlaybackBridge):
         self._filters = {}
         self._facets = {}
         self._track_path = ""
+        self._reset_series_tracks(invalidate=True)
         self._style_path = ""
         self._level_path = ""
         self._history_limit = 100

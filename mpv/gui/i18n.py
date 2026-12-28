@@ -759,6 +759,7 @@ ENGLISH = {
     "mpv не открыл файл вовремя": "mpv took too long to open the file",
     "Ошибка управления mpv: {}": "mpv control error: {}",
     "Файл в плеере уже сменился": "The playing file has changed",
+    "Не удалось выбрать дорожку": "Could not select the track",
     "Команда «{}» не выполнена: {}": "Command “{}” failed: {}",
     "Некорректная аудиодорожка": "Invalid audio track",
     "Некорректная дорожка субтитров": "Invalid subtitle track",

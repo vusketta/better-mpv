@@ -34,6 +34,9 @@ def clips(root, seconds):
         "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=330", "-f", "lavfi", "-i", "sine=frequency=660",
         "-i", str(subtitle), "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s",
+        "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English",
+        "-metadata:s:a:1", "language=rus", "-metadata:s:a:1", "title=Russian",
+        "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "title=English full",
         "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-crf", "32", "-g", "24",
         "-c:a", "aac", "-c:s", "srt", "-t", str(seconds), str(paths[0]),
     ], check=True, timeout=120)

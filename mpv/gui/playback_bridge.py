@@ -17,7 +17,7 @@ from PySide6.QtCore import Property, Signal, Slot
 from i18n import tr
 from media import end_threshold, normalize_key
 from personal import PersonalBridge
-from player import FILE_ACTIONS, PlayerError, PlayerManager
+from player import FILE_ACTIONS, PlayerError, PlayerManager, StaleTrackError
 import spoilers
 
 CommandParams = dict[str, Any]
@@ -37,6 +37,7 @@ class PlaybackBridge(PersonalBridge):
     quitFinished = Signal()
     _commandFinished = Signal(str, str)
     _pictureConfirmed = Signal(str, str, object)
+    _seriesTrackConfirmed = Signal(str, object, object)
     playerPanelChanged = Signal()
     slidersReset = Signal()
 
@@ -46,6 +47,7 @@ class PlaybackBridge(PersonalBridge):
         self.quitFinished.connect(self._on_quit_finished)
         self._commandFinished.connect(self._on_command_finished)
         self._pictureConfirmed.connect(self._save_picture_preference)
+        self._seriesTrackConfirmed.connect(self._save_confirmed_series_track)
         self._pending_commands: deque[PendingCommand] = deque()
         self._command_active = False
         self._release_speed_when_idle = False
@@ -366,13 +368,19 @@ class PlaybackBridge(PersonalBridge):
     def _command_worker(self, action: str, params: CommandParams, expected_path: str | None) -> None:
         if self._closing:
             return
-        if self._player_busy:
+        if self._player_busy or (action in ("series_track", "series_restore_tracks")
+                                 and params.get("epoch") != self._series_epoch):
             self._commandFinished.emit(action, "")
             return
         error = ""
         try:
             result = self.player_manager.command(action, params, expected_path=expected_path)
             self._confirm_picture(action, params, expected_path, result)
+            if action == "series_track" and expected_path:
+                self._seriesTrackConfirmed.emit(expected_path, params, result)
+        except StaleTrackError as exc:
+            if action != "series_restore_tracks":
+                error = str(exc)
         except Exception as exc:
             self.logger.exception("player command failed: %s", action)
             error = str(exc) or tr('Команда не выполнена')
@@ -389,7 +397,7 @@ class PlaybackBridge(PersonalBridge):
         self._sync_player(remember_volume=not error and action == "volume")
         if error and action in ("seek", "volume"):
             self.slidersReset.emit()
-        if not error and action in ("seek", "seek_by", "next_episode", "audio", "subtitle"):
+        if not error and action in ("seek", "seek_by", "next_episode", "audio", "subtitle", "series_track"):
             self._schedule_library_reload(500 if action == "next_episode" else 900)
         self._run_next_command()
 
@@ -404,6 +412,12 @@ class PlaybackBridge(PersonalBridge):
             expected_path = self._command_path(action)
             result = self.player_manager.command(action, params or {}, expected_path=expected_path)
             self._confirm_picture(action, params or {}, expected_path, result)
+            if action == "series_track" and expected_path:
+                self._seriesTrackConfirmed.emit(expected_path, params or {}, result)
+        except StaleTrackError as exc:
+            if action != "series_restore_tracks":
+                self.toast.emit(str(exc), "error")
+            return
         except PlayerError as exc:
             self.toast.emit(str(exc) or tr('Команда не выполнена'), "error")
             return
@@ -412,7 +426,7 @@ class PlaybackBridge(PersonalBridge):
             self.toast.emit(str(exc) or tr('Команда не выполнена'), "error")
             return
         self._sync_player(remember_volume=action == "volume")
-        if action in ("seek", "seek_by", "next_episode", "audio", "subtitle"):
+        if action in ("seek", "seek_by", "next_episode", "audio", "subtitle", "series_track"):
             self._schedule_library_reload(900 if action != "next_episode" else 500)
 
     @Slot()
@@ -469,24 +483,39 @@ class PlaybackBridge(PersonalBridge):
 
     @Slot(int)
     def selectAudio(self, track_id: int) -> None:
+        params = self._series_selection("audio", int(track_id))
+        if params is not None:
+            if params:
+                self._command("series_track", params)
+            return
         self._remember_selected("audio", track_id)
         self._command("audio", {"id": int(track_id)})
 
     @Slot(str)
     def selectSubtitle(self, raw_id: str) -> None:
         text = str(raw_id)
-        self._remember_selected("sub", text)
         if text in ("no", "off", "", "0"):
-            self._command("subtitle", {"id": "no"})
+            track_id = "no"
         else:
             try:
                 track_id = int(text)
             except ValueError:
                 return
-            self._command("subtitle", {"id": track_id})
+        params = self._series_selection("sub", track_id)
+        if params is not None:
+            if params:
+                self._command("series_track", params)
+            return
+        self._remember_selected("sub", text)
+        self._command("subtitle", {"id": track_id})
 
     @Slot()
     def toggleSubtitles(self) -> None:
+        params = self._series_selection("visibility")
+        if params is not None:
+            if params:
+                self._command("series_track", params)
+            return
         self._command("subtitles_toggle")
 
     @Slot(str)
