@@ -100,7 +100,14 @@ class LibraryFocusTests(WindowTests):
         search.forceActiveFocus(Qt.TabFocusReason)
         for char in 'Fiction 004':
             QTest.keyClick(self.window, Qt.Key(ord(char.upper())))
-        self.wait_for(lambda: self.app.librarySize == 1 and self.grid().property('atYBeginning'))
+        def visible_titles():
+            return [v.property('title') for v in walk(self.window.contentItem())
+                    if v.objectName() == 'poster-card']
+
+        # The model count changes synchronously; GridView withdraws pooled
+        # delegates on the next polish. Wait for the actual on-screen result.
+        self.wait_for(lambda: self.app.librarySize == 1 and self.grid().property('atYBeginning')
+                      and visible_titles() == ['Fiction 004'])
         self.assertTrue(search.hasActiveFocus())
         rows = [v for v in all_items(self.grid()) if v.objectName() == 'library-poster-row']
         for row in rows:

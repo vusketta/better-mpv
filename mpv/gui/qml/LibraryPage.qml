@@ -112,26 +112,57 @@ Column {
         // Tab can reach a delegate instantiated just outside the viewport.
         // Follow keyboard focus, not mouse focus or every model publication.
         property bool followKeyboardFocus: false
-        onMovementStarted: followKeyboardFocus = false
-        onWidthChanged: if (followKeyboardFocus) Qt.callLater(revealKeyboardFocus)
-        onHeightChanged: if (followKeyboardFocus) Qt.callLater(revealKeyboardFocus)
+        property bool disposing: false
+        onMovementStarted: stopKeyboardFollow()
+        onWidthChanged: if (followKeyboardFocus) scheduleKeyboardReveal(false)
+        onHeightChanged: if (followKeyboardFocus) scheduleKeyboardReveal(false)
+
+        // Loader may destroy this page during navigation. A child Timer
+        // coalesces pending work and cannot outlive this GridView's context.
+        Timer {
+            id: keyboardReveal
+            interval: 0
+            property bool needsSync: false
+            onTriggered: {
+                const updateFocus = needsSync
+                needsSync = false
+                if (root.disposing) return
+                if (updateFocus) root.followKeyboardFocus = root.revealKeyboardFocus()
+                else if (root.followKeyboardFocus) root.revealKeyboardFocus()
+            }
+        }
+        function scheduleKeyboardReveal(updateFocus) {
+            if (disposing || !keyboardReveal) return
+            keyboardReveal.needsSync = keyboardReveal.needsSync || updateFocus
+            keyboardReveal.restart()
+        }
+        function stopKeyboardFollow() {
+            followKeyboardFocus = false
+            if (keyboardReveal) {
+                keyboardReveal.stop()
+                keyboardReveal.needsSync = false
+            }
+        }
         // The delegate may be repositioned during polish, after the viewport
         // width binding has changed. Only recheck the currently focused row.
         function focusedRowMoved(row) {
-            if (!followKeyboardFocus || root.moving || row.pooled) return
+            if (disposing || !followKeyboardFocus || root.moving || row.pooled) return
             const win = root.Window.window
             let item = win ? win.activeFocusItem : null
             while (item && item !== row && item !== root.contentItem) item = item.parent
-            if (item === row) Qt.callLater(revealKeyboardFocus)
+            if (item === row) scheduleKeyboardReveal(false)
         }
         Connections {
-            target: root.Window.window
-            function onActiveFocusItemChanged() { Qt.callLater(root.syncKeyboardFocus) }
+            target: root.disposing ? null : root.Window.window
+            function onActiveFocusItemChanged() { root.scheduleKeyboardReveal(true) }
         }
-        function syncKeyboardFocus() {
-            followKeyboardFocus = revealKeyboardFocus()
+        Component.onDestruction: {
+            disposing = true
+            stopKeyboardFollow()
+            if (headerPosition) headerPosition.stop()
         }
         function revealKeyboardFocus() {
+            if (disposing) return false
             const win = root.Window.window
             const item = win ? win.activeFocusItem : null
             // PosterCard is an Item and is focused by Tab, not by its mouse
@@ -153,7 +184,8 @@ Column {
                 // At a very small viewport, a poster may not fit as a whole,
                 // but the focused button still should. Keep the index-based
                 // position, then adjust only for that button's remaining edge.
-                if (item.activeFocus && item.height <= root.height) {
+                if (item && win.activeFocusItem === item && item.activeFocus &&
+                        item.height <= root.height) {
                     const y = item.mapToItem(root, 0, 0).y
                     if (y < 0) root.contentY += y
                     else if (y + item.height > root.height)
@@ -167,15 +199,15 @@ Column {
         Connections {
             target: app
             function onPageChanged() {
-                root.followKeyboardFocus = false
+                root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
             }
             function onFilterSelectionChanged() {
-                root.followKeyboardFocus = false
+                root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
             }
             function onSearchChanged() {
-                root.followKeyboardFocus = false
+                root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
             }
         }
@@ -183,7 +215,16 @@ Column {
         // Keep the original result card and its keyboard actions below the preview.
         header: app.searchPreview.backdropUrl ? preview : null
         // GridView initially follows its current delegate when the header is inserted.
-        onHeaderItemChanged: if (headerItem) Qt.callLater(root.positionViewAtBeginning)
+        onHeaderItemChanged: {
+            if (!headerPosition || disposing) return
+            if (headerItem) headerPosition.restart()
+            else headerPosition.stop()
+        }
+        Timer {
+            id: headerPosition
+            interval: 0
+            onTriggered: if (!root.disposing && root.headerItem) root.positionViewAtBeginning()
+        }
         Component {
             id: preview
             HeroBanner {
