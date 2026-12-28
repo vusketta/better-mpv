@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QUrl
-from PySide6.QtGui import QAccessible
+from PySide6.QtGui import QAccessible, QImage
 from PySide6.QtTest import QTest
 from media import normalize_key
 
@@ -734,6 +734,24 @@ class WindowTests(WindowTests):
         self.app.goBack()
         self.assertEqual(self.app.search, "Sample 01")
         self.find("text", "Поиск")
+
+    def test_banner_limits_backdrop_and_fallback_poster(self):
+        app = self.app
+        app.tmdb.allow_downloads(False)
+        app.tmdb.image_dir.mkdir(parents=True, exist_ok=True)
+        app.navigate("continue")
+        show = app._built_by_id[app.latestCard["id"]]
+        self.window.resize(1800, 900)
+        for field, width, height in (("poster_file", 500, 750), ("backdrop_file", 1280, 720)):
+            image = QImage(width, height, QImage.Format_RGB32)
+            image.fill(Qt.blue)
+            path = app.tmdb.image_dir / (field + ".png")
+            self.assertTrue(image.save(str(path)))
+            app.tmdb._meta["shows"][app.tmdb.cache_key(show)] = {field: path.name}
+            app._rebuild_views_only()
+            self.wait_for(lambda: any(item.width() > 1280 and item.implicitWidth() == width
+                                      and item.property("source") == QUrl.fromLocalFile(str(path))
+                                      for item in walk(self.window.contentItem())))
 
     def test_clear_posters_does_not_trigger_download(self):
         app = self.app

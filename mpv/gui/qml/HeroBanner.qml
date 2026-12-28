@@ -42,7 +42,9 @@ Rectangle {
     Poster {
         visible: !root.detail
         anchors.fill: parent
-        path: root.bgPath
+        path: root.detail ? "" : root.bgPath
+        // Match the TMDB download widths; let Qt scale the decoded image when painting.
+        maxSourceWidth: root.show && root.show.backdropUrl ? 1280 : 500
         title: root.title
         showTitle: false
         imageRadius: 0
@@ -105,7 +107,8 @@ Rectangle {
             objectName: 'detail-foreground-poster'
             Layout.preferredHeight: Math.round(root.posterWidth * 1.5)
             Layout.alignment: Qt.AlignVCenter
-            path: root.posterPath
+            path: visible ? root.posterPath : ""
+            maxSourceWidth: 500
             title: root.title
             imageRadius: 12
         }

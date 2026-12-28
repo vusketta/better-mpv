@@ -7,6 +7,7 @@ Rectangle {
     property string title: ''
     property bool showTitle: true
     property real imageRadius: 0
+    property int maxSourceWidth: 0
 
     radius: imageRadius
     clip: imageRadius > 0
@@ -38,8 +39,10 @@ Rectangle {
         // Декодируем под плотность экрана. Ступени уменьшают число
         // повторных загрузок при изменении размеров окна.
         readonly property real scaleFactor: Math.min(2, Screen.devicePixelRatio)
-        sourceSize.width: Math.max(128, Math.ceil(box.width * scaleFactor / 64) * 64)
-        sourceSize.height: Math.max(96, Math.ceil(box.height * scaleFactor / 64) * 64)
+        readonly property int targetWidth: Math.max(128, Math.ceil(box.width * scaleFactor / 64) * 64)
+        sourceSize: box.maxSourceWidth > 0 && targetWidth >= box.maxSourceWidth
+                    ? Qt.size(box.maxSourceWidth, -1)
+                    : Qt.size(targetWidth, Math.max(96, Math.ceil(box.height * scaleFactor / 64) * 64))
         visible: status === Image.Ready
     }
 }
