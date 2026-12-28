@@ -616,12 +616,35 @@ class WindowTests(WindowTests):
         app = self.app
         app.navigate("library")
         QTest.qWait(80)
+        grid = self.find("reuseItems", True)
+        normal = grid.mapRectToScene(grid.boundingRect())
         with patch.object(app.library, "build", side_effect=PermissionError("private-path")):
             app.rescan()
             self.assertNotIn("private-path", app.libraryError)
             self.assertIn("Проверьте доступ", app.libraryError)
-        self.click(self.find("objectName", "retry-library"))
-        self.wait_for(lambda: not app.libraryError)
+        retry = self.find("objectName", "retry-library")
+        warning = self.find("objectName", "library-recovery-message")
+
+        def recovery_laid_out():
+            # Visibility updates synchronously, but Qt positions the newly shown
+            # recovery row on polish. Before that it overlaps the filter bar.
+            button = retry.mapRectToScene(retry.boundingRect())
+            message = warning.mapRectToScene(warning.boundingRect())
+            shelf = grid.mapRectToScene(grid.boundingRect())
+            return (retry.isVisible() and retry.isEnabled() and warning.isVisible()
+                    and button.width() > 0 and button.height() > 0
+                    and button.left() >= message.right()
+                    and abs(button.right() - shelf.right()) <= 1
+                    and button.bottom() <= shelf.top()
+                    and shelf.top() > normal.top())
+
+        self.wait_for(recovery_laid_out)
+        with patch.object(app.library, "build", wraps=app.library.build) as build:
+            self.click(retry)
+            self.wait_for(lambda: not app.libraryError)
+            self.assertEqual(build.call_count, 1)
+        self.wait_for(lambda: not warning.isVisible()
+                      and grid.mapRectToScene(grid.boundingRect()) == normal)
 
     def test_library_folder_picker_and_cancel(self):
         self.app.navigate("library")
