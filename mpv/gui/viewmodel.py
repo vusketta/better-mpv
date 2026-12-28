@@ -4,9 +4,7 @@
 """
 from __future__ import annotations
 
-from functools import lru_cache
 import os
-import re
 import time
 from pathlib import Path
 from typing import Any
@@ -234,14 +232,6 @@ def build_episode_view(ep: dict[str, Any], index: int) -> dict[str, Any]:
         "stillUrl": "",
         "episodeTitle": "",
     }
-
-
-@lru_cache(maxsize=16384)
-def quality_labels(name):
-    labels = set()
-    for match in re.finditer(r"(?<!\d)(2160|1440|1080|720|576|480)(?:[pi]|(?!\d))|(?<![a-z0-9])4k(?![a-z0-9])", name, re.I):
-        labels.add((match.group(1) or "2160") + "p")
-    return frozenset(labels)
 
 
 def build_seasons(show: dict[str, Any], tmdb: Any) -> list[dict[str, Any]]:
@@ -871,7 +861,6 @@ def storage_report(shows, views):
     """Logical video bytes, excluding duplicate paths and non-media cache files."""
     groups = {"movie": tr("Фильмы"), "series": tr("Сериалы"), "anime": tr("Аниме")}
     totals = dict.fromkeys(groups, 0)
-    quality = {}
     seen, rows = set(), []
     unavailable = 0
     for key, show in shows.items():
@@ -894,9 +883,6 @@ def storage_report(shows, views):
             size += amount
             season = ep["season"]
             by_season[season] = by_season.get(season, 0) + amount
-            labels = quality_labels(ep["filename"]) or quality_labels(show["folder"])
-            label = next(iter(labels)) if len(labels) == 1 else tr("Без метки")
-            quality[label] = quality.get(label, 0) + amount
         if not count:
             continue
         totals[show["kind"]] += size
@@ -914,5 +900,5 @@ def storage_report(shows, views):
         return [dict(label=groups.get(k, k), amount=fmt_bytes(n), fraction=n/max(1, total))
                 for k, n in values.items()]
     return dict(total=fmt_bytes(total), files=len(seen), unavailable=unavailable,
-                groups=segments(totals), qualities=segments(dict(sorted(quality.items(), key=lambda p: -p[1]))),
+                groups=segments(totals),
                 rows=rows)
