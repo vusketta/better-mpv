@@ -127,22 +127,21 @@ ColumnLayout {
 
     Rectangle {
         Layout.fillWidth: true
-        Layout.preferredHeight: filterCol.implicitHeight + 28
-        color: app.theme.colors.panelAlt
-        radius: 16
-        border.color: app.theme.colors.raised
+        Layout.preferredHeight: filterCol.implicitHeight + 6
+        color: T.transparent
         ColumnLayout {
             id: filterCol
             anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: 14; anchors.rightMargin: 14
+            anchors.leftMargin: 0; anchors.rightMargin: 0
             spacing: 10
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                UiButton { objectName: 'history-kind-all'; text: root.tr('Все'); checked: (root.filter.kind || 'all') === 'all'; onClicked: root.setKind('all') }
-                UiButton { objectName: 'history-kind-series'; text: root.tr('Сериалы'); checked: root.filter.kind === 'series'; onClicked: root.setKind('series') }
-                UiButton { objectName: 'history-kind-anime'; text: root.tr('Аниме'); checked: root.filter.kind === 'anime'; onClicked: root.setKind('anime') }
-                UiButton { objectName: 'history-kind-movie'; text: root.tr('Фильмы'); checked: root.filter.kind === 'movie'; onClicked: root.setKind('movie') }
+                KindTabs {
+                    prefix: 'history'
+                    current: root.filter.kind || 'all'
+                    onSelected: kind => root.setKind(kind)
+                }
                 Item { Layout.fillWidth: true }
                 UiButton {
                     objectName: 'history-reset'
@@ -212,7 +211,8 @@ ColumnLayout {
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
         EmptyState {
-            visible: !list.count; width: list.width
+            visible: !list.count; width: list.width; height: list.height
+            compact: height < 330
             title: root.hasFilter ? root.tr('Ничего не найдено') : root.tr('История пока пуста')
             iconName: 'schedule'
             text: root.hasFilter
@@ -234,9 +234,9 @@ ColumnLayout {
                 ? (count === 1 ? 'session' : 'sessions')
                 : T.plural(count, root.tr('сеанс'), root.tr('сеанса'), root.tr('сеансов')))
             readonly property string toggleLabel: opened ? root.tr('Свернуть сеансы') : root.tr('Показать сеансы')
-            readonly property real heading: first ? (index ? 56 : 42) : 0
+            readonly property real heading: first ? (index ? 49 : 38) : 0
             width: list.width - 12
-            height: heading + card.height + 10
+            height: heading + card.height + 2
 
             Text {
                 y: entry.index ? 12 : 0
@@ -245,28 +245,9 @@ ColumnLayout {
                 color: app.theme.colors.ink
                 font.family: T.family; font.pixelSize: 21; font.weight: Font.DemiBold
             }
-            Text {
-                y: entry.heading + 38 - height / 2
-                text: entry.modelData.clock
-                color: app.theme.colors.muted
-                font.family: T.mono; font.pixelSize: 16
-                HoverHandler { id: clockHover }
-                ToolTip.visible: clockHover.hovered
-                ToolTip.delay: 450
-                ToolTip.text: root.tr('Первый запуск')
-            }
-            Rectangle {
-                x: 70; y: entry.heading; width: 2; height: card.height + 10
-                color: app.theme.colors.raised
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    y: 32; width: 12; height: 12; radius: 6
-                    color: entry.modelData.finished ? app.theme.colors.green : app.theme.colors.accent
-                }
-            }
             Rectangle {
                 id: card
-                x: 98; y: entry.heading
+                x: 0; y: entry.heading
                 width: parent.width - x
                 height: 76 + details.height
                 radius: T.radius
@@ -292,7 +273,7 @@ ColumnLayout {
                         hoverEnabled: true
                         readonly property bool direct: entry.count === 1 && entry.modelData.available
                         Accessible.name: [entry.modelData.title, entry.modelData.label, entry.countText,
-                                         entry.direct ? root.tr('Открыть') : entry.toggleLabel].join(' · ')
+                                         summary.direct ? root.tr('Открыть') : entry.toggleLabel].join(' · ')
                         onClicked: {
                             if (direct) app.openShow(entry.modelData.series)
                             else root.toggleSessions(entry.modelData.key)
@@ -305,7 +286,8 @@ ColumnLayout {
                         contentItem: RowLayout {
                             spacing: 16
                             Poster {
-                                Layout.preferredWidth: 50; Layout.preferredHeight: 74
+                                Layout.leftMargin: 12
+                                Layout.preferredWidth: 96; Layout.preferredHeight: 54
                                 path: entry.modelData.poster; imageRadius: T.radius
                                 UiIcon { visible: !parent.path; anchors.centerIn: parent; glyph: 'movie'; color: app.theme.colors.accent }
                             }
@@ -329,6 +311,14 @@ ColumnLayout {
                             Tag { visible: entry.modelData.finished; text: root.tr('Досмотрено'); ink: app.theme.colors.green }
                             Text { text: entry.modelData.duration; color: app.theme.colors.ink; font.family: T.mono; font.pixelSize: 15 }
                         }
+                    }
+                    Text {
+                        text: entry.modelData.clock
+                        color: app.theme.colors.ink2
+                        font.family: T.family; font.pixelSize: 15
+                        HoverHandler { id: clockHover }
+                        ToolTip.visible: clockHover.hovered
+                        ToolTip.text: root.tr('Первый запуск')
                     }
                     Button {
                         objectName: 'history-toggle-' + entry.index

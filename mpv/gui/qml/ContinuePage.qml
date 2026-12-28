@@ -15,7 +15,9 @@ ColumnLayout {
     }
     function cardAt(index, revision) { return app.continueCard(index) }
     property int offset: 0
-    onOtherCountChanged: offset = Math.min(offset, Math.max(0, otherCount - 3))
+    readonly property int capacity: Math.max(1, Math.min(7, Math.floor((width + 16) / 184)))
+    readonly property int lastOffset: Math.max(0, otherCount - capacity)
+    onLastOffsetChanged: offset = Math.min(offset, lastOffset)
 
     spacing: 0
 
@@ -59,7 +61,7 @@ ColumnLayout {
         show: app.latestCard
     }
 
-    // Остальные начатые видео (карусель по три карточки)
+    // Остальные начатые видео (карусель постеров)
     ColumnLayout {
         visible: page.otherCount > 0
         Layout.fillWidth: true
@@ -80,7 +82,7 @@ ColumnLayout {
                 font.letterSpacing: -0.4
             }
             IconButton {
-                visible: page.otherCount > 3
+                visible: page.lastOffset > 0
                 glyph: 'chevron_left'
                 hint: (app.translations['Назад'] || 'Назад')
                 flatStyle: true
@@ -88,11 +90,11 @@ ColumnLayout {
                 onClicked: page.offset = Math.max(0, page.offset - 1)
             }
             IconButton {
-                visible: page.otherCount > 3
+                visible: page.lastOffset > 0
                 glyph: 'chevron_right'
                 hint: (app.translations['Далее'] || 'Далее')
                 flatStyle: true
-                enabled: page.offset + 3 < page.otherCount
+                enabled: page.offset < page.lastOffset
                 onClicked: page.offset = page.offset + 1
             }
         }
@@ -100,15 +102,51 @@ ColumnLayout {
         Row {
             id: cardsRow
             Layout.fillWidth: true
-            spacing: 18
+            spacing: 16
 
             Repeater {
-                model: Math.min(3, page.otherCount)
+                model: Math.min(page.capacity, page.otherCount)
                 ResumeCard {
                     required property int index
                     show: page.cardAt(page.offset + 1 + index, page.revision)
-                    // Три карточки в ряд; на широких окнах ширина ограничена сверху.
-                    width: Math.max(220, Math.min(400, (page.width - 36) / 3))
+                    width: Math.min(208, (page.width + cardsRow.spacing) / page.capacity - cardsRow.spacing)
+                }
+            }
+        }
+    }
+
+    // Read only the visible slice, also when the library changes without changing size.
+    readonly property var suggestions: {
+        const cards = []
+        if (!hasShows || otherCount > 0) return cards
+        const current = app.latestCard.id
+        const limit = Math.min(app.librarySize, capacity + 1)
+        for (let i = 0; i < limit && cards.length < capacity; ++i) {
+            const card = app.libraryCard(i)
+            if (card.id && card.id !== current) cards.push(card)
+        }
+        return cards
+    }
+    ColumnLayout {
+        visible: page.suggestions.length > 0
+        Layout.fillWidth: true
+        Layout.topMargin: 16
+        spacing: 12
+        Text {
+            text: app.translations['Из вашей библиотеки'] || 'Из вашей библиотеки'
+            color: app.theme.colors.ink
+            font.family: T.family
+            font.pixelSize: 21
+            font.weight: Font.Bold
+        }
+        Row {
+            spacing: 16
+            Repeater {
+                model: page.suggestions
+                PosterCard {
+                    required property var modelData
+                    show: modelData
+                    width: Math.min(208, (page.width + 16) / page.capacity - 16)
                 }
             }
         }

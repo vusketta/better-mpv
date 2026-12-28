@@ -9,7 +9,7 @@ from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-DEFAULT_THEME = "cinema"
+DEFAULT_THEME = "amber"
 
 
 def _rgb(value: str) -> tuple[int, int, int]:
@@ -143,6 +143,20 @@ def _theme(name: str, description: str, palette: dict[str, Any]) -> dict[str, An
 
 
 THEMES: dict[str, dict[str, Any]] = {
+    "amber": _theme(
+        "Amber",
+        "Тёплый графит с янтарным акцентом",
+        _palette(
+            bg="#100f13", side="#100f13", panel="#1d1b21", panel_alt="#18171c",
+            raised="#2c2931", raised_hover="#403b45", ink="#f8f6fa", ink2="#dedbe2",
+            muted="#bdb9c4", accent="#ffc078", accent_hover="#ffd6a8", accent_ink="#19140f",
+            green="#7ddcaa", danger="#ff928c", gold="#ffd184", selected="#392d24",
+            selected_border="#ffc078", tag_bg="#242128", track="#49444f",
+            hover="#312d35", info="#9dccff", faint="#aaa4b2", line="#353339",
+            overlay="#ad08070a",
+            chart=["#ffc078", "#c4acff", "#9dccff", "#7ddcaa", "#ff928c", "#e7a7cd", "#bdb9c4"],
+        ),
+    ),
     "cinema": _theme(
         "Киноафиша",
         "Тёплая бумага, синяя типографская краска и крупный Oswald в духе киноплаката",

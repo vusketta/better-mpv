@@ -20,8 +20,8 @@ RowLayout {
         id: button
         property int iconSize: 20
         flatStyle: true
-        implicitWidth: 34
-        implicitHeight: 34
+        implicitWidth: bar.width >= 880 ? 40 : 34
+        implicitHeight: 38
         contentItem: UiIcon {
             glyph: button.glyph
             size: button.iconSize
@@ -37,8 +37,8 @@ RowLayout {
             x: slider.leftPadding
             y: Math.round((slider.height - height) / 2)
             width: slider.availableWidth
-            height: 3
-            radius: 1.5
+            height: 5
+            radius: 2.5
             color: app.theme.colors.track
             Rectangle {
                 width: slider.visualPosition * parent.width

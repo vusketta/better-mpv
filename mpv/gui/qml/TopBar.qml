@@ -1,21 +1,154 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs as Dialogs
 import 'theme.js' as T
 
 Item {
     id: root
     signal foldersRequested()
+    Dialogs.FileDialog {
+        id: csvPicker
+        title: root.tr('Сохранить статистику')
+        fileMode: Dialogs.FileDialog.SaveFile
+        nameFilters: ['CSV (*.csv)']
+        defaultSuffix: 'csv'
+        onAccepted: app.exportStatisticsCsv(selectedFile.toString())
+    }
+
 
     implicitHeight: 92
     readonly property bool libraryPage: ['continue', 'recent', 'movie', 'series', 'anime', 'library'].includes(app.page)
     readonly property bool searchFocused: searchField.activeFocus
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
+    component Category: Button {
+        id: category
+        required property string section
+        property int count: -1
+        readonly property bool chosen: app.navSection === section ||
+            (app.page === 'show' && !app.navSection && section === 'library')
+        visible: section === 'continue' ? app.features.continuePage : app.features[section] !== false
+        focusPolicy: Qt.StrongFocus
+        hoverEnabled: true
+        padding: 6
+        implicitHeight: 42
+        onClicked: app.navigate(section)
+        Accessible.name: text + (count >= 0 ? ' (' + count + ')' : '')
+        ToolTip.visible: hovered && count >= 0
+        ToolTip.text: Accessible.name
+        contentItem: Text {
+            text: parent.text
+            color: parent.hovered ? app.theme.colors.accent :
+                (parent.chosen ? app.theme.colors.ink : app.theme.colors.ink2)
+            font.family: T.family
+            font.pixelSize: root.width < 980 ? 14 : 16
+            font.weight: parent.chosen ? Font.Bold : Font.DemiBold
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: Text.AlignHCenter
+        }
+        background: Rectangle {
+            color: T.transparent
+            radius: T.radius
+            border.width: parent.visualFocus ? 2 : 0
+            border.color: app.theme.colors.accent
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                width: 26
+                height: 3
+                radius: 2
+                visible: category.chosen
+                color: app.theme.colors.accent
+            }
+        }
+    }
+
     RowLayout {
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.top: parent.top
+        anchors.topMargin: root.height < 120 ? 7 : 12
+        spacing: root.width < 980 ? 8 : 18
+        Category { section: 'continue'; text: root.tr('Главная'); count: app.counts.continue }
+        Category { section: 'movie'; text: root.tr('Фильмы'); count: app.counts.movie }
+        Category { section: 'series'; text: root.tr('Сериалы'); count: app.counts.series }
+        Category { section: 'anime'; text: root.tr('Аниме'); count: app.counts.anime }
+        Category { section: 'watchlist'; text: root.tr('Отложено') }
+        Category { section: 'library'; text: root.tr('Вся библиотека'); count: app.counts.all }
+        Item { Layout.fillWidth: true }
+        Rectangle {
+            id: searchBox
+            visible: root.libraryPage || app.page === 'watchlist'
+            Layout.preferredWidth: Math.min(278, Math.max(210, root.width - 620))
+            Layout.preferredHeight: 42
+            Layout.alignment: Qt.AlignVCenter
+            radius: height / 2
+            color: app.theme.colors.panel
+            border.width: 1
+            border.color: searchField.activeFocus ? app.theme.colors.accent : app.theme.colors.raised
+            Behavior on border.color { ColorAnimation { duration: T.speed } }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 4
+                spacing: 6
+
+                UiIcon {
+                    glyph: 'search'
+                    size: 20
+                    color: searchField.activeFocus ? app.theme.colors.ink : app.theme.colors.muted
+                    Layout.alignment: Qt.AlignVCenter
+                }
+                TextField {
+                    id: searchField
+                    Component.onCompleted: text = app.search
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    leftPadding: 0
+                    rightPadding: 0
+                    topPadding: 0
+                    bottomPadding: 0
+                    background: Item {}
+                    color: app.theme.colors.ink
+                    placeholderText: app.page === 'watchlist' ? root.tr('Поиск в отложенном') : root.tr('Поиск по библиотеке')
+                    placeholderTextColor: app.theme.colors.muted
+                    font.family: T.family
+                    font.pixelSize: 15
+                    selectByMouse: true
+                    selectionColor: app.theme.colors.accent
+                    selectedTextColor: app.theme.colors.bg
+                    verticalAlignment: TextInput.AlignVCenter
+                    onTextEdited: app.setSearch(text)
+                    Keys.onEscapePressed: {
+                        if (app.search.length > 0) {
+                            app.clearSearch()
+                            focus = false
+                        }
+                    }
+                }
+                IconButton {
+                    visible: app.search.length > 0
+                    Layout.preferredWidth: 34
+                    Layout.preferredHeight: 34
+                    implicitWidth: 34
+                    implicitHeight: 34
+                    glyph: 'close'
+                    hint: root.tr('Очистить поиск')
+                    flatStyle: true
+                    onClicked: app.clearSearch()
+                }
+            }
+        }
+
+    }
+
+    RowLayout {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.height < 120 ? 6 : 12
         spacing: 12
 
         IconButton {
@@ -57,83 +190,34 @@ Item {
         }
 
         UiButton {
-            visible: ['library', 'recent', 'movie', 'series', 'anime', 'status', 'continue'].includes(app.page)
+            visible: ['library', 'recent', 'movie', 'series', 'anime', 'status', 'continue', 'storage'].includes(app.page)
             glyph: 'folder_open'
             text: root.tr('Папки библиотеки')
             implicitHeight: 42
             onClicked: root.foldersRequested()
         }
 
+        UiButton {
+            visible: app.page === 'stats'
+            text: root.tr('Экспортировать CSV')
+            glyph: 'file_download'
+            onClicked: csvPicker.open()
+        }
+        RowLayout {
+            visible: app.page === 'player' && app.playerPanel.running
+            Rectangle {
+                width: 9; height: 9; radius: 5
+                color: app.playerPanel.connected ? app.theme.colors.accent : app.theme.colors.danger
+            }
+            Text {
+                text: app.playerPanel.connected ? root.tr('IPC подключён') : root.tr('нет связи')
+                font.family: T.family; font.pixelSize: 14; color: app.theme.colors.ink2
+            }
+        }
         ExternalSearch {
             visible: root.libraryPage
             Layout.preferredHeight: 42
             compact: root.width < 1020 || (root.width < 1120 && app.page === 'continue')
-        }
-
-        // Поиск по всей библиотеке
-        Rectangle {
-            id: searchBox
-            visible: root.libraryPage
-            Layout.preferredWidth: Math.min(278, Math.max(210, root.width - 620))
-            Layout.preferredHeight: 42
-            Layout.alignment: Qt.AlignVCenter
-            radius: T.radius
-            color: app.theme.colors.panel
-            border.width: 1
-            border.color: searchField.activeFocus ? app.theme.colors.accent : app.theme.colors.raised
-            Behavior on border.color { ColorAnimation { duration: T.speed } }
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 4
-                spacing: 6
-
-                UiIcon {
-                    glyph: 'search'
-                    size: 20
-                    color: searchField.activeFocus ? app.theme.colors.ink : app.theme.colors.muted
-                    Layout.alignment: Qt.AlignVCenter
-                }
-                TextField {
-                    id: searchField
-                    Component.onCompleted: text = app.search
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    leftPadding: 0
-                    rightPadding: 0
-                    topPadding: 0
-                    bottomPadding: 0
-                    background: Item {}
-                    color: app.theme.colors.ink
-                    placeholderText: root.tr('Поиск по библиотеке')
-                    placeholderTextColor: app.theme.colors.muted
-                    font.family: T.family
-                    font.pixelSize: 15
-                    selectByMouse: true
-                    selectionColor: app.theme.colors.accent
-                    selectedTextColor: app.theme.colors.bg
-                    verticalAlignment: TextInput.AlignVCenter
-                    onTextEdited: app.setSearch(text)
-                    Keys.onEscapePressed: {
-                        if (app.search.length > 0) {
-                            app.clearSearch()
-                            focus = false
-                        }
-                    }
-                }
-                IconButton {
-                    visible: app.search.length > 0
-                    Layout.preferredWidth: 34
-                    Layout.preferredHeight: 34
-                    implicitWidth: 34
-                    implicitHeight: 34
-                    glyph: 'close'
-                    hint: root.tr('Очистить поиск')
-                    flatStyle: true
-                    onClicked: app.clearSearch()
-                }
-            }
         }
 
         IconButton {

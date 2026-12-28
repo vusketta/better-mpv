@@ -429,6 +429,12 @@ class PlaybackTests(WindowTests):
         self.assertFalse(picker.isVisible())
         self.click(tracks)
         self.assertTrue(picker.isVisible())
+        self.click(self.find("objectName", "player-show-tracks"))
+        self.assertFalse(picker.isVisible())
+        self.click(self.find("objectName", "player-show-episodes"))
+        self.assertEqual(self.app.page, "show")
+        self.app.goBack()
+        self.assertEqual(self.app.page, "player")
 
     def test_failed_quit_is_reported(self):
         self.app.navigate("player")

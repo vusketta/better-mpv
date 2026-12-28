@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Dialogs as Dialogs
 import 'theme.js' as T
 
 ColumnLayout {
@@ -9,48 +8,43 @@ ColumnLayout {
     readonly property var labels: app.translations
     function tr(source) { return labels[source] || source }
     readonly property var dataSet: app.statistics
-    spacing: 22
-    RowLayout {
-        Layout.fillWidth: true
-        Item { Layout.fillWidth: true }
-        UiButton {
-            glyph: 'storage'
-            text: page.tr('Экспортировать CSV')
-            onClicked: csvPicker.open()
-        }
-    }
+    spacing: 16
     component Copy: Text {
         font.family: T.family; color: app.theme.colors.ink; font.pixelSize: 15
         textFormat: Text.PlainText
     }
-    Item {
-        Layout.fillWidth: true; Layout.preferredHeight: 208
-        NightSky { anchors.fill: parent }
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient {
-                orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: app.theme.colors.bg }
-                GradientStop { position: 0.38; color: T.alpha(app.theme.colors.bg, 0.88) }
-                GradientStop { position: 0.73; color: T.alpha(app.theme.colors.bg, 0.0) }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 14
+        Repeater {
+            model: [page.tr('За всё время'), page.tr('В этом году'), page.tr('В этом месяце'), page.tr('Дней с просмотром')]
+            Rectangle {
+                required property string modelData
+                required property int index
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.preferredHeight: 104
+                radius: T.radiusLg
+                color: app.theme.colors.panel
+                border.color: app.theme.colors.line
+                Column {
+                    anchors.fill: parent; anchors.margins: 15; spacing: 7
+                    Copy { text: parent.parent.modelData; color: app.theme.colors.ink2; font.pixelSize: 14 }
+                    Copy {
+                        width: parent.width
+                        text: [page.dataSet.total, page.dataSet.year, page.dataSet.month, page.dataSet.days][parent.parent.index]
+                        font.family: T.display; font.pixelSize: 30; font.weight: Font.DemiBold
+                        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 15; maximumLineCount: 1
+                    }
+                }
             }
-        }
-        Column {
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 3
-            Copy { text: page.tr('За всё время'); color: app.theme.colors.accent; font.pixelSize: 17 }
-            Copy { text: page.dataSet.total; font.pixelSize: 54; font.weight: Font.Bold; font.letterSpacing: -1 }
-            Copy {
-                color: app.theme.colors.ink2; font.pixelSize: 16
-                text: page.tr('В этом месяце  ') + page.dataSet.month + page.tr('     ·     Дней с просмотром  ') + page.dataSet.days
-            }
-            Copy { color: app.theme.colors.ink2; font.pixelSize: 16; text: page.tr('В этом году  ') + page.dataSet.year }
         }
     }
     Rectangle {
-        Layout.fillWidth: true; Layout.preferredHeight: 277; radius: 22; color: app.theme.colors.panelAlt
+        Layout.fillWidth: true; Layout.preferredHeight: 226; radius: T.radiusLg; color: app.theme.colors.panel
+        border.color: app.theme.colors.line
         ColumnLayout {
-            anchors.fill: parent; anchors.margins: 23; spacing: 10
+            anchors.fill: parent; anchors.margins: 16; spacing: 8
             RowLayout {
                 Layout.fillWidth: true
                 Copy { text: page.tr('Календарь просмотра'); font.pixelSize: 21; font.weight: Font.DemiBold }
@@ -61,10 +55,10 @@ ColumnLayout {
                 Layout.fillWidth: true; spacing: 7
                 Column {
                     Repeater {
-                        model: [page.tr('Пн'),'',page.tr('Ср'),'',page.tr('Пт'),'',page.tr('Вс')]
+                        model: [page.tr('Пн'),' ',page.tr('Ср'),' ',page.tr('Пт'),' ',page.tr('Вс')]
                         Copy {
                             required property string modelData
-                            text: modelData; color: app.theme.colors.muted; font.pixelSize: 13; height: 22
+                            text: modelData; color: app.theme.colors.muted; font.pixelSize: 13; height: 17
                             verticalAlignment: Text.AlignVCenter
                         }
                     }
@@ -72,18 +66,17 @@ ColumnLayout {
                 Grid {
                     id: chart
                     Layout.fillWidth: true
-                    rows: 7; columns: 26; flow: Grid.TopToBottom
+                    rows: 7; columns: 52; flow: Grid.TopToBottom
                     Repeater {
                         model: page.dataSet.calendar
                         Item {
                             id: cell
                             required property var modelData
-                            width: chart.width / 26; height: 22
+                            width: chart.width / chart.columns; height: 17
                             Rectangle {
                                 anchors.centerIn: parent
-                                width: cell.modelData.level ? 13 + cell.modelData.level * 5 : 10
-                                height: width; radius: width / 2
-                                color: cell.modelData.hour ? app.theme.colors.green : cell.modelData.level ? app.theme.colors.accent : app.theme.colors.raisedHover
+                                width: Math.max(1, cell.width - 3); height: cell.height - 3; radius: 3
+                                color: cell.modelData.hour ? app.theme.colors.accent : cell.modelData.level ? app.theme.colors.green : app.theme.colors.raisedHover
                                 opacity: cell.modelData.future ? 0.18 : cell.modelData.today || hover.hovered ? 1 :
                                     cell.modelData.level ? 0.56 + cell.modelData.level * 0.44 : 0.68
                                 border.width: cell.modelData.today || hover.hovered ? 2 : 0
@@ -107,7 +100,7 @@ ColumnLayout {
                         spacing: 7
                         Rectangle {
                             anchors.verticalCenter: parent.verticalCenter
-                            width: 10; height: 10; radius: 5; color: [app.theme.colors.raisedHover,app.theme.colors.accent,app.theme.colors.green][index]
+                            width: 10; height: 10; radius: 5; color: [app.theme.colors.raisedHover,app.theme.colors.green,app.theme.colors.accent][index]
                         }
                         Copy { text: modelData; color: app.theme.colors.muted; font.pixelSize: 13 }
                     }
@@ -119,35 +112,40 @@ ColumnLayout {
         text: page.dataSet.days ? page.tr('Больше всего времени') : page.tr('Запустите видео из библиотеки, чтобы увидеть статистику.')
         font.pixelSize: page.dataSet.days ? 21 : 16; font.weight: Font.DemiBold
     }
-    Repeater {
-        model: page.dataSet.top
-        RowLayout {
-            required property var modelData
-            Layout.fillWidth: true; spacing: 18
-            Copy {
-                Layout.preferredWidth: page.width * 0.34; elide: Text.ElideRight
-                text: modelData.title; font.pixelSize: 16
-            }
+    GridLayout {
+        Layout.fillWidth: true
+        columns: 3
+        columnSpacing: 14; rowSpacing: 12
+        Repeater {
+            model: page.dataSet.top
             Rectangle {
-                Layout.fillWidth: true; height: 8; color: app.theme.colors.panel; radius: 4
-                Rectangle {
-                    width: parent.width * modelData.fraction; height: 8; radius: 4
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: T.alpha(app.theme.colors.accent, 0.55) }
-                        GradientStop { position: 1; color: app.theme.colors.accent }
+                id: ranked
+                required property var modelData
+                Layout.preferredWidth: (page.width - 28) / 3
+                Layout.preferredHeight: 80
+                radius: T.radiusLg; color: app.theme.colors.panel
+                border.color: app.theme.colors.line
+                RowLayout {
+                    anchors.fill: parent; anchors.margins: 12; spacing: 12
+                    Poster {
+                        Layout.preferredWidth: 78; Layout.preferredHeight: 54
+                        path: ranked.modelData.poster; imageRadius: T.radius
+                        UiIcon { anchors.centerIn: parent; visible: !parent.path; glyph: 'movie' }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        Copy {
+                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                            text: ranked.modelData.title; font.weight: Font.Bold; elide: Text.ElideRight
+                            HoverHandler { id: titleHover }
+                            ToolTip.visible: truncated && titleHover.hovered
+                            ToolTip.text: text
+                        }
+                        Copy { text: ranked.modelData.duration; color: app.theme.colors.ink2; font.pixelSize: 13 }
+                        ProgressLine { Layout.fillWidth: true; fraction: ranked.modelData.fraction }
                     }
                 }
             }
-            Copy { Layout.preferredWidth: 115; horizontalAlignment: Text.AlignRight; text: modelData.duration }
         }
-    }
-    Dialogs.FileDialog {
-        id: csvPicker
-        title: page.tr('Сохранить статистику')
-        fileMode: Dialogs.FileDialog.SaveFile
-        nameFilters: ['CSV (*.csv)']
-        defaultSuffix: 'csv'
-        onAccepted: app.exportStatisticsCsv(selectedFile.toString())
     }
 }

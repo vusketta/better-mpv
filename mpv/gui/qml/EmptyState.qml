@@ -12,6 +12,7 @@ Item {
     property var actions: []
     signal actionTriggered(string action)
 
+    property bool compact: false
     readonly property bool illustrated: !app.search.trim() && iconName !== 'error_outline'
     readonly property bool cinema: app.theme.themeId === 'cinema'
     readonly property var folders: visible && app.page === 'continue' ? app.libraryRoots : []
@@ -54,9 +55,9 @@ Item {
         x: root.illustrated ? (root.cinema ? 0 : root.width * 0.035) : (root.width - width) / 2
         y: root.cinema ? Math.max(0, (root.coverHeight - height) / 2)
                        : Math.max(0, (root.height - height - (root.showFolders ? 80 : 0)) / 2)
-        spacing: root.cinema ? (app.page === 'player' && Window.height < 760 ? 12 : 20) : 16
+        spacing: root.compact ? 8 : root.cinema ? (app.page === 'player' && Window.height < 760 ? 12 : 20) : 16
         UiIcon {
-            visible: !root.illustrated
+            visible: !root.illustrated && !root.compact
             anchors.horizontalCenter: parent.horizontalCenter
             size: 60
             color: app.theme.colors.accent
@@ -70,7 +71,7 @@ Item {
             color: root.cinema && root.illustrated ? app.theme.colors.accent : app.theme.colors.ink
             font.family: T.display
             font.capitalization: root.cinema && root.illustrated ? Font.AllUppercase : Font.MixedCase
-            font.pixelSize: root.cinema ? (root.illustrated ? Math.min(82, width * 0.148) : 45)
+            font.pixelSize: root.compact ? 29 : root.cinema ? (root.illustrated ? Math.min(82, width * 0.148) : 45)
                                          : (root.illustrated ? Math.min(width * 0.112, 62) : 37)
             lineHeightMode: Text.FixedHeight
             lineHeight: root.cinema ? Math.round(font.pixelSize * 1.12) : Math.round(font.pixelSize * 1.2)
@@ -87,7 +88,7 @@ Item {
             textFormat: Text.PlainText
             color: app.theme.colors.ink2
             font.family: T.family
-            font.pixelSize: root.cinema ? 16 : 17
+            font.pixelSize: root.compact ? 14 : root.cinema ? 16 : 17
             lineHeight: root.cinema ? 1.25 : 1.32
             wrapMode: Text.Wrap
             maximumLineCount: 5
@@ -105,7 +106,7 @@ Item {
                 UiButton {
                     required property var modelData
                     text: modelData.label
-                    implicitHeight: 50
+                    implicitHeight: root.compact ? 40 : 50
                     glyph: modelData.glyph || ''
                     primary: !!modelData.primary
                     width: Math.min(implicitWidth, parent.width)
