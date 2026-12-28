@@ -28,11 +28,13 @@ Column {
     }
     RowLayout {
         id: addRow
+        visible: libraryPage.saved || libraryPage.offline || libraryPage.scanFailed
         width: parent.width
         height: 42
         spacing: 10
         UiButton {
             objectName: 'manual-add'
+            visible: libraryPage.saved
             glyph: 'add'
             text: libraryPage.tr('Добавить без файла')
             onClicked: manualDialog.openFor('', libraryPage.saved)
@@ -71,7 +73,16 @@ Column {
             onClicked: app.rescan()
         }
     }
-    ManualEntryDialog { id: manualDialog }
+    ManualEntryDialog {
+        id: manualDialog
+        onAddedFromSearch: (title, kind) => {
+            // Search remains on the new card even if the user accepted a
+            // localized suggestion or changed the content type in the dialog.
+            if (['movie', 'series', 'anime'].includes(app.page) && app.page !== kind)
+                app.navigate('library')
+            app.setSearch(title)
+        }
+    }
     GridView {
         width: parent.width
         height: Math.max(0, parent.height
@@ -167,13 +178,20 @@ Column {
             width: root.width
             y: 16
             iconName: 'search'
+            centerActions: !libraryPage.saved
             title: libraryPage.tr('Ничего не найдено')
             text: libraryPage.tr('По запросу «') + app.search.trim() + libraryPage.tr('» ничего не найдено.')
-            actions: [
+            actions: (libraryPage.saved ? [] : [
+                { label: libraryPage.tr('Добавить без файла'), glyph: 'add', primary: true,
+                  action: 'add', objectName: 'library-add-missing', enabled: !app.scanActive }
+            ]).concat([
                 { label: libraryPage.tr('Сбросить поиск'), glyph: 'close', action: 'clear' }
-            ]
+            ])
             onActionTriggered: function (action) {
                 if (action === 'clear') app.clearSearch()
+                else if (action === 'add' && !libraryPage.saved && !app.loading && !app.scanActive &&
+                         !root.filtered && !root.hasShows && app.search.trim())
+                    manualDialog.openFor('', false, app.search.trim(), app.page)
             }
         }
 

@@ -680,11 +680,13 @@ class PersonalTests(WindowTests):
     def test_manual_library_entries_ui(self):
         app = self.app
         app.navigate("library")
+        app.setSearch("  Ручной сериал  ")
         QTest.qWait(50)
-        self.click(self.find("objectName", "manual-add"))
+        self.click(self.find("objectName", "library-add-missing"))
         QTest.qWait(50)
         title = self.find("placeholderText", "Название")
-        title.setProperty("text", "Ручной сериал")
+        self.assertEqual(title.property("text"), "Ручной сериал")
+        self.assertTrue(self.find("objectName", "manual-kind-series").property("checked"))
         url = self.find("placeholderText", "Ссылка для установки (необязательно)")
         url.setProperty("text", "example.com/install")
         self.click(self.find("text", "Добавить"))
@@ -694,8 +696,9 @@ class PersonalTests(WindowTests):
 
         app.setSearch("Ручной")
         QTest.qWait(50)
+        # GridView also keeps inactive pooled delegates after a no-hit query.
         card = next(item for item in walk(self.window.contentItem())
-                    if item.property("objectName") == "poster-card")
+                    if item.objectName() == "poster-card" and item.property("title") == "Ручной сериал")
         self.assertEqual(card.property("show")["id"], entry_id)
         self.click(card)
         QTest.qWait(50)
@@ -743,13 +746,16 @@ class PersonalTests(WindowTests):
         ]
         app.navigate("library")
         QTest.qWait(50)
-        self.click(self.find("objectName", "manual-add"))
-        QTest.qWait(40)
-        field = self.find("placeholderText", "Название")
-        field.forceActiveFocus()
-        QTest.qWait(30)
+        search = self.find("placeholderText", "Поиск по библиотеке")
+        search.forceActiveFocus()
         QTest.keyClick(self.window, Qt.Key_I)
         QTest.keyClick(self.window, Qt.Key_G)
+        self.assertEqual(app.search.casefold(), "ig")
+        QTest.qWait(45)
+        self.click(self.find("objectName", "library-add-missing"))
+        QTest.qWait(40)
+        field = self.find("placeholderText", "Название")
+        self.assertEqual(field.property("text").casefold(), "ig")
         deadline = time.monotonic() + 4
         while not any(item.property("text") == "Игра в кальмара"
                       for item in walk(self.window.contentItem())):
@@ -766,6 +772,88 @@ class PersonalTests(WindowTests):
         self.wait_for(lambda: any(
             entry["title"] == "Игра в кальмара" for entry in app.journal.manual_entries()
         ))
+        self.assertEqual(app.search, "Игра в кальмара")
+        self.assertEqual(app.librarySize, 1)
+
+    def test_add_without_file_only_for_unfiltered_library_miss(self):
+        app = self.app
+        app.navigate("library")
+
+        def no_missing_action():
+            return not any(
+                item.objectName() in {"library-add-missing", "manual-add"}
+                for item in walk(self.window.contentItem())
+            )
+
+        for query in ("", "  ", "Sample 01"):
+            app.setSearch(query)
+            QTest.qWait(60)
+            self.assertTrue(no_missing_action())
+
+        app.setFilter("status", "Просмотрено")
+        app.setSearch("Нет такого синтетического сериала")
+        QTest.qWait(60)
+        self.find("text", "Нет совпадений")
+        self.assertTrue(no_missing_action())
+        self.click(self.find("text", "Сбросить фильтры"))
+        self.assertFalse(app.filters)
+
+        for width, height in ((1020, 700), (1400, 900)):
+            self.window.resize(width, height)
+            QTest.qWait(65)
+            add = self.find("objectName", "library-add-missing")
+            self.assertTrue(add.isEnabled())
+            self.assertLessEqual(add.mapToScene(add.boundingRect().bottomRight()).y(), height)
+            self.assertFalse(any(item.objectName() == "manual-add"
+                                 for item in walk(self.window.contentItem())))
+            add.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key_Space)
+            QTest.qWait(40)
+            field = self.find("placeholderText", "Название")
+            self.assertEqual(field.property("text"), app.search)
+            self.assertTrue(field.hasActiveFocus())
+            self.click(self.find("text", "Отмена"))
+            self.assertFalse(app.journal.manual_entries())
+            self.assertEqual(app.search, "Нет такого синтетического сериала")
+
+    def test_missing_movie_defaults_to_movie_and_shows_changed_kind_after_save(self):
+        app = self.app
+        app.setFeature("online", False)
+        app.enable_async_scans()
+        app.navigate("movie")
+        app.setSearch("Fictional title for testing")
+        QTest.qWait(65)
+        self.click(self.find("objectName", "library-add-missing"))
+        QTest.qWait(45)
+        self.assertTrue(self.find("objectName", "manual-kind-movie").property("checked"))
+        self.click(self.find("objectName", "manual-kind-anime"))
+        # During the asynchronous library rebuild after a successful save, the
+        # empty result is temporary and must not invite another duplicate add.
+        entered, release = threading.Event(), threading.Event()
+        build = app.library.build
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return build(*args, **kwargs)
+
+        try:
+            with patch.object(app.library, "build", side_effect=delayed):
+                self.click(self.find("text", "Добавить"))
+                self.wait_for(entered.is_set)
+                self.assertTrue(app.scanActive)
+                self.assertFalse(self.find("objectName", "library-add-missing").isEnabled())
+                release.set()
+                self.wait_for(lambda: not app.scanActive)
+        finally:
+            release.set()
+        self.wait_for(lambda: len(app.journal.manual_entries()) == 1 and app.librarySize == 1)
+        entry, = app.journal.manual_entries()
+        self.assertEqual(entry["kind"], "anime")
+        self.assertEqual(entry["title"], "Fictional title for testing")
+        self.assertEqual(app.page, "library")
+        self.assertEqual(app.search, entry["title"])
+        self.assertEqual(app.libraryCard(0)["id"], entry["id"])
 
     def test_language_updates_open_settings_and_persists_per_profile(self):
         import i18n

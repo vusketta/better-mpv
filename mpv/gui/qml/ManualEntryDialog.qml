@@ -15,6 +15,8 @@ Popup {
     property string entryId: ''
     property bool isEdit: false
     property bool addToBacklog: false
+    property bool fromSearch: false
+    signal addedFromSearch(string title, string mediaKind)
     property string kind: 'series'
     property bool watched: false
     property bool confirmDelete: false
@@ -56,23 +58,30 @@ Popup {
         titleField.forceActiveFocus()
     }
 
-    function openFor(id, backlogMode) {
+    function openFor(id, backlogMode, searchTitle, searchKind) {
         addToBacklog = !!backlogMode
         clearSuggestions()
         entryId = String(id || '')
         var entry = entryId ? (app.manualEntry(entryId) || ({})) : ({})
         info = entry
         isEdit = !!entry.id
-        kind = entry.kind || 'series'
+        fromSearch = !isEdit && !addToBacklog && !!String(searchTitle || '').trim()
+        kind = entry.kind || (fromSearch && ['movie', 'series', 'anime'].includes(searchKind) ? searchKind : 'series')
         watched = !!entry.watched
-        titleField.text = entry.title || ''
-        titleField.cursorPosition = 0
+        titleField.text = entry.title || (fromSearch ? String(searchTitle).trim() : '')
+        titleField.cursorPosition = fromSearch ? titleField.text.length : 0
         urlField.text = entry.url || ''
         urlField.cursorPosition = 0
         confirmDelete = false
         open()
     }
 
+    onOpened: {
+        if (fromSearch) {
+            titleField.forceActiveFocus()
+            requestSuggestions()
+        }
+    }
     onClosed: clearSuggestions()
 
     function save() {
@@ -80,6 +89,7 @@ Popup {
                                  : app.saveManualEntry(entryId, kind, titleField.text, urlField.text, watched)
         if (saved) {
             close()
+            if (fromSearch) addedFromSearch(titleField.text.trim(), kind)
         }
     }
 
@@ -169,6 +179,7 @@ Popup {
                 ]
                 UiButton {
                     required property var modelData
+                    objectName: 'manual-kind-' + modelData.value
                     text: modelData.label
                     checked: dialog.kind === modelData.value
                     onClicked: {

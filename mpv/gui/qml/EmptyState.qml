@@ -13,6 +13,7 @@ Item {
     signal actionTriggered(string action)
 
     property bool compact: false
+    property bool centerActions: false
     readonly property bool illustrated: !app.search.trim() && iconName !== 'error_outline'
     readonly property bool cinema: app.theme.themeId === 'cinema'
     readonly property var folders: visible && app.page === 'continue' ? app.libraryRoots : []
@@ -98,19 +99,28 @@ Item {
             width: parent.width
             topPadding: 9
             spacing: 10
-            leftPadding: root.illustrated || buttons.count !== 1 ? 0 :
-                Math.max(0, (width - (buttons.itemAt(0)?.implicitWidth || 0)) / 2)
+            leftPadding: {
+                if (root.illustrated || (!root.centerActions && buttons.count !== 1)) return 0
+                let total = 0
+                for (let i = 0; i < buttons.count; ++i) {
+                    const button = buttons.itemAt(i)
+                    if (button) total += button.width + (i ? spacing : 0)
+                }
+                return Math.max(0, (width - total) / 2)
+            }
             Repeater {
                 id: buttons
                 model: root.actions
                 UiButton {
                     required property var modelData
+                    objectName: modelData.objectName || ''
                     text: modelData.label
                     implicitHeight: root.compact ? 40 : 50
                     glyph: modelData.glyph || ''
                     primary: !!modelData.primary
                     width: Math.min(implicitWidth, parent.width)
-                    enabled: (modelData.action !== 'rescan' || !app.rescanBusy) &&
+                    enabled: modelData.enabled !== false &&
+                             (modelData.action !== 'rescan' || !app.rescanBusy) &&
                              (modelData.action !== 'retry' || !app.refreshBusy)
                     onClicked: root.actionTriggered(modelData.action)
                 }
