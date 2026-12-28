@@ -32,7 +32,7 @@ from release_notifications import ReleaseAlerts
 from release_discovery import Discovery
 import anilist
 from i18n import tr
-from library_model import LibraryIndex, LibraryRows, card_at
+from library_model import LibraryIndex, LibraryRows, card_at, index_shows, update_episode_indices
 from playback_bridge import PlaybackBridge
 from config import APP_VERSION, load_settings, save_library_folders
 from media import (
@@ -678,55 +678,13 @@ class ControlBridge(PlaybackBridge):
 
     def _build_episode_index(self, built: dict[str, Any]) -> None:
         if self._built_by_id:
-            self._set_episode_index(*self._updated_indices(built))
+            self._set_episode_index(*update_episode_indices(built, self._built_by_id, self._episode_index))
             return
-        self._set_episode_index(*self._index_shows(built))
-
-    @staticmethod
-    def _index_shows(built: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        index: dict[str, dict[str, Any]] = {}
-        by_id: dict[str, dict[str, Any]] = {}
-        for show in built.get("shows") or []:
-            by_id[show["id"]] = show
-            if show.get("missing"):
-                continue
-            previous = None
-            skipped = set()
-            for ep in show.get("episodes") or []:
-                if ep.get("missing"):
-                    if previous and ep["season"] == previous["episode"]["season"]:
-                        skipped.add(ep["episode"])
-                    continue
-                if previous:
-                    previous["next"] = ep
-                    # Autoplay may cross a known missing episode, never an unexplained gap.
-                    start = previous["episode"]["episode"]
-                    end = ep["episode"]
-                    if skipped and start and end and end > start + 1:
-                        previous["known_gap"] = sum(start < n < end for n in skipped) == end - start - 1
-                skipped.clear()
-                previous = {"show": show, "episode": ep, "next": None}
-                index[normalize_key(ep["path"])] = previous
-        return by_id, index
+        self._set_episode_index(*index_shows(built))
 
     def _set_episode_index(self, by_id: dict[str, Any], index: dict[str, Any]) -> None:
         self._built_by_id = by_id
         self._episode_index = index
-
-    def _updated_indices(self, built: dict[str, Any]) -> tuple[dict, dict]:
-        # MediaLibrary заменяет все снимки при обходе диска. Между обходами
-        # пути неизменны, а новые объекты получают только шоу с новым прогрессом.
-        shows = built["shows"]
-        before = self._built_by_id
-        changed = [s for s in shows if before.get(s["id"]) is not s]
-        if (len(before) != len(shows) or len(changed) == len(shows)
-                or any(s["id"] not in before or s.get("missing") != before[s["id"]].get("missing")
-                       for s in changed)):
-            return self._index_shows(built)
-        if not changed:
-            return before, self._episode_index
-        by_id, index = self._index_shows({"shows": changed})
-        return before | by_id, self._episode_index | index
 
     def _updated_views(self, built: dict[str, Any], generation: int) -> list[dict[str, Any]]:
         # Фоновый проход читает предыдущий опубликованный снимок целиком.
@@ -793,12 +751,12 @@ class ControlBridge(PlaybackBridge):
             generation = self.tmdb.generation
             if self._view_sources:
                 updated = self._updated_views(built, generation)
-                result = built, updated, mtime, generation, self._updated_indices(built)
+                result = built, updated, mtime, generation, update_episode_indices(built, self._built_by_id, self._episode_index)
                 if not self._closing:
                     self._scanFinished.emit(reasons, result, "")
                 return
             views = [vm.build_show_card(show, self.tmdb) for show in built["shows"]]
-            result = built, views, mtime, generation, self._index_shows(built)
+            result = built, views, mtime, generation, index_shows(built)
         except Exception as exc:
             self.logger.exception("library scan failed")
             error = tr("Не удалось обновить библиотеку. Проверьте доступ к папкам.")
@@ -1480,9 +1438,6 @@ class ControlBridge(PlaybackBridge):
         built = self._built
         views = self._all_views
         total = len(views)
-        episodes = int((built or {}).get("episode_count") or 0)
-        if self._page in ("series", "anime"):
-            episodes = sum(v["episodeCount"] for v in views if v["kind"] == self._page)
 
         if self._page == "continue":
             title = tr("Продолжить просмотр")
@@ -1493,23 +1448,16 @@ class ControlBridge(PlaybackBridge):
             else:
                 n = len(self._continue_views)
                 subtitle = tr("Начато: {} · В библиотеке: {}").format(n, total)
-        elif self._page == "series":
-            title = tr("Сериалы")
+        elif self._page in ("series", "anime"):
+            title = tr("Сериалы") if self._page == "series" else tr("Аниме")
             query = self._search.strip()
             if query:
                 subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
             else:
+                count = self._counts[self._page]
+                episodes = sum(v["episodeCount"] for v in views if v["kind"] == self._page)
                 subtitle = tr("{} {} · {} {} в библиотеке").format(
-                    self._counts['series'], vm.plural(self._counts['series'], tr('сериал'), tr('сериала'), tr('сериалов')),
-                    episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
-        elif self._page == "anime":
-            title = tr("Аниме")
-            query = self._search.strip()
-            if query:
-                subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
-            else:
-                subtitle = tr("{} {} · {} {} в библиотеке").format(
-                    self._counts['anime'], vm.plural(self._counts['anime'], tr('сериал'), tr('сериала'), tr('сериалов')),
+                    count, vm.plural(count, tr('сериал'), tr('сериала'), tr('сериалов')),
                     episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
         elif self._page == "movie":
             title, subtitle = tr("Фильмы"), tr("В библиотеке: {}").format(self._counts['movie'])
@@ -1527,6 +1475,7 @@ class ControlBridge(PlaybackBridge):
             if query:
                 subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
             else:
+                episodes = int((built or {}).get("episode_count") or 0)
                 subtitle = tr("В библиотеке: {}  ·  Видеофайлов: {}").format(total, episodes)
         elif self._page == "picks":
             title, subtitle = tr("Рекомендации"), ""

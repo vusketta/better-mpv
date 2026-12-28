@@ -1008,13 +1008,11 @@ class MediaLibrary:
         self._cutoffs = {}
         self._raw_time = 0.0
         self.last_scan_finished = 0.0
-        self._last_built: dict[str, Any] | None = None
 
     def invalidate(self) -> None:
         with self._lock:
             self._raw = None
             self._raw_time = 0.0
-            self._last_built = None
             self._indexed_shows = None
             self._catalog = []
             self._per_show.clear()
@@ -1129,7 +1127,7 @@ class MediaLibrary:
                     "manual_watched_at": entry["watched_at"],
                 })
         shows.sort(key=lambda s: (-s["updated"], s["folder"].lower(), s["id"]))
-        result = {
+        return {
             "shows": shows,
             "roots": raw["roots"],
             "episode_count": raw["episode_count"],
@@ -1138,8 +1136,6 @@ class MediaLibrary:
             "scanned_at": int(self._raw_time or time.time()),
             "catalog_revision": self._catalog_revision,
         }
-        self._last_built = result
-        return result
 
     def continue_items(self, force_scan: bool = False) -> list[dict[str, Any]]:
         built = self.build(force_scan=force_scan)

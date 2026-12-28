@@ -35,6 +35,7 @@ mpv/gui/picks.py
 mpv/gui/picture.py
 mpv/gui/playback_bridge.py
 mpv/gui/player.py
+mpv/gui/progress_view.py
 mpv/gui/qml/ActionTile.qml
 mpv/gui/qml/AnnualReport.qml
 mpv/gui/qml/BacklogPriority.qml

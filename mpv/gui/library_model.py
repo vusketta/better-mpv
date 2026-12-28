@@ -3,6 +3,48 @@ from typing import Any
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt
 
+from media import normalize_key
+
+
+def index_shows(built: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    index: dict[str, dict[str, Any]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
+    for show in built.get("shows") or []:
+        by_id[show["id"]] = show
+        if show.get("missing"):
+            continue
+        previous = None
+        skipped = set()
+        for ep in show.get("episodes") or []:
+            if ep.get("missing"):
+                if previous and ep["season"] == previous["episode"]["season"]:
+                    skipped.add(ep["episode"])
+                continue
+            if previous:
+                previous["next"] = ep
+                # Autoplay may cross a known missing episode, never an unexplained gap.
+                start = previous["episode"]["episode"]
+                end = ep["episode"]
+                if skipped and start and end and end > start + 1:
+                    previous["known_gap"] = sum(start < n < end for n in skipped) == end - start - 1
+            skipped.clear()
+            previous = {"show": show, "episode": ep, "next": None}
+            index[normalize_key(ep["path"])] = previous
+    return by_id, index
+
+def update_episode_indices(built: dict[str, Any], before: dict, by_path: dict) -> tuple[dict, dict]:
+    # MediaLibrary заменяет все снимки при обходе диска. Между обходами
+    # пути неизменны, а новые объекты получают только шоу с новым прогрессом.
+    shows = built["shows"]
+    changed = [s for s in shows if before.get(s["id"]) is not s]
+    if (len(before) != len(shows) or len(changed) == len(shows)
+            or any(s["id"] not in before or s.get("missing") != before[s["id"]].get("missing")
+                   for s in changed)):
+        return index_shows(built)
+    if not changed:
+        return before, by_path
+    by_id, index = index_shows({"shows": changed})
+    return before | by_id, by_path | index
 
 def card_at(views: list[dict[str, Any]], index: int) -> dict[str, Any]:
     if not 0 <= index < len(views):

@@ -25,7 +25,7 @@ class DistributionTests(unittest.TestCase):
         for name in ("setup.bat", "install.ps1", "mpv/gui/main.py", "mpv/gui/qml/Main.qml",
                      "mpv/gui/qml/media/LICENSE", "mpv/gui/requirements.txt",
                      "mpv/gui/qml/media/tmdb-blue-short.svg",
-                     "mpv/gui/picture.py", "mpv/gui/qml/PicturePicker.qml",
+                     "mpv/gui/progress_view.py", "mpv/gui/picture.py", "mpv/gui/qml/PicturePicker.qml",
                      "mpv/gui/qml/PicksPage.qml", "mpv/gui/qml/RatingDialog.qml",
                      "mpv/gui/picks.py", "mpv/gui/qml/PickCard.qml"):
             self.assertIn(name, files)
