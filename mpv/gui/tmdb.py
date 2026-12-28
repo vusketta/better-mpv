@@ -21,12 +21,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import series_status
 from i18n import tr
 from config import parse_float, parse_int
 
 TMDB_BASE = "https://api.themoviedb.org/3"
 IMAGE_BASE = "https://image.tmdb.org/t/p"
 OMDB_BASE = "https://www.omdbapi.com/"
+
 CACHE_TTL = 30 * 24 * 3600
 RETRY_AFTER_FAILURE = 5 * 60
 RATING_RETRY_AFTER_FAILURE = 30 * 60
@@ -316,7 +318,11 @@ class MetadataService:
         if not isinstance(entry, dict):
             return True
         updated = parse_float(entry.get("updated"), 0.0)
-        if not 0 <= now - updated <= CACHE_TTL or entry.get("image_retry"):
+        series = not key.removeprefix("en:").startswith("movie:")
+        if series and series_status.needs_upgrade(entry):
+            return True
+        ttl = 86400 if series and series_status.ongoing(entry) else CACHE_TTL
+        if not 0 <= now - updated <= ttl or entry.get("image_retry"):
             return True
         if entry.get("poster_file") and not self._image_exists(entry.get("poster_file")):
             return True
@@ -1309,7 +1315,11 @@ class MetadataService:
             source = "mapping" if tmdb_id > 0 else "search"
         if tmdb_id <= 0:
             with self._lock:
-                existing = self._other_language_entry(self.cache_key(show))
+                key = self.cache_key(show)
+                existing = self._meta["shows"].get(key)
+                if (movie or not isinstance(existing, dict)
+                        or not (series_status.ongoing(existing) or series_status.needs_upgrade(existing))):
+                    existing = self._other_language_entry(key)
                 tmdb_id = parse_int(existing.get("tmdb_id"), 0)
 
         if tmdb_id <= 0:
@@ -1358,6 +1368,7 @@ class MetadataService:
             "rating": round(parse_float(details.get("vote_average"), 0.0), 1) or None,
             "seasons": parse_int(details.get("number_of_seasons"), 0) or None,
             "episodes": parse_int(details.get("number_of_episodes"), 0) or None,
+            **({} if movie else series_status.release_fields(details)),
             "status": str(details.get("status") or ""),
             "image_retry": bool((poster_path and not poster_ok) or (backdrop_path and not backdrop_ok)),
             "poster_file": poster_file if poster_ok else None,

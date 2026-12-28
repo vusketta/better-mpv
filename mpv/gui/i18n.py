@@ -45,6 +45,11 @@ def tr(source: str) -> str:
 
 
 ENGLISH = {
+    "Все доступные серии просмотрены": "All available episodes watched",
+    "Есть новые серии": "New episodes available",
+    "Ждём продолжения": "Waiting for more episodes",
+    "Серия · {}": "Episode · {}",
+    "Доступно {} из {} серий": "{} of {} episodes available",
     "Связано с файлами библиотеки": "Linked to library files",
     "Доступные серии": "Available episodes",
     "Связать с файлом": "Link to file",

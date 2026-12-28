@@ -15,6 +15,29 @@ class MetadataTests(unittest.TestCase):
         self.meta._token = Mock(return_value="")
         self.show = {"folder": "Example"}
 
+    def test_ongoing_cache_migration_and_refresh(self):
+        service = self.meta
+        key = service.cache_key(self.show)
+        old = dict(updated=time.time(), status="Returning Series", tmdb_id=421, episodes=2)
+        service._meta["shows"][key] = old
+        self.assertTrue(service.needs_refresh(self.show))
+        service._token.return_value = "test"
+        details = dict(id=421, name="Example", status="Returning Series", number_of_episodes=3,
+                       next_episode_to_air=dict(season_number=1, episode_number=3, air_date="2030-01-01"))
+        with patch.object(service, "_fetch_details", return_value=details) as fetch, \
+                patch.object(service, "_search_show", side_effect=AssertionError):
+            result = service.ensure_show(self.show)
+            fetch.assert_called_once_with(421, "test", "tv")
+        self.assertEqual(result["next_air_date"], "2030-01-01")
+        self.assertFalse(service.needs_refresh(self.show))
+        self.assertTrue(service.needs_refresh(self.show, time.time() + 86401))
+        with patch.object(service, "_fetch_details", return_value=None):
+            self.assertEqual(service.ensure_show(self.show, force=True), result)
+        self.assertEqual(service.cached(self.show)["next_episode"], 3)
+        for status in ("Ended", "Canceled"):
+            service._meta["shows"][key] = dict(old, status=status)
+            self.assertFalse(service.needs_refresh(self.show, time.time() + 86401))
+
     def test_art_paths_use_language_fallback_and_recheck_disk(self):
         service = self.meta
         service.image_dir.mkdir(parents=True, exist_ok=True)

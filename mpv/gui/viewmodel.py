@@ -13,6 +13,7 @@ from typing import Any
 
 from config import APP_NAME, APP_VERSION, INTRO_DEFAULTS, parse_int
 from i18n import language, tr
+import series_status
 from media import (
     episode_label, file_basename, is_url, parse_episode_info, read_intro_skip_cache,
 )
@@ -247,10 +248,8 @@ def build_progress_model(show: dict[str, Any]) -> dict[str, Any] | None:
         primary_path = resume_path or active_path
         percent_bar = 100
         bar_green = True
-        caption = tr('{} досмотрена · это последняя серия').format(active_label)
+        caption = status_line = card_status = tr("Все доступные серии просмотрены")
         remaining_seconds = 0.0
-        status_line = tr('{} досмотрена · финал').format(active_label)
-        card_status = tr('{} досмотрена · финал').format(active_label)
 
     if resume_kind == "continue" and duration <= 0:
         caption = fmt_time(position)
@@ -535,7 +534,18 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         watched_count = int(show.get("watched_count") or 0)
         has_progress = progress is not None
 
+    status = {"completed": bool(episode_count and watched_count == episode_count)}
+    if not movie and not manual:
+        status = series_status.classify(show, meta)
+        series_status.describe(progress, status)
+        has_progress = has_progress or bool(show.get("linked_id") and manual_watched)
+    can_continue = (has_progress and not missing and not manual and not show.get("offline")
+                    and not status["completed"] and any(
+                        not e.get("missing") and not (e.get("progress") or {}).get("finished")
+                        for e in show.get("episodes") or []))
     return {
+        **status,
+        "canContinue": can_continue,
         "id": show["id"],
         "folder": title,
         "kind": show.get("kind") or "series",

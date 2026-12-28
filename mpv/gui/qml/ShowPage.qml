@@ -139,7 +139,7 @@ ListView {
                 readonly property bool availableOnly: !page.movie && !!page.show.linkedId
                 title: page.movie ? page.tr('Прогресс') : availableOnly ? page.tr('Доступные серии') : page.tr('Весь сериал')
                 showKey: page.show.id || ''
-                done: availableOnly ? !!page.show.availableWatched : page.show.watchedCount === page.show.episodeCount
+                done: availableOnly ? !!page.show.availableWatched : !!page.show.completed
             }
             MarkButton {
                 visible: app.features.marks && !page.movie && !(page.show && page.show.manual)

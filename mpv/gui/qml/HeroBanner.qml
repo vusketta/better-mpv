@@ -190,6 +190,7 @@ Rectangle {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 14
+                    visible: !!root.pr && !!root.pr.remainingLabel
 
                     ProgressLine {
                         Layout.fillWidth: true
