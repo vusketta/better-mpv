@@ -12,7 +12,8 @@ Item {
     property bool busy: false
     readonly property bool available: !!entry && !busy
     readonly property bool external: !!entry && !!entry.url
-    readonly property bool bookmarked: !!entry && !external && !!app.watchlist[entry.key]
+    readonly property bool bookmarked: !!entry && !external && !!Window.window &&
+                                       !!Window.window.bookmarks[entry.key]
     readonly property string cardIdentity: entry ? entry.identity || '' : ''
     readonly property string titleText: entry ? entry.title || '' : ''
     signal openRequested()

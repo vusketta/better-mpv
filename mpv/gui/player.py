@@ -448,9 +448,12 @@ class PlayerManager:
         initial = self._query_state(ipc)
         self._send_language(ipc)
         pid = initial["pid"]
+        # A reconnected private pipe still belongs to the existing child.
+        # Keep the Popen handle; a saved/external address is not ownership.
+        owned = self._process if self._pipe_path == pipe else None
+        self._process = owned if owned is not None and owned.poll() is None else None
         self._ipc = ipc
         self._pipe_path = pipe
-        self._process = None
         self._expected_exit = False
         self._mpv_pid = int(pid) if isinstance(pid, (int, float)) else (saved or {}).get("pid")
         self._generation += 1
@@ -476,10 +479,25 @@ class PlayerManager:
                 return False
             if self._ipc is not None and not self._ipc.closed.is_set():
                 return True
-            # Attaching a standalone session would discard the live embedded handle.
-            if self.video_handle is not None and self._process is not None and self._process.poll() is None:
+            if self._ipc is not None:
+                self._disconnect_locked(self._ipc)
+            owned = self._process
+            if owned is not None and owned.poll() is not None:
+                if self._pipe_path is not None:
+                    self._remove_player_json(self._pipe_path)
+                self._process = None
+                self._pipe_path = None
+                self._mpv_pid = None
+                owned = None
+            # The live embedded child still owns the surface. Launch/quit
+            # must release it, not attach to an unrelated standalone player.
+            if owned is not None and self.video_handle is not None:
                 return False
-            saved = self._read_player_json()
+            # Prefer the exact live child we started. Never attach a second
+            # (possibly unrelated) session just because its private pipe
+            # suffered a transient failure.
+            saved = ({"pipe": self._pipe_path, "pid": self._mpv_pid}
+                     if owned is not None else self._read_player_json())
             saved_pipe = ""
             if saved and isinstance(saved.get("pipe"), str) and saved["pipe"] and "\x00" not in saved["pipe"]:
                 saved_pipe = saved["pipe"]
@@ -487,7 +505,7 @@ class PlayerManager:
             if saved_pipe:
                 candidates.append((saved_pipe, saved, False))
             external = self.external_pipe
-            if external and external != saved_pipe:
+            if owned is None and external and external != saved_pipe:
                 candidates.append((external, None, True))
             for pipe, meta, is_external in candidates:
                 ipc = MpvIpc(pipe, name="mpv-reconnect")
@@ -498,8 +516,12 @@ class PlayerManager:
                     if launching and not is_external:
                         raise
                     continue
-                except PlayerError:
+                except PlayerError as exc:
                     ipc.close()
+                    if owned is not None and owned.poll() is None:
+                        if launching:
+                            raise PlayerError(tr('mpv не ответил. Повторите попытку подключения.')) from exc
+                        return False
                     if not is_external:
                         self._remove_player_json(pipe)
                     continue
@@ -512,6 +534,8 @@ class PlayerManager:
                     if launching and not is_external:
                         raise PlayerError(tr('mpv не ответил. Повторите попытку подключения.')) from exc
                     continue
+            if launching and owned is not None and owned.poll() is None:
+                raise PlayerError(tr('mpv не ответил. Повторите попытку подключения.'))
             return False
 
     # ---------- запуск ----------
@@ -618,11 +642,21 @@ class PlayerManager:
                 initial["embedded"] = self.video_handle is not None
             except PlayerError as exc:
                 ipc.close()
-                self._remove_player_json(pipe)
                 try:
-                    process.terminate()
-                except OSError:
-                    pass
+                    if process.poll() is None:
+                        process.terminate()
+                    process.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    # Retain the handle and private address for a later quit
+                    # or reconnect if the process has not exited.
+                    if process.poll() is None:
+                        self._process = process
+                        self._pipe_path = pipe
+                        self._mpv_pid = process.pid
+                    else:
+                        self._remove_player_json(pipe)
+                else:
+                    self._remove_player_json(pipe)
                 raise PlayerError(tr('mpv запущен, но IPC недоступен: {}').format(exc)) from exc
 
             self._process = process
@@ -809,14 +843,20 @@ class PlayerManager:
             pipe = self._pipe_path
             ipc.close()
             self._ipc = None
-            # A broken pipe does not mean the embedded child exited. Keep
-            # its Popen handle for quit/shutdown even after the monitor exits.
-            if self.video_handle is None or self._process is None or self._process.poll() is not None:
+            # Losing IPC is not evidence that the child exited. A live
+            # standalone child retains both ownership and its private
+            # reconnect address. A live embedded child retains ownership
+            # so quit/shutdown can release its surface.
+            alive = (not self._expected_exit and self._process is not None
+                     and self._process.poll() is None)
+            reconnect_owned = alive and self.video_handle is None
+            if not alive:
                 self._process = None
-            self._pipe_path = None
-            self._mpv_pid = None
+            if not reconnect_owned:
+                self._pipe_path = None
+                self._mpv_pid = None
             self._expected_exit = False
-            if not keep_address:
+            if not keep_address and not reconnect_owned:
                 self._remove_player_json(pipe)
             self._store_state(default_state())
             self._generation += 1
@@ -1202,7 +1242,9 @@ class PlayerManager:
             ipc = self._ipc
             process = self._process
             if ipc is None:
-                if process is not None and self.video_handle is not None:
+                if process is not None:
+                    # Explicit quit may follow an IPC failure. Terminate
+                    # only our own tracked subprocess, never a saved PID.
                     try:
                         if process.poll() is None:
                             process.terminate()
@@ -1210,6 +1252,12 @@ class PlayerManager:
                     except (OSError, subprocess.TimeoutExpired) as exc:
                         raise PlayerError(tr("Не удалось закрыть mpv")) from exc
                     self._process = None
+                    if self._pipe_path is not None:
+                        self._remove_player_json(self._pipe_path)
+                    self._pipe_path = None
+                    self._mpv_pid = None
+                    self._expected_exit = False
+                    self._store_state(default_state())
                 return
             self._expected_exit = True
             try:

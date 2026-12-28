@@ -187,7 +187,11 @@ ListView {
             visible: page.hasShow
             Layout.fillWidth: true
             WatchlistButton { showKey: page.show.id || '' }
-            BacklogPriority { showKey: page.show.id || ''; visible: !!app.watchlist[showKey] }
+            Loader {
+                active: !!page.show.id && !!page.Window.window && !!page.Window.window.bookmarks[page.show.id]
+                visible: active
+                sourceComponent: BacklogPriority { showKey: page.show.id || '' }
+            }
             UiButton {
                 visible: app.features.collections
                 text: page.tr('Коллекции'); glyph: 'collections_bookmark'

@@ -5,6 +5,7 @@ import os
 import stat
 import time
 
+from journal_values import SESSION_ID, epoch_seconds, finite_number, parse_day
 from media import normalize_key
 
 
@@ -47,6 +48,35 @@ def _absent(path, root):
     return False
 
 
+def _move_sessions(db, old, new, show_id):
+    """Transfer the current file's history, not earlier occupants of its path."""
+    reused = db.execute("SELECT cutoff FROM reused_paths WHERE path=?", (old,)).fetchone()
+    if reused is None:
+        db.execute("UPDATE sessions SET path=?, series=? WHERE path=?", (new, show_id, old))
+        return
+    cutoff = reused[0]
+    origins, members = {}, []
+    for row_id, source, started in db.execute(
+            "SELECT id, source_id, started FROM sessions WHERE path=?", (old,)):
+        # Lua viewing time is split into local-day rows. Keep the whole session
+        # on one side of the cutoff (even after its first day has been removed).
+        identity = row_id
+        origin = finite_number(started)
+        if isinstance(source, str) and source.startswith("lua:"):
+            raw_id, _, day = source[4:].partition("|")
+            if SESSION_ID.fullmatch(raw_id) and parse_day(day):
+                identity = raw_id
+                first = raw_id.split("-", 1)[0]
+                loaded = epoch_seconds(first, None) if first.isdecimal() else None
+                if loaded is not None:
+                    origin = min(origin, loaded)
+        origins[identity] = min(origins.get(identity, origin), origin)
+        members.append((row_id, identity))
+    db.executemany("UPDATE sessions SET path=?, series=? WHERE id=?",
+                   ((new, show_id, row_id) for row_id, identity in members
+                    if origins[identity] > cutoff))
+
+
 def _move(db, old, new, show_id):
     db.execute("""INSERT INTO progress SELECT ?,updated,position,duration,finished
                   FROM progress WHERE path=? AND updated > coalesce(
@@ -56,7 +86,7 @@ def _move(db, old, new, show_id):
                   WHERE progress.updated < excluded.updated""", (new, old))
     db.execute("DELETE FROM progress WHERE path=?", (old,))
     db.execute("DELETE FROM replaced_progress WHERE path IN (?,?)", (old, new))
-    db.execute("UPDATE sessions SET path=?, series=? WHERE path=?", (new, show_id, old))
+    _move_sessions(db, old, new, show_id)
     db.execute("UPDATE OR IGNORE discovered SET path=? WHERE path=?", (new, old))
     # Move the link even when another movie immediately occupies the original path.
     db.execute("""UPDATE OR IGNORE manual_links SET target=?, anchor=?

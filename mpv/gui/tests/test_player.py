@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -164,6 +165,84 @@ class PlayerTests(unittest.TestCase):
             self.player._disconnect_locked(self.ipc)
         self.player.shutdown()
         process.terminate.assert_not_called()
+
+    def _disconnect_owned_standalone(self):
+        self.player._ipc = self.ipc
+        self.player._pipe_path = "private-pipe"
+        self.player._mpv_pid = 321
+        process = self.player._process = Mock(pid=321)
+        process.poll.return_value = None
+        self.player._write_player_json("private-pipe", 321)
+        with self.player._lock:
+            self.player._disconnect_locked(self.ipc)
+        return process
+
+    def test_lost_owned_pipe_reconnect_preserves_process_and_does_not_spawn(self):
+        process = self._disconnect_owned_standalone()
+        self.assertIs(self.player._process, process)
+        self.assertEqual(self.player._read_player_json()["pipe"], "private-pipe")
+        self.assertFalse(self.player.state()["connected"])
+        replacement = MpvIpc("private-pipe")
+        self.addCleanup(replacement.close)
+        state = dict(default_state(), running=True, connected=True, pid=321)
+        with patch("player.MpvIpc", return_value=replacement) as factory, \
+                patch.object(replacement, "connect"), \
+                patch.object(self.player, "_query_state", return_value=state), \
+                patch.object(self.player, "_monitor_loop"), patch("player.subprocess.Popen") as popen:
+            self.assertTrue(self.player.launch()["connected"])
+            factory.assert_called_once_with("private-pipe", name="mpv-reconnect")
+            popen.assert_not_called()
+        self.assertIs(self.player._process, process)
+        self.player.shutdown()
+        process.terminate.assert_not_called()
+        self.assertEqual(self.player._read_player_json()["pipe"], "private-pipe")
+
+    def test_lost_owned_pipe_offline_does_not_delete_record_or_launch_duplicate(self):
+        process = self._disconnect_owned_standalone()
+        self.player.external_pipe = "unrelated-external"
+        replacement = MpvIpc("private-pipe")
+        self.addCleanup(replacement.close)
+        with patch("player.MpvIpc", return_value=replacement) as factory, \
+                patch.object(replacement, "connect", side_effect=IpcError("transient")), \
+                patch("player.subprocess.Popen") as launch:
+            self.assertFalse(self.player.try_reconnect())
+            with self.assertRaises(PlayerError):
+                self.player.launch()
+            launch.assert_not_called()
+            self.assertEqual([x.args[0] for x in factory.call_args_list], ["private-pipe", "private-pipe"])
+        self.assertEqual(self.player._read_player_json()["pid"], 321)
+        self.assertIs(self.player._process, process)
+        self.player.quit()
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=2.0)
+        self.assertIsNone(self.player._process)
+        self.assertIsNone(self.player._read_player_json())
+
+    def test_lost_owned_child_shutdown_leaves_address_without_terminating(self):
+        process = self._disconnect_owned_standalone()
+        self.player.shutdown()
+        process.terminate.assert_not_called()
+        self.assertEqual(self.player._read_player_json()["pipe"], "private-pipe")
+
+    def test_owned_child_that_exited_allows_new_launch(self):
+        process = self._disconnect_owned_standalone()
+        process.poll.return_value = 0
+        self.assertFalse(self.player.try_reconnect())
+        self.assertIsNone(self.player._process)
+        self.assertIsNone(self.player._read_player_json())
+
+    def test_initial_handshake_failure_retains_owned_child_if_terminate_failed(self):
+        process = Mock(pid=777)
+        process.poll.return_value = None
+        process.wait.side_effect = subprocess.TimeoutExpired("mpv", 2)
+        with patch("player.resolve_mpv_exe", return_value="mpv"), \
+                patch("player.subprocess.Popen", return_value=process), \
+                patch("player.MpvIpc", return_value=self.ipc), \
+                patch.object(self.ipc, "connect", side_effect=IpcError("handshake")):
+            with self.assertRaises(PlayerError):
+                self.player.launch()
+        self.assertEqual(self.player._read_player_json()["pid"], 777)
+        self.assertIs(self.player._process, process)
 
     def test_quit_waits_for_normal_exit_after_pipe_closes(self):
         self.player._ipc = self.ipc

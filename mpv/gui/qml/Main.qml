@@ -23,6 +23,10 @@ ApplicationWindow {
     function tr(source) { return trMap[source] || source }
 
     readonly property var bookmarks: app.watchlist
+    // Resolve the whole priority map once for pages that show those controls.
+    // The regular library and recommendations do not use priorities.
+    readonly property var bookmarkPriorities: app.page === 'watchlist' || app.page === 'show'
+                                                   ? app.watchlistPriorities : ({})
     property bool cinema: false
     property bool miniPlayer: false
     property var miniController: null

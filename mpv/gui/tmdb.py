@@ -383,17 +383,18 @@ class MetadataService:
         return False
 
     def _needs_show_refresh(self, show, key, entry, now, images=None):
-        if show.get("kind") == "anime" and isinstance(entry, dict):
-            # Upgrade a pre-localization entry once, even when its ordinary TTL
-            # has not expired. An empty dict is a completed (negative) lookup.
+        if isinstance(entry, dict):
             with self._lock:
-                override = self._overrides.get(self._base_key(show)) or {}
-            pinned = override.get("tmdb_id") or card_links.pick_identity(show)
-            retry = parse_float(entry.get("search_titles_retry_at"), 0.0)
-            if ((pinned and (entry.get("tmdb_id") != pinned or entry.get("media_type", "tv") != "tv"))
-                    or (entry.get("tmdb_id") and not isinstance(entry.get("search_titles"), dict))
-                    or (retry and now >= retry)):
+                pinned = self._pinned_id_locked(show)
+            if pinned and not self._matches_pin(show, entry, pinned):
                 return True
+            if show.get("kind") == "anime":
+                # Upgrade a pre-localization entry once, even when its ordinary TTL
+                # has not expired. An empty dict is a completed (negative) lookup.
+                retry = parse_float(entry.get("search_titles_retry_at"), 0.0)
+                if ((entry.get("tmdb_id") and not isinstance(entry.get("search_titles"), dict))
+                        or (retry and now >= retry)):
+                    return True
         return self._entry_needs_refresh(key, entry, now, images)
 
     def _recently_failed(self, key: str, now: float) -> bool:
@@ -468,18 +469,33 @@ class MetadataService:
 
     # ---------- публичное чтение ----------
 
+    def _pinned_id_locked(self, show, override=None):
+        if override is None:
+            override = self._overrides.get(self._base_key(show)) or {}
+        return max(0, parse_int(override.get("tmdb_id"), 0)) or card_links.pick_identity(show)
+
+    @staticmethod
+    def _matches_pin(show, entry, pinned):
+        category = "movie" if show.get("kind") == "movie" else "tv"
+        return (isinstance(entry, dict) and parse_int(entry.get("tmdb_id"), 0) == pinned
+                and entry.get("media_type", category) == category)
+
+    def _cache_entries_locked(self, show, key, override=None):
+        # Both texts and artwork must follow the same typed provider identity.
+        primary = self._meta["shows"].get(key)
+        other = self._other_language_entry(key)
+        pinned = self._pinned_id_locked(show, override)
+        if pinned:
+            primary, other = (item if self._matches_pin(show, item, pinned) else None
+                              for item in (primary, other))
+        return primary, other
+
     def cached(self, show: dict[str, Any]) -> dict[str, Any] | None:
         key = self.cache_key(show)
         base_key = self._base_key(show)
         with self._lock:
-            primary = self._meta["shows"].get(key)
-            other = self._other_language_entry(key)
             override = self._overrides.get(base_key) or {}
-            if show.get("kind") == "anime":
-                pinned = override.get("tmdb_id") or card_links.pick_identity(show)
-                if pinned:
-                    primary, other = (item if isinstance(item, dict) and item.get("tmdb_id") == pinned
-                                      and item.get("media_type", "tv") == "tv" else None for item in (primary, other))
+            primary, other = self._cache_entries_locked(show, key, override)
             entry = primary or other or None
             custom_title = str(override.get("title") or "").strip()
             if not isinstance(entry, dict) or not entry:
@@ -508,7 +524,8 @@ class MetadataService:
         key = self._base_key(show)
         with self._lock:
             override = self._overrides.get(key) or {}
-            entry = self._meta["shows"].get(self.cache_key(show)) or self._other_language_entry(self.cache_key(show))
+            primary, other = self._cache_entries_locked(show, self.cache_key(show), override)
+            entry = primary or other
             tmdb_id = max(0, parse_int(override.get("tmdb_id"), 0))
             title = str(override.get("title") or "").strip()
             base_title = str(entry.get("title") or "") if isinstance(entry, dict) else ""
@@ -635,15 +652,19 @@ class MetadataService:
             raise ProviderError(tr('Токен TMDB не найден'))
         category = "movie" if show.get("kind") == "movie" else "tv"
         with self._lock:
+            epoch = self._epoch
             previous = dict(self._overrides[override_key]) if override_key in self._overrides else None
-            self._overrides[override_key] = {"tmdb_id": tmdb_id, "title": title}
+            candidate = {"tmdb_id": tmdb_id, "title": title}
+            self._overrides[override_key] = candidate
         try:
             if self._fetch_details(tmdb_id, token, category) is None:
                 raise ProviderError(tr('Не удалось получить данные выбранного тайтла в TMDB'))
-            result = self._fetch_metadata(show, self._epoch)
-            if not result:
+            result = self._fetch_metadata(show, epoch)
+            if not self._matches_pin(show, result, tmdb_id):
                 raise ProviderError(tr('Не удалось загрузить метаданные из TMDB'))
-            with self._lock:
+            with self._disk_lock, self._lock:
+                if epoch != self._epoch or self._overrides.get(override_key) is not candidate:
+                    raise ProviderError(tr('Не удалось применить привязку TMDB'))
                 self._meta["shows"][key] = result
                 self._meta["episode_ratings"].pop(key, None)
                 self.generation += 1
@@ -655,11 +676,13 @@ class MetadataService:
             return dict(result)
         except Exception as exc:
             with self._lock:
-                if previous is None:
-                    self._overrides.pop(override_key, None)
-                else:
-                    self._overrides[override_key] = previous
-                self._save_overrides()
+                # A cancelled bind must not undo a newer reset or override.
+                if self._overrides.get(override_key) is candidate:
+                    if previous is None:
+                        self._overrides.pop(override_key, None)
+                    else:
+                        self._overrides[override_key] = previous
+                    self._save_overrides()
             if isinstance(exc, ProviderError):
                 raise
             raise ProviderError(tr('Не удалось применить привязку TMDB')) from exc
@@ -708,7 +731,8 @@ class MetadataService:
         # dates, genres and ratings already prepared by the view model.
         key = self.cache_key(show)
         with self._lock:
-            entry = self._meta["shows"].get(key) or self._other_language_entry(key)
+            primary, other = self._cache_entries_locked(show, key)
+            entry = primary or other
             filename = entry.get(field) if isinstance(entry, dict) else None
         if not isinstance(filename, str) or not filename or "\x00" in filename:
             return None
@@ -1549,15 +1573,14 @@ class MetadataService:
                 return None
             epoch = self._epoch
             existing = self._meta["shows"].get(key)
-            existing_copy = dict(existing) if isinstance(existing, dict) else None
+            before = self._pinned_id_locked(show)
+            existing_copy = (dict(existing) if isinstance(existing, dict)
+                             and (not before or self._matches_pin(show, existing, before)) else None)
             if not force and isinstance(existing, dict) and not self._needs_show_refresh(show, key, existing, now):
                 return existing_copy
             if (epoch, key) in self._fetching:
                 return existing_copy
             self._fetching.add((epoch, key))
-            anime = show.get("kind") == "anime"
-            base_key = self._base_key(show) if anime else None
-            before = (self._overrides.get(base_key) or {}).get("tmdb_id") or card_links.pick_identity(show) if anime else None
 
         try:
             result = self._fetch_metadata(show, epoch)
@@ -1570,14 +1593,16 @@ class MetadataService:
                 self._fetching.discard((epoch, key))
                 if self._epoch != epoch:
                     return None
+                pin = self._pinned_id_locked(show)
+                if before != pin:
+                    # An obsolete response (including a failure) must not alter
+                    # the newly bound title or its retry backoff.
+                    return None
                 if result is None:
                     self._failed[key] = time.time()
                     return existing_copy
-                if anime:
-                    pin = (self._overrides.get(base_key) or {}).get("tmdb_id") or card_links.pick_identity(show)
-                    if before != pin or (pin and result.get("tmdb_id") != pin):
-                        # Rebound or unbound during the fetch: discard the stale result.
-                        return None
+                if pin and not self._matches_pin(show, result, pin):
+                    return None
                 self._meta["shows"][key] = result
                 if result.get("image_retry"):
                     self._failed[key] = time.time()

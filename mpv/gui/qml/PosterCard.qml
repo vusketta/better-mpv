@@ -183,15 +183,23 @@ Item {
         z: 11
     }
 
-    BacklogPriority {
-        showKey: card.show && card.show.id || ''
-        visible: app.page === 'watchlist' && !!app.watchlist[showKey]
+    Loader {
+        // Only deferred cards need a priority menu. Hidden delegates otherwise
+        // instantiate controls and repeatedly serialize the whole watchlist.
+        active: app.page === 'watchlist' && !!card.show && !!card.show.id &&
+                !!card.Window.window && !!card.Window.window.bookmarks[card.show.id]
+        visible: active
         anchors.left: art.left
         anchors.bottom: art.bottom
         anchors.leftMargin: 8
         anchors.bottomMargin: card.show && card.show.missing ? 46 : 10
-        implicitWidth: 34
-        implicitHeight: 34
+        width: 34
+        height: 34
+        sourceComponent: BacklogPriority {
+            showKey: card.show && card.show.id || ''
+            implicitWidth: 34
+            implicitHeight: 34
+        }
     }
 
     WatchlistButton {

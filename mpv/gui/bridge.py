@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Any
 
-from PySide6.QtCore import Property, QDateTime, QObject, QTimer, QTimeZone, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QDateTime, QObject, Qt, QTimer, QTimeZone, QUrl, Signal, Slot
 
 from backup import BackupStore, write_atomic
 import links
@@ -96,6 +96,7 @@ class ControlBridge(PlaybackBridge):
     statusChanged = Signal()
     metaChanged = Signal()
     titleSuggestionsReady = Signal(str, str, "QVariantList")
+    _titleSuggestionsResult = Signal(int, int, str, str, object)
     loadingChanged = Signal()
     libraryErrorChanged = Signal()
     busyChanged = Signal()
@@ -178,6 +179,11 @@ class ControlBridge(PlaybackBridge):
         self._media_title_seq = 0
         self._media_title_sent: tuple[str, str] | None = None
         self._media_title_pending: tuple[str, str] | None = None
+        self._title_suggestion_lock = threading.Lock()
+        self._title_suggestion_number = 0
+        self._title_suggestion_pending = None
+        self._title_suggestion_running = False
+        self._titleSuggestionsResult.connect(self._finish_title_suggestions, Qt.QueuedConnection)
 
         # Флаги
         self._loading = True
@@ -1952,39 +1958,74 @@ class ControlBridge(PlaybackBridge):
         kind = str(kind or "series")
         if kind not in ("series", "anime", "movie"):
             kind = "series"
+        with self._title_suggestion_lock:
+            self._title_suggestion_number += 1
+            number = self._title_suggestion_number
+            self._title_suggestion_pending = None
+        if self._closing:
+            return
         if not query:
             self.titleSuggestionsReady.emit("", kind, [])
             return
         local = self._local_title_suggestions(query, kind)
         self.titleSuggestionsReady.emit(query, kind, list(local))
-        if len(query) < 2:
+        # The merged list has four slots, with local matches first.
+        if len(query) < 2 or len(local) >= 4 or not self.features["online"]:
             return
+        with self._title_suggestion_lock:
+            if number != self._title_suggestion_number or self._closing or not self.features["online"]:
+                return
+            self._title_suggestion_pending = (number, self.tmdb.cache_epoch, query, kind, local)
+            if self._title_suggestion_running:
+                return
+            self._title_suggestion_running = True
+            threading.Thread(target=self._title_suggestions_worker,
+                             name="title-suggestions", daemon=True).start()
 
-        def worker() -> None:
+    def _title_suggestions_worker(self) -> None:
+        # A slow provider never creates a thread per keystroke. Keep at most
+        # one active call and one replaceable request for the latest input.
+        while True:
+            with self._title_suggestion_lock:
+                job = self._title_suggestion_pending
+                self._title_suggestion_pending = None
+                if job is None or self._closing:
+                    self._title_suggestion_running = False
+                    return
+            number, epoch, query, kind, local = job
+            if (number != self._title_suggestion_number or not self.features["online"]
+                    or epoch != self.tmdb.cache_epoch):
+                continue
             try:
                 remote = self.tmdb.search_titles(query, kind)
-            except Exception:  # noqa: BLE001
-                remote = []
-            merged = []
-            seen = set()
-            for item in list(local) + list(remote):
-                title = str(item.get("title") or "").strip()
-                key = title.casefold()
-                if not title or key in seen:
-                    continue
-                seen.add(key)
-                merged.append({
-                    "title": title,
-                    "year": str(item.get("year") or ""),
-                    "originalTitle": str(item.get("originalTitle") or ""),
-                    "source": str(item.get("source") or "tmdb"),
-                })
-                if len(merged) >= 4:
-                    break
-            if merged != local and not self._closing:
-                self.titleSuggestionsReady.emit(query, kind, merged)
+                merged = []
+                seen = set()
+                for item in list(local) + list(remote or []):
+                    if not isinstance(item, dict):
+                        continue
+                    title = str(item.get("title") or "").strip()
+                    key = title.casefold()
+                    if not title or key in seen:
+                        continue
+                    seen.add(key)
+                    merged.append({
+                        "title": title,
+                        "year": str(item.get("year") or ""),
+                        "originalTitle": str(item.get("originalTitle") or ""),
+                        "source": str(item.get("source") or "tmdb"),
+                    })
+                    if len(merged) >= 4:
+                        break
+                if merged != local and not self._closing:
+                    self._titleSuggestionsResult.emit(number, epoch, query, kind, merged)
+            except Exception:  # Provider or QObject teardown must not strand the worker.
+                continue
 
-        threading.Thread(target=worker, name="title-suggestions", daemon=True).start()
+    @Slot(int, int, str, str, object)
+    def _finish_title_suggestions(self, number, epoch, query, kind, items):
+        if (not self._closing and number == self._title_suggestion_number
+                and self.features["online"] and epoch == self.tmdb.cache_epoch):
+            self.titleSuggestionsReady.emit(query, kind, items)
 
     @staticmethod
     def _manual_url(raw: str) -> str | None:
@@ -2459,6 +2500,9 @@ class ControlBridge(PlaybackBridge):
         if self._closing:
             return
         self._closing = True
+        with self._title_suggestion_lock:
+            self._title_suggestion_number += 1
+            self._title_suggestion_pending = None
         self.alerts.pending.stop()
         self._discovery.cancel()
         if self._picks_engine is not None:
