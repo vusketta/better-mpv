@@ -67,6 +67,50 @@ class CalendarTests(WindowTests):
         self.click(compact)
         self.assertFalse(compact.property("checked"))
 
+    def test_same_day_preview_opens_selected_episode(self):
+        app = self.app
+        show = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")
+        app.tmdb._meta["shows"][app.tmdb.cache_key(show)] = dict(
+            ongoing=True, schedule={"3": {str(n): "2099-01-01" for n in range(1, 11)}})
+        app.calendarChanged.emit()
+        app.openShow(show["id"])
+        QTest.qWait(90)
+        self.find("objectName", "releasePreview-2").clicked.emit()
+        QTest.qWait(100)
+        self.assertEqual(self.find("objectName", "releaseFeed").property("currentIndex"), 2)
+
+    def test_unlinked_schedule_is_removed_from_queue(self):
+        client = self.app.anilist
+        client.pending[42] = None
+        with patch("anilist.threading.Thread") as thread:
+            client.pump()
+            thread.assert_not_called()
+        self.assertFalse(client.pending)
+
+    def test_partial_refresh_updates_only_confirmed_personal_relations(self):
+        import time
+
+        discovery = self.app.discovery
+        seeds = {11: "First seed", 12: "Second seed", 13: "New seed"}
+        day = date.today().isoformat()
+        old = dict(ref=21, names={"english": "Old fact"}, relation="SEQUEL",
+                   stamp=0, episode=1, day=day)
+        updated = dict(old, ref=22, names={"english": "Updated fact"})
+        discovery.cache.update({11: (time.time(), [old]), 12: (time.time(), [dict(old, ref=99)])})
+        with patch.object(discovery, "_context", return_value=(seeds, set(), 0)), \
+                patch("release_discovery.fetch_relations", return_value={12: [updated]}) as request:
+            discovery.setActive(True)
+            discovery.refresh(True)
+            discovery.timer.stop()
+            discovery.start()
+            self.wait_for(lambda: not discovery.active)
+            self.assertCountEqual(request.call_args.args[0], seeds)
+            state = discovery.data
+            self.assertCountEqual([row["ref"] for row in state["rows"]], [21, 22])
+            self.assertEqual(state["remaining"], 1)
+            self.assertEqual(state["errors"], ["AniList"])
+            discovery.setActive(False)
+
     def test_release_tracking(self):
         app = self.app
         show = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")

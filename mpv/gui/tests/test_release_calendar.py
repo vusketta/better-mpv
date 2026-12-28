@@ -9,6 +9,13 @@ class ReleaseCalendarTests(TestCase):
         view = dict(displayTitle="Example", posterUrl="")
         return rows({"a": show}, {"a": view}, lambda _: dict(ongoing=True, **meta))
 
+    def test_only_available_copy_and_invalid_numbers(self):
+        ep = dict(season=1, episode=1, path="new.mkv")
+        day = "2099-01-01"
+        schedule = {"1": {"1": day, "0": day, "9" * 5000: day}, "0": {"1": day}}
+        row, = self.events([dict(ep, missing=True, path="old.mkv"), ep], schedule=schedule)
+        self.assertEqual(row["path"], "new.mkv")
+
     def test_batch_and_changed_date(self):
         events = self.events([], schedule={"2": {"1": "2099-01-03", "2": "2099-01-04"}},
                              next_season=2, next_episode=1, next_air_date="2099-01-04")

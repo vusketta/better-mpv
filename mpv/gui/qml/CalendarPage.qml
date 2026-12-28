@@ -26,7 +26,8 @@ ColumnLayout {
         return own.concat(additional).filter(r => !kind || r.kind === kind).sort((a,b) =>
             (a.day || 'z').localeCompare(b.day || 'z') ||
             (a.clock || '99').localeCompare(b.clock || '99') ||
-            a.title.localeCompare(b.title))
+            a.title.localeCompare(b.title) || a.showId.localeCompare(b.showId) ||
+            (a.ref || 0) - (b.ref || 0) || a.season - b.season || a.episode - b.episode)
     }
     readonly property var totals: {
         const counts = {}
@@ -77,17 +78,24 @@ ColumnLayout {
             else if (feed) feed.positionViewAtBeginning()
         })
     }
+    property var previewTarget: null
+    function fromPreview(r) {
+        return !!previewTarget && r.showId === previewTarget.showId
+                && r.season === previewTarget.season && r.episode === previewTarget.episode
+    }
     Component.onCompleted: {
         const target = stateStore.target
-        const showId = stateStore.showId
-        stateStore.target = ''
-        stateStore.showId = ''
+        previewTarget = target
+        stateStore.target = null
         app.discovery.setActive(true)
         resetPosition()
         if (target) Qt.callLater(function() {
             if (!feed) return
-            const i = shown.findIndex(r => r.day === target && r.showId === showId)
-            if (i >= 0) feed.positionViewAtIndex(i, ListView.Beginning)
+            const i = shown.findIndex(r => root.fromPreview(r))
+            if (i >= 0) {
+                feed.currentIndex = i
+                feed.positionViewAtIndex(i, ListView.Beginning)
+            }
         })
     }
     Component.onDestruction: if (typeof app !== 'undefined' && app) app.discovery.setActive(false)
@@ -243,6 +251,7 @@ ColumnLayout {
             required property var modelData
             required property int index
             readonly property var r: modelData
+            readonly property bool highlighted: root.fromPreview(r)
             width: feed.width - 14
             Text {
                 visible: !row.index || root.shown[row.index - 1]?.day !== row.r.day
@@ -255,6 +264,8 @@ ColumnLayout {
             Rectangle {
                 width: parent.width; height: 98; radius: T.radius
                 color: app.theme.colors.raised
+                border.width: row.highlighted ? 2 : 0
+                border.color: app.theme.colors.accent
                 RowLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 14
                     Image {
@@ -276,7 +287,8 @@ ColumnLayout {
                         Text {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
-                            text: (row.r.clock ? row.r.clock + '  ·  AniList  ·  ' : (row.r.related ? 'AniList  ·  ' : '')) +
+                            text: (row.highlighted && row.r.day ? row.r.day.split('-').reverse().join('.') + '  ·  ' : '') +
+                                (row.r.clock ? row.r.clock + '  ·  AniList  ·  ' : (row.r.related ? 'AniList  ·  ' : '')) +
                                 (row.r.day ? (row.r.related ? root.t('Серия') + ' ' + row.r.episode : 'S' + row.r.season + ' E' + row.r.episode) + '   ·   ' : '') + root.status(row.r)
                             font.family: T.family; font.pixelSize: 15
                             color: row.r.path && !row.r.finished ? app.theme.colors.accent : app.theme.colors.ink2

@@ -55,6 +55,8 @@ class AniListTests(TestCase):
                       lambda _: {}, links={"a": self.link}, now=self.stamp-86400,
                       cache={"21": {"times": times, "premiere": day}},
                       local_time=lambda t: datetime.fromtimestamp(t, timezone.utc))
+        self.assertTrue(event["animePremiere"])
+        self.assertEqual(event["animeId"], 21)
         self.assertEqual((event["day"], event["clock"], event["timestamp"], event["aired"]),
                          ("2030-01-02", "", 0, False))
 

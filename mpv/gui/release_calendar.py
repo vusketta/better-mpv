@@ -88,10 +88,6 @@ def interest_reason(show, meta, options, *, view=None):
     return ""
 
 
-def tracked(show, meta, preferences, *, links=None):
-    return preference(show, meta, preferences or {}, links) is True
-
-
 def rows(shows, views, cached, preferences=None, *, links=None, cache=None, failed=(), now=None,
          local_time=datetime.fromtimestamp, options=None, detail=False):
     # The per-title details can always preview its schedule without following it.
@@ -122,7 +118,8 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
             if not isinstance(episodes, dict):
                 continue
             for number, day in episodes.items():
-                if str(season).isdecimal() and str(number).isdecimal() and status.air_date(day):
+                if (all(len(str(n)) <= 5 and str(n).isdecimal() and int(n) > 0 for n in (season, number))
+                        and status.air_date(day)):
                     dates[int(season), int(number)] = status.air_date(day)
         last = status.episode(meta, "last")
         for prefix in ("last", "next") if active else ("last",):
@@ -132,12 +129,13 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
                 dates[pair] = day
 
         precise = {}
+        premiere_pair = None
         if link:
             entry = (cache or {}).get(str(link["media"]), {})
             # A date-only provider announcement is not an aired timestamp.
             if link["first"] == 1 and (premiere := status.air_date(entry.get("premiere"))):
-                pair = link["season"], link["episode"]
-                dates[pair] = premiere
+                premiere_pair = link["season"], link["episode"]
+                dates[premiere_pair] = premiere
             for number, stamp in entry.get("times", {}).items():
                 delta = int(number) - link["first"]
                 if delta < 0:
@@ -152,7 +150,9 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
                 pair = ep.get("season"), ep.get("episode")
                 local.setdefault(pair, []).append(ep)
         base = dict(showId=key, title=view["displayTitle"], poster=view["posterUrl"],
-                    kind=show["kind"], stale=bool(meta.get("schedule_error") or (link and link["media"] in failed)))
+                    kind=show["kind"], tmdbId=status.number(meta.get("tmdb_id")),
+                    animeId=link["media"] if link else 0,
+                    stale=bool(meta.get("schedule_error") or (link and link["media"] in failed)))
         for pair, day in dates.items():
             target = local_pair(pair, link)
             # Absolute numbering can otherwise expose one file for two seasons.
@@ -160,12 +160,15 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
                          and (pair[0] != link["season"] or pair[1] < link["episode"])
                          and pair[1] >= link["localEpisode"])
             items = [] if collision else local.get(target, [])
+            if len(items) > 1:
+                items = [e for e in items if e.get("path") and not e.get("missing") and not e.get("offline")]
             stamp = precise.get(pair)
             clock = local_time(stamp).strftime("%H:%M") if stamp else ""
             ep = items[0] if len(items) == 1 else {}
             progress = ep.get("progress") or {}
             path = "" if ep.get("missing") or ep.get("offline") else ep.get("path", "")
             result.append(dict(base, day=day, season=pair[0], episode=pair[1], path=path,
+                               animePremiere=not stamp and pair == premiere_pair,
                                clock=clock, timestamp=stamp or 0, localSeason=target[0], localEpisode=target[1],
                                aired=stamp <= now if stamp else bool(last and pair <= last), finished=bool(progress.get("finished")),
                                started=bool((progress.get("position") or 0) > 0)))
