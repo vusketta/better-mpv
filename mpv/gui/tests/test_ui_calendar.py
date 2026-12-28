@@ -58,6 +58,47 @@ class CalendarTests(WindowTests):
         self.click(compact)
         self.assertFalse(compact.property("checked"))
 
+    def test_same_day_preview_opens_selected_episode(self):
+        app = self.app
+        show = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")
+        app.tmdb._meta["shows"][app.tmdb.cache_key(show)] = dict(
+            ongoing=True, schedule={"3": {str(n): "2099-01-01" for n in range(1, 11)}})
+        app.calendarChanged.emit()
+        app.openShow(show["id"])
+        QTest.qWait(90)
+        self.find("objectName", "releasePreview-2").clicked.emit()
+        QTest.qWait(100)
+        self.assertEqual(self.find("objectName", "releaseFeed").property("currentIndex"), 2)
+
+    def test_unlinked_schedule_is_removed_from_queue(self):
+        client = self.app.anilist
+        client.pending[42] = None
+        with patch("anilist.threading.Thread") as thread:
+            client.pump()
+            thread.assert_not_called()
+        self.assertFalse(client.pending)
+
+    def test_partial_refresh_preserves_series_and_updates_pagination(self):
+        discovery = self.app.discovery
+        day = "2030-01-01"
+        row = dict(day=day, title="Example", clock="", kind="series")
+
+        def refresh(token, more):
+            with patch.object(self.app.tmdb, "_token", return_value=token), \
+                    patch("release_discovery.anime_page", return_value=([], more)), \
+                    patch("release_discovery.series_page", return_value=([row], False)):
+                discovery.load(day, False, "", 1, True)
+                discovery.timer.stop()
+                discovery.start()
+                self.wait_for(lambda: not discovery.active)
+
+        refresh("test", True)
+        self.assertTrue(discovery.data["more"])
+        refresh("", False)
+        self.assertEqual(discovery.data["rows"], [row])
+        self.assertEqual(discovery.data["errors"], ["token"])
+        self.assertFalse(discovery.data["more"])
+
     def test_release_tracking(self):
         app = self.app
         show = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")

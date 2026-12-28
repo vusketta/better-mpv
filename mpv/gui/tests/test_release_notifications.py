@@ -17,6 +17,14 @@ class NotificationTests(TestCase):
         row.update(values)
         return compare_schedule(previous, [row], date(2030, 1, 8), dict.fromkeys(CHANNELS, True))
 
+    def test_rebinding_starts_a_new_schedule(self):
+        before, _ = self.events({}, timestamp=1894100000, animeId=42)
+        after, events = self.events(before, timestamp=1894103600, animeId=43)
+        self.assertFalse(events)
+        self.assertEqual(self.events(after, timestamp=1894103600, animeId=43, aired=True)[1][0][0],
+                         "notifyRelease")
+        self.assertFalse(self.events({"a/2/1": ["2030-01-08", 0, True]}, tmdbId=12, aired=True)[1])
+
     def test_move_then_release_once(self):
         before, changes = self.events({}, day="2030-01-11")
         self.assertEqual(changes, [])

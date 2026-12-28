@@ -61,7 +61,8 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
             if not isinstance(episodes, dict):
                 continue
             for number, day in episodes.items():
-                if str(season).isdecimal() and str(number).isdecimal() and status.air_date(day):
+                if (all(len(str(n)) <= 5 and str(n).isdecimal() and int(n) > 0 for n in (season, number))
+                        and status.air_date(day)):
                     dates[int(season), int(number)] = status.air_date(day)
         last = status.episode(meta, "last")
         for prefix in ("last", "next") if active else ("last",):
@@ -87,7 +88,9 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
                 pair = ep.get("season"), ep.get("episode")
                 local.setdefault(pair, []).append(ep)
         base = dict(showId=key, title=view["displayTitle"], poster=view["posterUrl"],
-                    kind=show["kind"], stale=bool(meta.get("schedule_error") or (link and link["media"] in failed)))
+                    kind=show["kind"], tmdbId=status.number(meta.get("tmdb_id")),
+                    animeId=link["media"] if link else 0,
+                    stale=bool(meta.get("schedule_error") or (link and link["media"] in failed)))
         for pair, day in dates.items():
             target = local_pair(pair, link)
             # Absolute numbering can otherwise expose one file for two seasons.
@@ -95,6 +98,8 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
                          and (pair[0] != link["season"] or pair[1] < link["episode"])
                          and pair[1] >= link["localEpisode"])
             items = [] if collision else local.get(target, [])
+            if len(items) > 1:
+                items = [e for e in items if e.get("path") and not e.get("missing") and not e.get("offline")]
             stamp = precise.get(pair)
             clock = local_time(stamp).strftime("%H:%M") if stamp else ""
             ep = items[0] if len(items) == 1 else {}

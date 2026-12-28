@@ -131,6 +131,13 @@ class Client(QObject):
         if wait > 0:
             self.timer.start(int(wait * 1000) + 1)
             return
+        if 0 not in self.pending:
+            ids = self.app.animeIds()
+            for media in list(self.pending):
+                if media not in ids:
+                    del self.pending[media]
+            if not self.pending:
+                return
         media = 0 if 0 in self.pending else next(iter(self.pending))
         job = self.pending.pop(media)
         generation = self.generation
