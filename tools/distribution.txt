@@ -109,6 +109,7 @@ mpv/gui/release_calendar.py
 mpv/gui/release_discovery.py
 mpv/gui/release_notifications.py
 mpv/gui/series_status.py
+mpv/gui/series_tracks.py
 mpv/gui/spoilers.py
 mpv/gui/rating_heatmap.py
 mpv/gui/start.bat
