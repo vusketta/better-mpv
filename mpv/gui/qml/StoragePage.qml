@@ -8,8 +8,7 @@ ColumnLayout {
     readonly property var report: app.storage
     readonly property var inks: app.theme.chartInks
     property string expanded: ''
-    property bool byQuality: false
-    readonly property var breakdown: byQuality ? report.qualities : report.groups
+    readonly property var breakdown: report.groups
     spacing: 14
     component Copy: Text {
         font.family: T.family; color: app.theme.colors.ink; font.pixelSize: 15
@@ -31,8 +30,6 @@ ColumnLayout {
                     }
                 }
                 Item { Layout.fillWidth: true }
-                UiButton { text: (app.translations['По разделам'] || 'По разделам'); checked: !page.byQuality; onClicked: page.byQuality = false }
-                UiButton { text: (app.translations['По разрешению'] || 'По разрешению'); checked: page.byQuality; onClicked: page.byQuality = true }
             }
             Rectangle {
                 Layout.fillWidth: true; height: 12; radius: 8; color: app.theme.colors.track
@@ -63,10 +60,6 @@ ColumnLayout {
                         Copy { text: modelData.amount; font.weight: Font.DemiBold }
                     }
                 }
-            }
-            Copy {
-                visible: page.byQuality; color: app.theme.colors.muted; font.pixelSize: 13
-                text: (app.translations['Разрешение по меткам в названиях файлов и папок'] || 'Разрешение по меткам в названиях файлов и папок')
             }
         }
     }
@@ -141,36 +134,7 @@ ColumnLayout {
                 }
             }
         }
-        Rectangle {
-            visible: page.report.qualities.length > 0
-            Layout.preferredWidth: page.width * 0.32
-            Layout.alignment: Qt.AlignTop
-            Layout.preferredHeight: Math.min(list.height, qualityList.contentHeight + 30)
-            color: app.theme.colors.panel; radius: T.radiusLg
-            border.color: app.theme.colors.line
-            ListView {
-                id: qualityList
-                anchors.fill: parent; anchors.margins: 15; clip: true
-                model: page.byQuality ? page.report.groups : page.report.qualities
-                ScrollBar.vertical: ScrollBar {}
-                header: Copy {
-                    text: page.byQuality ? (app.translations['По разделам'] || 'По разделам')
-                                         : (app.translations['По разрешению'] || 'По разрешению')
-                    font.pixelSize: 18; font.weight: Font.Bold; height: 42
-                }
-                delegate: ColumnLayout {
-                    required property var modelData
-                    width: qualityList.width - 8; height: 56; spacing: 6
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Copy { text: modelData.label; Layout.fillWidth: true }
-                        Copy { text: modelData.amount }
-                    }
-                    ProgressLine { Layout.fillWidth: true; fraction: modelData.fraction }
-                    Item { Layout.fillHeight: true }
-                }
-            }
-        }
+
     }
 
     Popup {
