@@ -24,6 +24,7 @@ from typing import Any
 
 import series_status
 import card_links
+from episode_metadata import clean_title as _clean_title, merge_ratings, omdb_rows
 from i18n import tr
 from config import parse_float, parse_int
 
@@ -67,16 +68,6 @@ def normalize_title(value: Any) -> str:
     text = str(value or "").lower().replace("ё", "е")
     text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
     return " ".join(text.split())
-
-
-def _clean_title(value: Any) -> str:
-    """Нормализовать название эпизода; пустые и N/A не считаются названием."""
-    if not isinstance(value, str):
-        return ""
-    text = " ".join(value.replace("\x00", " ").split())
-    if not text or text.upper() in ("N/A", "NONE", "NULL"):
-        return ""
-    return text[:200]
 
 
 def has_cyrillic(text: Any) -> bool:
@@ -1069,33 +1060,7 @@ class MetadataService:
         if not isinstance(listed, list):
             self.last_error = "bad_omdb_payload"
             return None
-        episodes: dict[str, dict[str, Any]] = {}
-        unrated: list[int] = []
-        for item in listed:
-            if not isinstance(item, dict):
-                continue
-            try:
-                number = int(str(item.get("Episode") or "").strip())
-            except (TypeError, ValueError):
-                continue
-            if number <= 0:
-                continue
-            entry: dict[str, Any] = {}
-            title = _clean_title(item.get("Title"))
-            if title:
-                entry["title"] = title
-            rating = parse_float(str(item.get("imdbRating") or "").replace(",", "."), -1.0)
-            if 0 < rating <= 10:
-                votes_text = str(item.get("imdbVotes") or "").replace(",", "").strip()
-                votes = max(0, parse_int(votes_text, 0)) if votes_text and votes_text.upper() != "N/A" else 0
-                entry.update({
-                    "rating": round(rating, 1), "votes": votes, "source": "IMDb",
-                })
-            else:
-                unrated.append(number)
-            if entry:
-                episodes[str(number)] = entry
-        return {"episodes": episodes, "unrated": unrated}
+        return omdb_rows(listed)
 
     def _fetch_episode_ratings(self, tmdb_id: int, season: int, epoch: int) -> dict[str, Any] | None:
         """Данные сезона TMDB: названия серий, резервные оценки и still_path."""
@@ -1235,89 +1200,21 @@ class MetadataService:
                 omdb_result = self._fetch_omdb_ratings(imdb_id, season, omdb_key)
         if epoch != self._epoch:
             return None
-        tmdb_loaded = False
-        tmdb_eps: dict[str, Any] = {}
-        roster = None
+        tmdb_data = None
         if tmdb_id > 0 and token_tmdb:
-            tmdb_data = self._fetch_episode_ratings(tmdb_id, season, epoch)
+            result = self._fetch_episode_ratings(tmdb_id, season, epoch)
             if epoch != self._epoch:
                 return None
-            if isinstance(tmdb_data, dict):
-                tmdb_loaded = True
-                tmdb_eps = tmdb_data.get("episodes") or {}
-                roster = tmdb_data.get("roster")
-        stills = (self._collect_stills(tmdb_id, season, tmdb_eps, epoch, local_episodes)
-                  if tmdb_loaded and local_episodes else {})
+            if isinstance(result, dict):
+                tmdb_data = result
+        stills = (self._collect_stills(tmdb_id, season, tmdb_data.get("episodes") or {}, epoch, local_episodes)
+                  if tmdb_data is not None and local_episodes else {})
         if epoch != self._epoch:
             return None
-        stills_checked = bool(tmdb_loaded or not token_tmdb or tmdb_id <= 0)
-        titles_checked = bool(tmdb_loaded or not token_tmdb or tmdb_id <= 0)
-        if omdb_result is not None:
-            episodes: dict[str, dict[str, Any]] = {}
-            for raw_number, raw_item in (omdb_result.get("episodes") or {}).items():
-                if isinstance(raw_item, dict):
-                    episodes[str(raw_number)] = dict(raw_item)
-            for number in omdb_result.get("unrated") or []:
-                episodes.setdefault(str(number), {})
-            # Сохраняем IMDb, дополняем отсутствующие оценки для известных серий.
-            needed = set(local_episodes) | set(omdb_result.get("unrated") or [])
-            if isinstance(roster, dict):
-                needed.update(parse_int(number, 0) for number in roster)
-            for raw_number, item in tmdb_eps.items():
-                if not isinstance(item, dict):
-                    continue
-                number = parse_int(raw_number, 0)
-                if number <= 0:
-                    continue
-                episode_key = str(number)
-                entry = episodes.get(episode_key)
-                if not isinstance(entry, dict):
-                    entry = {}
-                title = _clean_title(item.get("title"))
-                if title:
-                    entry["title"] = title
-                current_rating = parse_float(entry.get("rating"), -1.0) if entry else -1.0
-                if not (0 < current_rating <= 10) and number in needed and item.get("rating"):
-                    entry.update({
-                        "rating": item["rating"],
-                        "votes": int(item.get("votes") or 0),
-                        "source": "TMDB",
-                    })
-                if entry:
-                    episodes[episode_key] = entry
-            for number, filename in stills.items():
-                entry = episodes.get(str(number))
-                if not isinstance(entry, dict):
-                    entry = {}
-                    episodes[str(number)] = entry
-                entry["still"] = filename
-            return {
-                "updated": int(time.time()), "episodes": episodes,
-                "source": "omdb", "imdb_id": imdb_id,
-                "stills_checked": stills_checked, "titles_checked": titles_checked,
-                **({"roster": roster} if isinstance(roster, dict) else {}),
-            }
-        if tmdb_loaded:
-            episodes = {}
-            for number, item in tmdb_eps.items():
-                if not isinstance(item, dict):
-                    continue
-                entry: dict[str, Any] = {}
-                title = _clean_title(item.get("title"))
-                if title:
-                    entry["title"] = title
-                if item.get("rating"):
-                    entry.update(rating=item["rating"], votes=int(item.get("votes") or 0), source="TMDB")
-                if number in stills:
-                    entry["still"] = stills[number]
-                if entry:
-                    episodes[str(number)] = entry
-            if episodes or isinstance(roster, dict):
-                return {
-                    "updated": int(time.time()), "episodes": episodes, "source": "tmdb",
-                    "imdb_id": imdb_id, "stills_checked": True, "titles_checked": True,
-                    **({"roster": roster} if isinstance(roster, dict) else {}),
-                }
+        if omdb_result is not None or tmdb_data is not None:
+            return merge_ratings(omdb_result, tmdb_data, imdb_id=imdb_id, stills=stills,
+                                 local_episodes=local_episodes, tmdb_expected=bool(token_tmdb and tmdb_id > 0),
+                                 updated=int(time.time()))
         if not omdb_key and not token_tmdb:
             self.last_error = "no_token"
         return None
