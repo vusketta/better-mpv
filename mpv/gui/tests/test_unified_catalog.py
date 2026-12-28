@@ -13,6 +13,7 @@ class UnifiedCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def open_app():
                 bridge = ControlBridge(tmp, tmp, logger=logging.getLogger("test-unified"))
+                bridge.backups.process_check = lambda: False  # isolated temporary profile
                 bridge.settings["library_roots"] = []
                 bridge.tmdb.prefetch = lambda shows: False
                 bridge.tmdb.cached = lambda show: {}

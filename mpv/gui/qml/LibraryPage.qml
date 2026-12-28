@@ -90,6 +90,7 @@ Column {
             - (kinds.visible ? kinds.height + parent.spacing : 0)
             - (bar.visible ? bar.height + parent.spacing : 0))
         id: root
+        objectName: 'library-grid'
         readonly property bool hasShows: app.librarySize > 0
         readonly property int gap: 16
         readonly property int columns: Math.max(2, Math.floor((width + gap) / (168 + gap)))
@@ -108,11 +109,75 @@ Column {
         bottomMargin: 20
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 7 }
 
+        // Tab can reach a delegate instantiated just outside the viewport.
+        // Follow keyboard focus, not mouse focus or every model publication.
+        property bool followKeyboardFocus: false
+        onMovementStarted: followKeyboardFocus = false
+        onWidthChanged: if (followKeyboardFocus) Qt.callLater(revealKeyboardFocus)
+        onHeightChanged: if (followKeyboardFocus) Qt.callLater(revealKeyboardFocus)
+        // The delegate may be repositioned during polish, after the viewport
+        // width binding has changed. Only recheck the currently focused row.
+        function focusedRowMoved(row) {
+            if (!followKeyboardFocus || root.moving || row.pooled) return
+            const win = root.Window.window
+            let item = win ? win.activeFocusItem : null
+            while (item && item !== row && item !== root.contentItem) item = item.parent
+            if (item === row) Qt.callLater(revealKeyboardFocus)
+        }
+        Connections {
+            target: root.Window.window
+            function onActiveFocusItemChanged() { Qt.callLater(root.syncKeyboardFocus) }
+        }
+        function syncKeyboardFocus() {
+            followKeyboardFocus = revealKeyboardFocus()
+        }
+        function revealKeyboardFocus() {
+            const win = root.Window.window
+            const item = win ? win.activeFocusItem : null
+            // PosterCard is an Item and is focused by Tab, not by its mouse
+            // area (a mouse click opens the title). Controls expose visualFocus.
+            if (!item || !item.activeFocus || !item.enabled || !item.visible ||
+                    (item.objectName !== 'poster-card' && item.visualFocus !== true))
+                return false
+            let row = item
+            while (row && row !== root.contentItem && row.objectName !== 'library-poster-row')
+                row = row.parent
+            // Menu/popover focus lives outside the grid. Never move a recycled
+            // or invalid row and never disturb a control in an open popup.
+            if (!row || row.parent !== root.contentItem || row.pooled ||
+                    !row.visible || row.index < 0 || row.index >= root.count)
+                return false
+            const top = item.mapToItem(root, 0, 0).y
+            if (top < 0 || top + item.height > root.height) {
+                root.positionViewAtIndex(row.index, GridView.Contain)
+                // At a very small viewport, a poster may not fit as a whole,
+                // but the focused button still should. Keep the index-based
+                // position, then adjust only for that button's remaining edge.
+                if (item.activeFocus && item.height <= root.height) {
+                    const y = item.mapToItem(root, 0, 0).y
+                    if (y < 0) root.contentY += y
+                    else if (y + item.height > root.height)
+                        root.contentY += y + item.height - root.height
+                    root.returnToBounds()
+                }
+            }
+            return true
+        }
+
         Connections {
             target: app
-            function onPageChanged() { root.positionViewAtBeginning() }
-            function onFilterSelectionChanged() { root.positionViewAtBeginning() }
-            function onSearchChanged() { root.positionViewAtBeginning() }
+            function onPageChanged() {
+                root.followKeyboardFocus = false
+                root.positionViewAtBeginning()
+            }
+            function onFilterSelectionChanged() {
+                root.followKeyboardFocus = false
+                root.positionViewAtBeginning()
+            }
+            function onSearchChanged() {
+                root.followKeyboardFocus = false
+                root.positionViewAtBeginning()
+            }
         }
 
         // Keep the original result card and its keyboard actions below the preview.
@@ -129,11 +194,18 @@ Column {
         }
 
         delegate: Item {
+            id: delegateRow
+            objectName: 'library-poster-row'
             required property int index
             required property var showCard
             property bool pooled: false
+            visible: !pooled
+            enabled: !pooled && !!showCard && !!showCard.id
+            Accessible.ignored: pooled
             width: root.cellWidth
             height: root.cellHeight
+            onYChanged: root.focusedRowMoved(delegateRow)
+            onHeightChanged: root.focusedRowMoved(delegateRow)
             GridView.onPooled: pooled = true
             GridView.onReused: pooled = false
             PosterCard {

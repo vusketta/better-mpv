@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from dataclasses import dataclass
 import logging
 import math
 import os
@@ -18,7 +19,7 @@ from typing import Any
 
 from PySide6.QtCore import Property, QDateTime, QObject, Qt, QTimer, QTimeZone, QUrl, Signal, Slot
 
-from backup import BackupStore, write_atomic
+from backup import BackupBusyError, BackupConflictError, BackupRecoveryError, BackupStore, write_atomic
 import links
 import card_links
 import backlog
@@ -78,6 +79,19 @@ def setup_logger(control_dir: str) -> logging.Logger:
     return logger
 
 
+@dataclass(frozen=True)
+class _MetadataJob:
+    number: int
+    mode: str
+    show_id: str
+    identity: tuple
+    raw: dict[str, Any]
+    epoch: int
+    query: str = ""
+    tmdb_id: int = 0
+    title: str = ""
+
+
 class ControlBridge(PlaybackBridge):
     # --- сигналы свойств ---
     pageChanged = Signal()
@@ -96,7 +110,11 @@ class ControlBridge(PlaybackBridge):
     statusChanged = Signal()
     metaChanged = Signal()
     titleSuggestionsReady = Signal(str, str, "QVariantList")
+    backupRecoveryRequired = Signal(bool)
     _titleSuggestionsResult = Signal(int, int, str, str, object)
+    metadataSearchReady = Signal(int, str, str, "QVariantList", str)
+    metadataBindReady = Signal(int, str, bool, str)
+    _metadataJobResult = Signal(object, object, str)
     loadingChanged = Signal()
     libraryErrorChanged = Signal()
     busyChanged = Signal()
@@ -130,7 +148,8 @@ class ControlBridge(PlaybackBridge):
         self.logger = logger or setup_logger(self.settings["control_dir"])
         self.library = MediaLibrary(self.settings)
         self._init_personal()
-        self.backups = BackupStore(self.journal)
+        self.backups = BackupStore(self.journal, self.settings, guard=self._backup_quiescent,
+                                   executable=mpv_exe, sync_journal=self._sync_backup_journal)
         self.tmdb = MetadataService(self.settings)
         self.player_manager = PlayerManager(
             self.settings, mpv_exe=mpv_exe, extra_args=[
@@ -184,6 +203,12 @@ class ControlBridge(PlaybackBridge):
         self._title_suggestion_pending = None
         self._title_suggestion_running = False
         self._titleSuggestionsResult.connect(self._finish_title_suggestions, Qt.QueuedConnection)
+        self._metadata_job_lock = threading.RLock()
+        self._metadata_job_number = 0
+        self._metadata_latest_job = None
+        self._metadata_job_pending = {}
+        self._metadata_job_running = {}
+        self._metadataJobResult.connect(self._finish_metadata_job, Qt.QueuedConnection)
 
         # Флаги
         self._loading = True
@@ -1853,6 +1878,150 @@ class ControlBridge(PlaybackBridge):
         info["kindLabel"] = str(view.get("kindLabel") or "")
         return info
 
+    @staticmethod
+    def _metadata_identity(raw):
+        # Progress changes can replace the dict while preserving the title.
+        # A renamed/replaced/relinked title must not receive an old request.
+        if not isinstance(raw, dict):
+            return ()
+        return tuple(raw.get(key) for key in ("id", "kind", "folder", "title", "show_dir",
+                                              "linked_id", "manual_url", "manual"))
+
+    def _metadata_job_matches(self, job):
+        # No service lock or disk access under this bridge lock. The service
+        # validates its epoch/revision separately at the actual commit point.
+        with self._metadata_job_lock:
+            return (not self._closing and self._metadata_latest_job is job
+                    and self._metadata_identity(self._built_by_id.get(job.show_id)) == job.identity)
+
+    @Slot()
+    @Slot(int)
+    def cancelMetadataRequests(self, number=0):
+        with self._metadata_job_lock:
+            if number and (self._metadata_latest_job is None or self._metadata_latest_job.number != number):
+                return
+            self._metadata_latest_job = None
+            self._metadata_job_pending.clear()
+
+    def _submit_metadata_job(self, mode, show_id, *, query="", tmdb_id=0, title=""):
+        show_id = str(show_id or "")
+        raw = self._built_by_id.get(show_id)
+        identity = self._metadata_identity(raw)
+        if not identity or self._closing:
+            return 0
+        epoch = self.tmdb.cache_epoch
+        with self._metadata_job_lock:
+            previous = self._metadata_latest_job
+            if (previous is not None and
+                    (previous.mode, previous.show_id, previous.identity, previous.epoch,
+                     previous.query, previous.tmdb_id, previous.title) ==
+                    (mode, show_id, identity, epoch, query, tmdb_id, title)):
+                return previous.number
+            self._metadata_job_number += 1
+            job = _MetadataJob(self._metadata_job_number, mode, show_id, identity,
+                               raw, epoch, query, tmdb_id, title)
+            self._metadata_latest_job = job
+            self._metadata_job_pending.clear()
+            self._metadata_job_pending[mode] = job
+            self._start_metadata_worker_locked(mode)
+            return job.number
+
+    def _start_metadata_worker_locked(self, mode):
+        running = self._metadata_job_running.get(mode, 0)
+        # One stale provider search may still be blocked in urllib. A second
+        # bounded search slot permits a new query; bindings are serialized.
+        if self._closing or running >= (2 if mode == "search" else 1):
+            return
+        self._metadata_job_running[mode] = running + 1
+        threading.Thread(target=self._metadata_job_worker, args=(mode,),
+                         name="metadata-" + mode, daemon=True).start()
+
+    @Slot(str, str, result=int)
+    def requestMetadataSearch(self, show_id, query):
+        query = str(query or "").strip()[:200]
+        return self._submit_metadata_job("search", show_id, query=query) if query else 0
+
+    @Slot(str, int, str, result=int)
+    def requestMetadataBind(self, show_id, tmdb_id, title):
+        if tmdb_id <= 0:
+            return 0
+        return self._submit_metadata_job("bind", show_id, tmdb_id=tmdb_id, title=str(title or "").strip()[:200])
+
+    def _metadata_job_worker(self, mode):
+        try:
+            while True:
+                with self._metadata_job_lock:
+                    job = self._metadata_job_pending.pop(mode, None)
+                    if job is None or self._closing:
+                        return
+                error = ""
+                result = None
+                fallback = ("Не удалось выполнить поиск в TMDB" if mode == "search" else
+                            "Не удалось обновить метаданные")
+                try:
+                    if not self._metadata_job_matches(job) or self.tmdb.cache_epoch != job.epoch:
+                        raise ProviderError(tr(fallback))
+                    if mode == "search":
+                        result = self.tmdb.search_titles(
+                            job.query, str(job.raw.get("kind") or "series"),
+                            should_continue=lambda: self._metadata_job_matches(job)
+                            and self.tmdb.cache_epoch == job.epoch)
+                    else:
+                        prepared = self.tmdb.prepare_override(
+                            job.raw, job.tmdb_id, job.title, expected_epoch=job.epoch,
+                            should_continue=lambda: self._metadata_job_matches(job))
+                        self.tmdb.commit_override(prepared, authorize=lambda: self._metadata_job_matches(job))
+                        result = True
+                except ProviderError as exc:
+                    error = str(exc) or tr(fallback)
+                except Exception as exc:
+                    self.logger.warning("metadata job failed (%s)", type(exc).__name__)
+                    error = tr(fallback)
+                with self._metadata_job_lock:
+                    latest = self._metadata_latest_job is job and not self._closing
+                if latest:
+                    try:
+                        self._metadataJobResult.emit(job, result, error)
+                    except RuntimeError:
+                        return
+        finally:
+            # Atomically retire; a request arriving while this thread exits
+            # must not be stranded in the replaceable pending slot.
+            with self._metadata_job_lock:
+                running = self._metadata_job_running[mode] - 1
+                if running:
+                    self._metadata_job_running[mode] = running
+                else:
+                    self._metadata_job_running.pop(mode, None)
+                if mode in self._metadata_job_pending:
+                    self._start_metadata_worker_locked(mode)
+
+    @Slot(object, object, str)
+    def _finish_metadata_job(self, job, result, error):
+        with self._metadata_job_lock:
+            if self._closing or self._metadata_latest_job is not job:
+                return
+            same_title = self._metadata_job_matches(job)
+            self._metadata_latest_job = None
+        if not same_title or self.tmdb.cache_epoch != job.epoch:
+            error = tr("Не удалось выполнить поиск в TMDB" if job.mode == "search" else
+                       "Не удалось обновить метаданные")
+            result = None
+        if job.mode == "search":
+            self.metadataSearchReady.emit(job.number, job.show_id, job.query, result or [], error)
+        else:
+            success = bool(result) and not error
+            if success:
+                self._apply_metadata_bind(job.show_id)
+            self.metadataBindReady.emit(job.number, job.show_id, success, error)
+
+    def _apply_metadata_bind(self, show_id):
+        self._sync_metadata_state(self.tmdb.generation)
+        self._rebuild_views_only()
+        self._refresh_player_view()
+        self._request_show_ratings(show_id)
+        self.toast.emit(tr('Метаданные обновлены'), "success")
+
     @Slot(str, str, result="QVariantList")
     def searchMetadata(self, show_id: str, query: str) -> list[dict[str, Any]]:
         raw = self._built_by_id.get(str(show_id or ""))
@@ -1872,6 +2041,7 @@ class ControlBridge(PlaybackBridge):
         raw = self._built_by_id.get(str(show_id or ""))
         if not isinstance(raw, dict):
             return False
+        self.cancelMetadataRequests()
         try:
             self.tmdb.bind_override(raw, tmdb_id, title)
         except ProviderError as exc:
@@ -1881,11 +2051,7 @@ class ControlBridge(PlaybackBridge):
             self.logger.exception("metadata bind failed")
             self.toast.emit(tr('Не удалось обновить метаданные'), "error")
             return False
-        self._sync_metadata_state(self.tmdb.generation)
-        self._rebuild_views_only()
-        self._refresh_player_view()
-        self._request_show_ratings(show_id)
-        self.toast.emit(tr('Метаданные обновлены'), "success")
+        self._apply_metadata_bind(show_id)
         return True
 
     @Slot(str, str, result=bool)
@@ -1893,6 +2059,7 @@ class ControlBridge(PlaybackBridge):
         raw = self._built_by_id.get(str(show_id or ""))
         if not isinstance(raw, dict):
             return False
+        self.cancelMetadataRequests()
         try:
             self.tmdb.set_override_title(raw, title)
         except ProviderError as exc:
@@ -1913,6 +2080,7 @@ class ControlBridge(PlaybackBridge):
         raw = self._built_by_id.get(str(show_id or ""))
         if not isinstance(raw, dict):
             return False
+        self.cancelMetadataRequests()
         try:
             self.tmdb.clear_override(raw)
         except ProviderError as exc:
@@ -2129,10 +2297,62 @@ class ControlBridge(PlaybackBridge):
             return ""
         return os.path.abspath(os.path.expanduser(text))
 
+    def _backup_quiescent(self) -> bool:
+        # A player with idle playback still holds the whole Lua state in memory.
+        if (self._closing or self._scan_active or self._player_busy or self._command_active
+                or self._pending_commands or self._player_raw.get("running")
+                or self._player_raw.get("connected") or self._deletion):
+            return False
+        manager = self.player_manager
+        if not manager._lock.acquire(blocking=False):
+            return False
+        try:
+            process, ipc = manager._process, manager._ipc
+            return (process is None or process.poll() is not None) and (ipc is None or ipc.closed.is_set())
+        finally:
+            manager._lock.release()
+
+    def _sync_backup_journal(self) -> None:
+        # Never consume unread events against an unbuilt/stale episode index.
+        if self._built is None or self._scan_active:
+            raise BackupBusyError("Wait for the library scan before making a copy")
+        # Include the last playable session and complete ledger lines written
+        # just before mpv closed. Record/progress flags still govern ingestion.
+        self.journal.flush()
+        def cursor():
+            with self.journal.db() as db:
+                return db.execute("SELECT offset,ino,tail FROM ledger_state WHERE path=?",
+                                  (str(self.journal.ledger_path),)).fetchone()
+        for _ in range(32):
+            before = cursor()
+            self.journal.ingest_ledger(self._resolve_watch_time,
+                                       record=bool(self.features.get("record", True)),
+                                       progress=bool(self.features.get("progress", True)))
+            if cursor() == before:
+                return
+        raise ValueError("Too many pending watch-time events; retry after background synchronization")
+
+    def _block_backup_recovery(self, committed=False):
+        # A durable pending marker prevents safe library/ledger writes until
+        # startup reconciliation. Do not flush, terminate an unrelated player,
+        # or continue scanning an uncertain profile in this process.
+        self._closing = True
+        if self._timer is not None:
+            self._timer.stop()
+        if self._reload_timer is not None:
+            self._reload_timer.stop()
+        self.backupRecoveryRequired.emit(bool(committed))
+
     @Slot(str, result=bool)
     def exportBackup(self, path: str) -> bool:
         try:
             self.backups.export(self._local_export_path(path))
+        except BackupBusyError:
+            self.toast.emit(tr("Дождитесь завершения обновления библиотеки перед созданием копии."), "error")
+            return False
+        except BackupRecoveryError as exc:
+            self._block_backup_recovery(exc.committed)
+            return False
         except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
             self.logger.exception("backup export failed")
             self.toast.emit(tr("Не удалось сохранить копию. Проверьте путь и ограничения размера."), "error")
@@ -2144,7 +2364,13 @@ class ControlBridge(PlaybackBridge):
     def previewBackup(self, path):
         try:
             counts = self.backups.preview(self._local_export_path(path))
-        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        except BackupRecoveryError as exc:
+            self._block_backup_recovery(exc.committed)
+            return ""
+        except BackupConflictError as exc:
+            self.toast.emit(tr("В копии {} записей прогресса не соответствуют текущим файлам. Обновите библиотеку и проверьте копию.").format(exc.count), "error")
+            return ""
+        except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
             self.toast.emit(tr("Не удалось прочитать резервную копию"), "error")
             return ""
         return tr("Коллекции: {} · Прогресс: {} · Сеансы: {} · Ручные записи: {}").format(*counts)
@@ -2153,6 +2379,15 @@ class ControlBridge(PlaybackBridge):
     def importBackup(self, path: str) -> bool:
         try:
             self.backups.restore(self._local_export_path(path))
+        except BackupRecoveryError as exc:
+            self._block_backup_recovery(exc.committed)
+            return False
+        except BackupBusyError:
+            self.toast.emit(tr("Закройте все экземпляры mpv и дождитесь завершения обновления библиотеки."), "error")
+            return False
+        except BackupConflictError as exc:
+            self.toast.emit(tr("В копии {} записей прогресса не соответствуют текущим файлам. Обновите библиотеку и проверьте копию.").format(exc.count), "error")
+            return False
         except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
             self.logger.exception("backup import failed")
             self.toast.emit(tr("Не удалось восстановить данные из резервной копии"), "error")
@@ -2161,7 +2396,7 @@ class ControlBridge(PlaybackBridge):
             self._restore_backup_state()
         except Exception:  # noqa: BLE001
             self.logger.exception("backup state apply failed")
-            self.toast.emit(tr("Не удалось применить восстановленные настройки"), "error")
+            self._block_backup_recovery(True)
             return False
         self.toast.emit(tr("Данные восстановлены"), "success")
         return True
@@ -2208,6 +2443,8 @@ class ControlBridge(PlaybackBridge):
         self._history_from = ""
         self._history_to = ""
         self._history_kind = "all"
+        # Do not keep a cached pre-restore JSON snapshot on a failed or delayed read.
+        self.library.invalidate()
         self.tmdb.allow_downloads(features.get("online", True))
         self._check_anime()
         self._apply_style()
@@ -2500,6 +2737,7 @@ class ControlBridge(PlaybackBridge):
         if self._closing:
             return
         self._closing = True
+        self.cancelMetadataRequests()
         with self._title_suggestion_lock:
             self._title_suggestion_number += 1
             self._title_suggestion_pending = None

@@ -17,6 +17,7 @@ mpv/gui/assets/better-mpv-64.png
 mpv/gui/assets/better-mpv.ico
 mpv/gui/assets/better-mpv.png
 mpv/gui/backup.py
+mpv/gui/backup_progress.py
 mpv/gui/backlog.py
 mpv/gui/bridge.py
 mpv/gui/card_links.py

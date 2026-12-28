@@ -7,7 +7,8 @@ Item {
     property var show: ({})
     property bool hovered: false
     objectName: 'poster-card'
-    activeFocusOnTab: true
+    activeFocusOnTab: !!show && !!show.id
+    Accessible.ignored: !show || !show.id
     Accessible.role: Accessible.Button
     Accessible.name: (app.translations['Открыть: '] || 'Открыть: ') + title + (isFinished ? ' · ' + watchedLabel : '')
     Keys.onReturnPressed: activate()

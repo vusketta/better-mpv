@@ -1,8 +1,11 @@
 """BetterMPV v1 snapshots, validation and atomic local backup files. No Qt dependency."""
+from contextlib import closing
 from datetime import datetime
 import hashlib
 import json
 import os
+import sqlite3
+import uuid
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
@@ -13,6 +16,7 @@ from media import normalize_key
 from picture import preferences as picture_preferences
 import card_links
 import backlog
+import backup_progress as bp
 from release_calendar import valid_link
 
 MAX_RECORDS = 50000
@@ -290,13 +294,85 @@ def write_atomic(target, data: bytes) -> None:
         if temp is not None:
             temp.unlink(missing_ok=True)
 
-class BackupStore:
-    """Keep only a fingerprint between preview and confirmation."""
+class BackupConflictError(ValueError):
+    def __init__(self, count):
+        super().__init__(f"{count} progress records do not match current file identities")
+        self.count = count
 
-    def __init__(self, journal):
+
+class BackupRecoveryError(ValueError):
+    """An interrupted restore needs safe recovery before the library is opened."""
+    def __init__(self, message, *, committed=False):
+        super().__init__(message)
+        self.committed = committed
+
+
+class BackupBusyError(ValueError):
+    """The resume files cannot be safely replaced while mpv or a scan is active."""
+
+
+class BackupStore:
+    """Validated interchange snapshot and recoverable local SQL/Lua replacement."""
+
+    def __init__(self, journal, settings=None, guard=None, executable=None, sync_journal=None):
         self.journal = journal
+        self.settings = settings
+        self.guard = guard
+        self.sync_journal = sync_journal
+        self.process_check = lambda: bp.mpv_running(executable or "")
         self.limit = BACKUP_LIMIT
         self._pending = None
+        self.pending_path = self.journal.path.parent / "backup-restore-pending.json"
+        # This runs before the first library scan or Lua progress read.
+        self._recover_if_needed()
+
+    def _primary(self):
+        value = (self.settings or {}).get("resume_state_file")
+        return Path(value).absolute() if value else None
+
+    def _legacy(self):
+        value = (self.settings or {}).get("resume_legacy_state_file")
+        return Path(value).absolute() if value else None
+
+    def _resume_guard(self):
+        target = self._primary()
+        return Path(str(target) + ".bettermpv-restore-pending") if target is not None else None
+
+    def _protected_paths(self):
+        settings = self.settings or {}
+        return [self.journal.path, self.journal.ledger_path, self.pending_path,
+                self._primary(), self._legacy(), self._resume_guard(), settings.get("resume_history_file")]
+
+    def _validate_resume_paths(self):
+        primary, legacy, guard = self._primary(), self._legacy(), self._resume_guard()
+        for path in (primary, legacy, guard):
+            if path is not None and path.is_symlink():
+                raise ValueError("Resume file must not be a symbolic link")
+        for path in (primary, guard):
+            if path is not None and any(bp.same_file(path, other) for other in (
+                    legacy, self.journal.path, self.journal.ledger_path, self.pending_path,
+                    primary if path == guard else guard, (self.settings or {}).get("resume_history_file"))):
+                raise ValueError("Resume file overlaps another profile file")
+        return primary, legacy
+
+    def _read_sources(self):
+        primary, legacy = self._validate_resume_paths()
+        return bp.read_regular(primary), bp.read_regular(legacy)
+
+    def _snapshot(self, sources):
+        with self.journal.db() as db:
+            db.execute("BEGIN")
+            original = snapshot(db)
+            result = dict(original)
+            if self._primary() is not None:
+                result["progress"] = bp.effective_progress(db, *sources, self.settings)
+            return original, result
+
+    def _assert_quiet(self):
+        if self.guard is not None and not self.guard():
+            raise BackupBusyError("Player or library scan is active")
+        if self.process_check():
+            raise BackupBusyError("Close every mpv window before restoring")
 
     def _write(self, target, payload):
         validate_backup(payload)
@@ -308,26 +384,161 @@ class BackupStore:
     def export(self, path):
         if not path:
             raise ValueError("Missing destination")
-        self._write(path, self.journal.backup_data())
+        target = Path(path)
+        recovery_root = (self.journal.path.parent / "backups").resolve()
+        target_real = target.resolve()
+        recovery_destination = any(parent.parent == recovery_root
+                                   and re.fullmatch(r"restore-[a-f0-9]{32}", parent.name)
+                                   for parent in (target_real, *target_real.parents))
+        if (target.is_symlink() or recovery_destination
+                or any(bp.same_file(target, other) for other in self._protected_paths())):
+            raise ValueError("Backup destination overlaps a profile or recovery file")
+        self._recover_if_needed()
+        if self.sync_journal is not None:
+            self.sync_journal()
+        sources = self._read_sources()
+        _, payload = self._snapshot(sources)
+        if sources != self._read_sources():
+            raise ValueError("Resume files changed during export; retry")
+        self._write(path, payload)
 
     def save_before_restore(self, payload):
         folder = self.journal.path.parent / "backups"
         self._write(folder / f"before-restore-{time.time_ns()}.json", payload)
 
     def _read(self, path):
-        with open(path, "rb") as handle:
-            data = handle.read(self.limit + 1)
-        if len(data) > self.limit:
-            raise ValueError("Backup exceeds import limit")
+        data = bp.read_regular(Path(path), limit=self.limit)
+        if data is None:
+            raise ValueError("Backup is missing")
         return data
 
     def preview(self, path):
         self._pending = None
+        self._recover_if_needed()
         data = self._read(path)
         payload = json.loads(data.decode("utf-8-sig"))
         options, progress, sessions, manual = validate_backup(payload)
+        if self._primary() is not None:
+            self._prepare_progress(payload, progress)
         self._pending = (path, hashlib.sha256(data).digest())
         return len(options.get("collections", {})), len(progress), len(sessions), len(manual)
+
+    @staticmethod
+    def _hash(data):
+        return hashlib.sha256(data).hexdigest() if data is not None else None
+
+    def _recovery_folder(self, txid):
+        if not isinstance(txid, str) or not re.fullmatch(r"[a-f0-9]{32}", txid):
+            raise ValueError("Invalid pending backup transaction")
+        root = self.journal.path.parent / "backups"
+        folder = root / ("restore-" + txid)
+        # A previous pending manifest cannot point at an arbitrary directory.
+        if folder.is_symlink() or root.is_symlink():
+            raise ValueError("Unsafe recovery directory")
+        return folder
+
+    def _stage(self, txid, sources, new_state):
+        folder = self._recovery_folder(txid)
+        folder.mkdir(parents=True, exist_ok=False)
+        primary, legacy = sources
+        # The full SQLite copy includes all local state, not only the portable
+        # backup's selected tables. No journal mutations precede this step.
+        with self.journal.db() as db:
+            with closing(sqlite3.connect(folder / "viewing-before.sqlite3")) as dest:
+                db.backup(dest)
+                if dest.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                    raise ValueError("Invalid journal safety copy")
+        if primary is not None:
+            write_atomic(folder / "resume-before.bin", primary)
+        if legacy is not None:
+            write_atomic(folder / "legacy-before.bin", legacy)
+        write_atomic(folder / "resume-after.bin", new_state)
+        ledger_fact, ledger_hash = bp.copy_stable_ledger(self.journal.ledger_path,
+                                                        folder / "watch-time-before.jsonl")
+        marker = dict(version=1, txid=txid, primary=str(self._primary()),
+                      before=self._hash(primary), after=self._hash(new_state),
+                      legacy=self._hash(legacy), ledger=ledger_hash)
+        write_atomic(self.pending_path, json.dumps(marker, ensure_ascii=False).encode("utf-8"))
+        # The Lua script knows the exact state filename even for a custom
+        # profile. Publish this short-lived sibling only after durable recovery.
+        guard = self._resume_guard()
+        if bp.read_regular(guard, limit=128) is not None:
+            raise ValueError("Another resume restore is pending")
+        write_atomic(guard, txid.encode("ascii"))
+        return ledger_fact
+
+    def _replace_resume(self, target, desired):
+        if desired is None:
+            # Only the configured primary file is removed, and only when its
+            # exact known post-restore hash proved it was newly created.
+            target.unlink()
+        else:
+            write_atomic(target, desired)
+
+    def _committed(self, txid):
+        with self.journal.db() as db:
+            row = db.execute("SELECT txid FROM backup_restore_state WHERE singleton=1").fetchone()
+        return bool(row and row[0] == txid)
+
+    def _recover_if_needed(self):
+        guard = self._resume_guard()
+        if (self.pending_path.exists() or self.pending_path.is_symlink()
+                or (guard is not None and (guard.exists() or guard.is_symlink()))):
+            try:
+                self.recover_pending()
+            except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError) as exc:
+                raise BackupRecoveryError("Interrupted restore; recovery files retained") from exc
+
+    def recover_pending(self):
+        """Reconcile a crash between atomic file replace and SQLite COMMIT."""
+        data = bp.read_regular(self.pending_path, limit=65536)
+        guard = self._resume_guard()
+        guard_data = bp.read_regular(guard, limit=128)
+        if data is None:
+            if guard_data is not None:
+                raise ValueError("Unrecognized resume restore marker; safety copies retained")
+            return
+        marker = json.loads(data.decode("utf-8"))
+        if not isinstance(marker, dict) or marker.get("version") != 1:
+            raise ValueError("Invalid pending backup transaction")
+        target, _ = self._validate_resume_paths()
+        if target is None or marker.get("primary") != str(target):
+            raise ValueError("Pending restore belongs to another resume file")
+        txid = marker.get("txid")
+        folder = self._recovery_folder(txid)
+        if guard_data is not None and guard_data != txid.encode("ascii"):
+            raise ValueError("Resume restore marker belongs to another transaction")
+        before = bp.read_regular(folder / "resume-before.bin") if marker.get("before") is not None else None
+        after = bp.read_regular(folder / "resume-after.bin")
+        if after is None or self._hash(before) != marker.get("before") or self._hash(after) != marker.get("after"):
+            raise ValueError("Invalid pending restore safety files")
+        desired, other = (after, before) if self._committed(txid) else (before, after)
+        current = bp.read_regular(target)
+        if current != desired:
+            # An unrelated edit/new playback after a crash is not ours to erase.
+            if current != other:
+                raise ValueError("Resume file changed during interrupted restore; safety copies retained")
+            if self.process_check():
+                raise BackupBusyError("Close every mpv window to recover interrupted restore")
+            self._replace_resume(target, desired)
+            if bp.read_regular(target) != desired:
+                raise ValueError("Could not verify recovered resume file")
+        # Leave the durable manifest until the Lua-side guard is gone. A
+        # failed cleanup must not strand a marker without recovery data.
+        if guard_data is not None:
+            guard.unlink()
+        self.pending_path.unlink()
+
+    def _prepare_progress(self, payload, progress):
+        rows = [dict(path=p, updated=t, position=pos, duration=dur, finished=bool(done),
+                     file_digest=item.get("file_digest"))
+                for item, (p, t, pos, dur, done) in zip(payload["progress"], progress)]
+        with self.journal.db() as db:
+            rows, skipped = bp.prepare_import(db, rows)
+            skipped += bp.stale_library_paths(db, rows, self.settings)
+        if skipped:
+            raise BackupConflictError(skipped)
+        return rows
 
     def restore(self, path):
         pending = self._pending
@@ -335,7 +546,79 @@ class BackupStore:
         if pending and pending != (path, hashlib.sha256(data).digest()):
             raise ValueError("Backup changed after preview")
         payload = json.loads(data.decode("utf-8-sig"))
-        del data  # Release the import buffer before allocating the safety snapshot.
-        counts = self.journal.restore(payload, before_replace=self.save_before_restore)
+        del data
+        _, progress, _, _ = validate_backup(payload)
+        if self._primary() is None:
+            # Existing standalone Journal/BackupStore callers without mpv settings.
+            counts = self.journal.restore(payload, before_replace=self.save_before_restore)
+            self._pending = None
+            return counts
+
+        self._assert_quiet()
+        self._recover_if_needed()
+        rows = self._prepare_progress(payload, progress)
+        if self.sync_journal is not None:
+            self.sync_journal()
+        sources = self._read_sources()
+        original, safety = self._snapshot(sources)
+        payload = dict(payload, progress=rows)
+        validate_backup(payload)
+        new_state = bp.lua_snapshot(rows)
+        if len(new_state) > bp.RESUME_LIMIT:
+            raise ValueError("Restored resume file exceeds size limit")
+        txid = uuid.uuid4().hex
+        cutoff = time.time()
+        ledger_fact = None
+
+        def before_replace(current):
+            # Reject an intervening database change before touching either store.
+            if {k: v for k, v in current.items() if k != "created_at"} != {
+                    k: v for k, v in original.items() if k != "created_at"}:
+                raise ValueError("Journal changed during restore; retry")
+            self.save_before_restore(safety)
+
+        def before_commit():
+            self._assert_quiet()
+            if self._read_sources() != sources or bp.file_fact(self.journal.ledger_path) != ledger_fact:
+                raise ValueError("Playback files changed during restore; retry")
+            with self.journal.db() as db:
+                stale = bp.stale_library_paths(db, rows, self.settings)
+            if stale:
+                raise BackupConflictError(stale)
+            if bp.read_regular(self._resume_guard(), limit=128) != txid.encode("ascii"):
+                raise ValueError("Resume restore guard disappeared")
+            target, _ = self._validate_resume_paths()
+            # Do one last quiet check after validating media and writing the
+            # safety copies (a user might have started a standalone player).
+            self._assert_quiet()
+            self._replace_resume(target, new_state)
+            if bp.read_regular(target) != new_state:
+                raise ValueError("Could not verify restored resume file")
+            self._assert_quiet()
+
+        try:
+            ledger_fact = self._stage(txid, sources, new_state)
+            counts = self.journal.restore(payload, before_replace=before_replace,
+                                          transaction=(txid, cutoff), before_commit=before_commit)
+        except Exception as exc:
+            # The marker decides whether file replacement must be reversed.
+            # If it cannot be reconciled, the running center must stop rather
+            # than merging an uncertain SQL/Lua state.
+            committed = False
+            try:
+                committed = self._committed(txid)
+                self.recover_pending()
+            except Exception as recovery:
+                raise BackupRecoveryError("Restore requires recovery; safety copies retained",
+                                          committed=committed) from recovery
+            if committed:
+                raise BackupRecoveryError("Restore committed; restart required", committed=True) from exc
+            raise
+        try:
+            self.recover_pending()
+        except Exception as exc:
+            raise BackupRecoveryError("Restore committed; recovery cleanup requires restart",
+                                      committed=True) from exc
+        counts["skipped_progress"] = 0
         self._pending = None
         return counts

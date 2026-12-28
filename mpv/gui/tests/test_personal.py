@@ -29,6 +29,8 @@ class PersonalTests(unittest.TestCase):
 
     def open(self):
         app = ControlBridge(str(self.root), str(self.root), logger=logging.getLogger("test"))
+        # Unrelated desktop players cannot share this temporary profile.
+        app.backups.process_check = lambda: False
         self.addCleanup(app.shutdown)
         app.settings["library_roots"] = [str(self.root / "Media")]
         app.tmdb.prefetch = lambda shows: False

@@ -117,6 +117,7 @@ def installed(profile, phase):
                     assert app.languageId == "en"
                     assert app.previewBackup(str(profile / "original.json"))
                     app.setRewind(5)
+                    app.backups.process_check = lambda: False  # disposable profile only
                     assert app.importBackup(str(profile / "original.json"))
                     restored = app.journal.backup_data()
                     restored.pop("created_at")

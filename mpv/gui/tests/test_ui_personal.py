@@ -397,8 +397,11 @@ class PersonalTests(WindowTests):
             QTest.qWait(30)
             self.click(self.find("text", "Найти"))
             self.assertTrue(app.metadataInfo(show_id)["hasOverride"] is False)
-            self.click(self.find("text", "Выбрать"))
-            QTest.qWait(50)
+            self.wait_for(lambda: any(item.objectName() == "metadata-select" and item.isEnabled()
+                                      for item in walk(self.window.contentItem())))
+            QTest.qWait(60)  # Let the asynchronous ListView delegate finish layout.
+            self.click(self.find("objectName", "metadata-select"))
+            self.wait_for(lambda: app.selectedOverview["displayTitle"] == "Правильный сериал")
             self.assertEqual(app.selectedOverview["displayTitle"], "Правильный сериал")
             self.assertEqual(app.selectedOverview["originalTitle"], "Right Show")
             self.assertTrue(app.metadataInfo(show_id)["hasOverride"])

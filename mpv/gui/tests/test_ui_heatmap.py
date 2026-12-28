@@ -19,7 +19,7 @@ class HeatmapWindowTests(WindowTests):
         self.assertTrue(im.save(str(app.tmdb.image_dir / "synthetic-poster.jpg")))
         app.tmdb._meta["shows"][key] = dict(tmdb_id=123, title="Длинное русское название сериала " * 3,
                                             poster_file="synthetic-poster.jpg", season_numbers=[1, 2, 3, 4, 5, 6])
-        app.tmdb._meta["episode_ratings"][key] = {"seasons": {
+        app.tmdb._meta["episode_ratings"][key] = {"tmdb_id": 123, "media_type": "tv", "seasons": {
             str(season): {"roster": {"1": "2020-01-01", "2": "2099-01-01", "999": "2020-01-03"},
                           "episodes": {"1": {"rating": 9.2, "votes": 31, "source": "IMDb"}}}
             for season in range(1, 7)}}

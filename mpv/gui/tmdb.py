@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -188,6 +189,16 @@ def _download_file(url: str, destination: Path, timeout: float = 12.0) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class PreparedOverride:
+    key: str
+    base: str
+    epoch: int
+    revision: int
+    candidate: dict[str, Any]
+    metadata: dict[str, Any]
+
+
 class MetadataService:
     def __init__(self, settings: dict[str, Any], timeout: float = 8.0):
         self.settings = settings
@@ -209,14 +220,16 @@ class MetadataService:
         self._revisions: dict[str, int] = {}
         self._meta: dict[str, Any] = self._load_meta()
         self._overrides: dict[str, dict[str, Any]] = self._load_overrides()
+        self._override_versions: dict[str, int] = {}
         self._worker: threading.Thread | None = None
         self._fetching: set[tuple[int, str]] = set()
         self._failed: dict[str, float] = {}
         self._rating_queue: OrderedDict[tuple[str, int], dict[str, Any]] = OrderedDict()
         self._rating_worker: threading.Thread | None = None
-        self._rating_fetching: dict[tuple[str, int], list[int]] = {}
-        self._rating_failed: dict[tuple[str, int], float] = {}
+        self._rating_fetching: dict[tuple[str, int], dict[str, Any]] = {}
+        self._rating_failed: dict[tuple[str, int], tuple[int, float]] = {}
         self._rating_pending: dict[str, dict[str, Any]] = {}
+        self._rating_revisions: dict[str, int] = {}
         self.last_error: str | None = None
         self.generation = 0  # растёт после каждого успешного обновления метаданных
 
@@ -284,7 +297,7 @@ class MetadataService:
         except (OSError, ValueError, RecursionError):
             return {}
 
-    def _save_overrides(self) -> None:
+    def _save_overrides(self, *, strict=False) -> None:
         try:
             self.control_dir.mkdir(parents=True, exist_ok=True)
             tmp = self.overrides_path.with_suffix(".json.tmp")
@@ -293,7 +306,8 @@ class MetadataService:
                           ensure_ascii=False, separators=(",", ":"))
             os.replace(tmp, self.overrides_path)
         except OSError:
-            pass
+            if strict:
+                raise
 
     def _token(self) -> str:
         return read_token_file(self.token_file)
@@ -400,13 +414,68 @@ class MetadataService:
     def _recently_failed(self, key: str, now: float) -> bool:
         return now - self._failed.get(key, 0.0) < RETRY_AFTER_FAILURE
 
-    def _rating_entry_locked(self, key: str) -> dict[str, Any] | None:
+    @staticmethod
+    def _tv_identity(entry: Any) -> int:
+        # Legacy episode cache entries have no media_type, but do have a TV id.
+        if not isinstance(entry, dict) or entry.get("media_type", "tv") != "tv":
+            return 0
+        return max(0, parse_int(entry.get("tmdb_id"), 0))
+
+    def _rating_entry_locked(self, key: str, tmdb_id: int = 0) -> dict[str, Any] | None:
         ratings = self._meta.get("episode_ratings")
         entry = ratings.get(key) if isinstance(ratings, dict) else None
-        return entry if isinstance(entry, dict) else None
+        identity = self._tv_identity(entry)
+        return entry if identity and (not tmdb_id or identity == tmdb_id) else None
 
-    def _rating_season_locked(self, key: str, season: int) -> dict[str, Any] | None:
-        entry = self._rating_entry_locked(key)
+    def _rating_identity_locked(self, key: str, show: dict[str, Any] | None) -> int:
+        if show is not None and show.get("kind") == "movie":
+            return 0
+        pinned = (self._pinned_id_locked(show) if show is not None else
+                  max(0, parse_int((self._overrides.get(key.removeprefix("en:")) or {}).get("tmdb_id"), 0)))
+        if pinned:
+            return pinned
+        other = self._other_language_key(key)
+        for cache_key in (key, other):
+            identity = self._tv_identity(self._meta["shows"].get(cache_key))
+            if identity:
+                return identity
+        # A standalone, previously verified rating cache remains useful offline
+        # when neither locale has a show metadata entry.
+        return (self._tv_identity(self._rating_entry_locked(key))
+                or self._tv_identity(self._rating_entry_locked(other)))
+
+    def _rating_revision_locked(self, key: str) -> int:
+        return self._rating_revisions.get(key.removeprefix("en:"), 0)
+
+    def _invalidate_show_ratings_locked(self, key: str, *, keep_pending=False, keep_id=0) -> bool:
+        """Invalidate only this show's two locales, never unrelated workers."""
+        base = key.removeprefix("en:")
+        self._rating_revisions[base] = self._rating_revision_locked(key) + 1
+        keys = {base, self._other_language_key(base)}
+        ratings = self._meta["episode_ratings"]
+        changed = False
+        for cache_key in keys:
+            if cache_key in ratings and (not keep_id or self._tv_identity(ratings[cache_key]) != keep_id):
+                ratings.pop(cache_key, None)
+                changed = True
+            if not keep_pending:
+                self._rating_pending.pop(cache_key, None)
+        for table in (self._rating_queue, self._rating_fetching, self._rating_failed):
+            for token in list(table):
+                if token[0] in keys:
+                    table.pop(token, None)
+        return changed
+
+    def _rating_request_current_locked(self, key: str, meta: dict[str, Any], epoch: int) -> bool:
+        if epoch != self._epoch or meta["revision"] != self._rating_revision_locked(key):
+            return False
+        identity = self._rating_identity_locked(key, meta.get("show"))
+        return identity == meta["tmdb_id"] or (not identity and meta.get("mapping_only", False))
+
+    def _rating_season_locked(self, key: str, season: int, tmdb_id: int) -> dict[str, Any] | None:
+        if not tmdb_id:
+            return None
+        entry = self._rating_entry_locked(key, tmdb_id)
         seasons = entry.get("seasons") if isinstance(entry, dict) else None
         item = seasons.get(str(int(season))) if isinstance(seasons, dict) else None
         return item if isinstance(item, dict) else None
@@ -414,8 +483,15 @@ class MetadataService:
     def _omdb_key(self) -> str:
         return read_omdb_key(self.token_file)
 
-    def _rating_needs_refresh_locked(self, key: str, season: int, now: float, local: list[int]) -> bool:
-        item = self._rating_season_locked(key, season)
+    def _rating_season_for_show_locked(self, key, show, season):
+        identity = self._rating_identity_locked(key, show)
+        item = (self._rating_season_locked(key, season, identity)
+                or self._rating_season_locked(self._other_language_key(key), season, identity))
+        return item
+
+    def _rating_needs_refresh_locked(self, key: str, season: int, now: float, local: list[int], tmdb_id: int) -> bool:
+        # Refresh the requested locale, not the fallback locale's episode titles.
+        item = self._rating_season_locked(key, season, tmdb_id)
         if item is None:
             return True
         checked = item.get("stills_for", item.get("local_episodes"))
@@ -593,7 +669,7 @@ class MetadataService:
         next_page = page + 1 if page < min(500, parse_int(data.get("total_pages"), 1)) else 0
         return cards, next_page
 
-    def search_titles(self, query: str, kind: str = "series") -> list[dict[str, Any]]:
+    def search_titles(self, query: str, kind: str = "series", *, should_continue=None) -> list[dict[str, Any]]:
         query = str(query or "").strip()
         if not query:
             return []
@@ -607,12 +683,16 @@ class MetadataService:
         errors: list[str] = []
         languages = [self.locale, "ru-RU" if self.language == "en" else "en-US"]
         for language in languages:
+            if should_continue is not None and not should_continue():
+                return []
             params = urllib.parse.urlencode({"query": query, "language": language, "include_adult": "false"})
             try:
                 data = http_json(f"{TMDB_BASE}/search/{category}?{params}", headers, timeout=self.timeout)
             except ProviderError as exc:
                 errors.append(str(exc))
                 continue
+            if should_continue is not None and not should_continue():
+                return []
             for item in data.get("results") or []:
                 if not isinstance(item, dict):
                     continue
@@ -640,52 +720,72 @@ class MetadataService:
             raise ProviderError(errors[-1] or tr('Не удалось выполнить поиск в TMDB'))
         return results
 
-    def bind_override(self, show: dict[str, Any], tmdb_id: int, title: str = "") -> dict[str, Any]:
+    def prepare_override(self, show, tmdb_id, title="", *, expected_epoch=None, should_continue=None):
+        """Fetch a candidate without publishing an override or metadata."""
         tmdb_id = parse_int(tmdb_id, 0)
         if tmdb_id <= 0:
             raise ProviderError(tr('Выберите результат поиска TMDB'))
-        key = self.cache_key(show)
-        override_key = self._base_key(show)
         title = str(title or "").strip()
-        token = self._token()
-        if not token:
-            raise ProviderError(tr('Токен TMDB не найден'))
-        category = "movie" if show.get("kind") == "movie" else "tv"
         with self._lock:
             epoch = self._epoch
-            previous = dict(self._overrides[override_key]) if override_key in self._overrides else None
-            candidate = {"tmdb_id": tmdb_id, "title": title}
-            self._overrides[override_key] = candidate
+            if expected_epoch is not None and expected_epoch != epoch:
+                raise ProviderError(tr('Не удалось применить привязку TMDB'))
+            key = self.cache_key(show)
+            base = self._base_key(show)
+            revision = self._override_versions.get(base, 0)
+        if not key:
+            raise ProviderError(tr('Не удалось применить привязку TMDB'))
+        if not self._token():
+            raise ProviderError(tr('Токен TMDB не найден'))
+        candidate = {"tmdb_id": tmdb_id, "title": title}
         try:
-            if self._fetch_details(tmdb_id, token, category) is None:
-                raise ProviderError(tr('Не удалось получить данные выбранного тайтла в TMDB'))
-            result = self._fetch_metadata(show, epoch)
-            if not self._matches_pin(show, result, tmdb_id):
-                raise ProviderError(tr('Не удалось загрузить метаданные из TMDB'))
+            # One details fetch, including translations for anime. Never set
+            # a temporary pin visible to the catalogue or a competing worker.
+            result = self._fetch_metadata(show, epoch, candidate, should_continue)
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError(tr('Не удалось загрузить метаданные из TMDB')) from exc
+        if not self._matches_pin(show, result, tmdb_id):
+            raise ProviderError(tr('Не удалось загрузить метаданные из TMDB'))
+        return PreparedOverride(key, base, epoch, revision, candidate, result)
+
+    def commit_override(self, prepared: PreparedOverride, *, authorize=None) -> dict[str, Any]:
+        """Publish the complete candidate at a single fenced commit point."""
+        key, base, epoch = prepared.key, prepared.base, prepared.epoch
+        result, candidate = prepared.metadata, prepared.candidate
+        try:
             with self._disk_lock, self._lock:
-                if epoch != self._epoch or self._overrides.get(override_key) is not candidate:
+                if (epoch != self._epoch or self._override_versions.get(base, 0) != prepared.revision
+                        or (authorize is not None and not authorize())):
                     raise ProviderError(tr('Не удалось применить привязку TMDB'))
+                previous = self._overrides.get(base)
+                self._overrides[base] = candidate
+                try:
+                    self._save_overrides(strict=True)
+                except OSError:
+                    if previous is None:
+                        self._overrides.pop(base, None)
+                    else:
+                        self._overrides[base] = previous
+                    raise
+                self._override_versions[base] = prepared.revision + 1
                 self._meta["shows"][key] = result
-                self._meta["episode_ratings"].pop(key, None)
+                self._invalidate_show_ratings_locked(key, keep_pending=True, keep_id=candidate["tmdb_id"])
                 self.generation += 1
                 self._revisions[key] = self.generation
-                self._save_overrides()
                 self._pending_writes += 1
             self.flush_cache()
             self._activate_pending_ratings(key, result.get("tmdb_id"))
             return dict(result)
+        except ProviderError:
+            raise
         except Exception as exc:
-            with self._lock:
-                # A cancelled bind must not undo a newer reset or override.
-                if self._overrides.get(override_key) is candidate:
-                    if previous is None:
-                        self._overrides.pop(override_key, None)
-                    else:
-                        self._overrides[override_key] = previous
-                    self._save_overrides()
-            if isinstance(exc, ProviderError):
-                raise
             raise ProviderError(tr('Не удалось применить привязку TMDB')) from exc
+
+    def bind_override(self, show: dict[str, Any], tmdb_id: int, title: str = "") -> dict[str, Any]:
+        """Synchronous API retained for direct callers; GUI uses the same transaction on a worker."""
+        return self.commit_override(self.prepare_override(show, tmdb_id, title))
 
     def set_override_title(self, show: dict[str, Any], title: str) -> dict[str, Any]:
         key = self.cache_key(show)
@@ -698,6 +798,7 @@ class MetadataService:
                 self._overrides[override_key] = {"tmdb_id": tmdb_id, "title": title}
             else:
                 self._overrides.pop(override_key, None)
+            self._override_versions[override_key] = self._override_versions.get(override_key, 0) + 1
             self._save_overrides()
             self.generation += 1
             self._revisions[key] = self.generation
@@ -708,15 +809,16 @@ class MetadataService:
         changed = False
         removed = False
         with self._lock:
-            removed = self._overrides.pop(self._base_key(show), None) is not None
+            base = self._base_key(show)
+            removed = self._overrides.pop(base, None) is not None
+            # Even a reset with no existing pin invalidates in-flight candidates.
+            self._override_versions[base] = self._override_versions.get(base, 0) + 1
             changed = removed
             for cache_key in (key, self._other_language_key(key)):
                 if cache_key in self._meta["shows"]:
                     self._meta["shows"].pop(cache_key, None)
                     changed = True
-                if cache_key in self._meta["episode_ratings"]:
-                    self._meta["episode_ratings"].pop(cache_key, None)
-                    changed = True
+            changed = self._invalidate_show_ratings_locked(key) or changed
             self._save_overrides()
             if not changed:
                 return False
@@ -825,14 +927,8 @@ class MetadataService:
 
     def _tmdb_id_for(self, key: str, show: dict[str, Any] | None = None) -> int:
         with self._lock:
-            show_entry = self._meta["shows"].get(key)
-            if isinstance(show_entry, dict):
-                tmdb_id = parse_int(show_entry.get("tmdb_id"), 0)
-                if tmdb_id > 0:
-                    return tmdb_id
-            entry = self._rating_entry_locked(key)
-            tmdb_id = parse_int(entry.get("tmdb_id"), 0) if entry else 0
-            if tmdb_id > 0:
+            tmdb_id = self._rating_identity_locked(key, show)
+            if tmdb_id:
                 return tmdb_id
         if show is not None:
             mapping = self._mapping_for(show) or {}
@@ -855,8 +951,7 @@ class MetadataService:
         if season_number < 0 or episode_number <= 0:
             return None
         with self._lock:
-            item = (self._rating_season_locked(key, season_number)
-                    or self._rating_season_locked(self._other_language_key(key), season_number))
+            item = self._rating_season_for_show_locked(key, show, season_number)
             episodes = item.get("episodes") if isinstance(item, dict) else None
             raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
             if not isinstance(raw, dict):
@@ -872,11 +967,14 @@ class MetadataService:
         """Cached episode facts, without I/O, titles or still images."""
         key = self.cache_key(show)
         with self._lock:
-            item = (self._rating_season_locked(key, season)
-                    or self._rating_season_locked(self._other_language_key(key), season))
+            item = self._rating_season_for_show_locked(key, show, season)
             if not isinstance(item, dict):
-                return {"episodes": {}, "pending": ((key, season) in self._rating_fetching
-                        or (key, season) in self._rating_queue)}
+                identity = self._rating_identity_locked(key, show)
+                pending = any(meta and meta["tmdb_id"] == identity
+                              and self._rating_request_current_locked(key, meta, self._epoch)
+                              for meta in (self._rating_fetching.get((key, season)),
+                                           self._rating_queue.get((key, season))))
+                return {"episodes": {}, "pending": pending}
             raw_episodes = item.get("episodes") or {}
             if not isinstance(raw_episodes, dict):
                 raw_episodes = {}
@@ -910,8 +1008,7 @@ class MetadataService:
         if season_number < 0 or episode_number <= 0:
             return ""
         with self._lock:
-            item = (self._rating_season_locked(key, season_number)
-                    or self._rating_season_locked(self._other_language_key(key), season_number))
+            item = self._rating_season_for_show_locked(key, show, season_number)
             episodes = item.get("episodes") if isinstance(item, dict) else None
             raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
             title = raw.get("title") if isinstance(raw, dict) else ""
@@ -931,8 +1028,7 @@ class MetadataService:
         if season_number < 0 or episode_number <= 0:
             return None
         with self._lock:
-            item = (self._rating_season_locked(key, season_number)
-                    or self._rating_season_locked(self._other_language_key(key), season_number))
+            item = self._rating_season_for_show_locked(key, show, season_number)
             episodes = item.get("episodes") if isinstance(item, dict) else None
             raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
             filename = os.path.basename(str(raw.get("still") or "")) if isinstance(raw, dict) else ""
@@ -966,15 +1062,18 @@ class MetadataService:
             return text
         return ""
 
-    def _show_title_for_ratings(self, key: str, show: dict[str, Any] | None = None) -> str:
+    def _show_title_for_ratings(self, key: str, show: dict[str, Any] | None, tmdb_id: int) -> str:
         with self._lock:
-            entry = self._meta["shows"].get(key)
-            if isinstance(entry, dict):
-                title = str(entry.get("original_title") or entry.get("title") or "").strip()
-                if title:
-                    return title
-        if show is not None:
-            return str(show.get("title") or show.get("folder") or "").strip()
+            for cache_key in (key, self._other_language_key(key)):
+                entry = self._meta["shows"].get(cache_key)
+                if tmdb_id and self._tv_identity(entry) == tmdb_id:
+                    title = str(entry.get("original_title") or entry.get("title") or "").strip()
+                    if title:
+                        return title
+            # An old filename/display title is not proof of the newly pinned
+            # series' IMDb identity. Use TMDB external_ids until details arrive.
+            if show is not None and not self._pinned_id_locked(show):
+                return str(show.get("title") or show.get("folder") or "").strip()
         return ""
 
     def request_episode_ratings(
@@ -985,27 +1084,23 @@ class MetadataService:
             return False
         if not self._downloads:
             return False
-        key = self.cache_key(show)
         seasons_list = self._season_list(seasons)
-        if not key or not seasons_list:
+        if not seasons_list or (not self._omdb_key() and not self._token()):
             return False
-        if not self._omdb_key() and not self._token():
-            return False
-        tmdb_id = self._tmdb_id_for(key, show)
         local_map = self._local_episode_map(show)
-        title = self._show_title_for_ratings(key, show)
         now = time.time()
         with self._lock:
-            if not self._downloads:
+            key = self.cache_key(show)
+            if not self._downloads or not key:
                 return False
+            tmdb_id = self._tmdb_id_for(key, show)
+            title = self._show_title_for_ratings(key, show, tmdb_id)
             if tmdb_id <= 0:
                 pending = self._rating_pending.get(key)
                 if not isinstance(pending, dict):
-                    pending = {"seasons": set(), "episodes": {}, "title": title}
+                    pending = {"seasons": set(), "episodes": {}, "show": show}
                     self._rating_pending[key] = pending
                 pending.setdefault("seasons", set()).update(seasons_list)
-                if title and not pending.get("title"):
-                    pending["title"] = title
                 episodes = pending.setdefault("episodes", {})
                 for season in seasons_list:
                     if local_map.get(season):
@@ -1013,37 +1108,44 @@ class MetadataService:
                 return False
             return self._queue_ratings_locked(
                 key, tmdb_id, seasons_list, now=now, priority=priority, force=force,
-                local_map=local_map, title=title,
+                local_map=local_map, title=title, show=show,
             )
 
     def _queue_ratings_locked(
         self, key: str, tmdb_id: int, seasons: list[int], *, now: float,
         priority: bool = False, force: bool = False,
         local_map: dict[int, list[int]] | None = None,
-        title: str = "",
+        title: str = "", show: dict[str, Any] | None = None,
     ) -> bool:
         queued = False
         local_map = local_map or {}
+        revision = self._rating_revision_locked(key)
+        mapping_only = not self._rating_identity_locked(key, show)
         for raw_season in seasons:
             season = int(raw_season)
             local = list(local_map.get(season) or [])
             if not force:
-                if not self._rating_needs_refresh_locked(key, season, now, local):
+                if not self._rating_needs_refresh_locked(key, season, now, local, tmdb_id):
                     continue
-                if now - self._rating_failed.get((key, season), 0.0) < RATING_RETRY_AFTER_FAILURE:
+                failed_id, failed_at = self._rating_failed.get((key, season), (0, 0.0))
+                if failed_id == tmdb_id and now - failed_at < RATING_RETRY_AFTER_FAILURE:
                     continue
             token_key = (key, season)
             active = self._rating_fetching.get(token_key)
-            if active is not None and set(local).issubset(active):
+            if (active and active["revision"] == revision and active["tmdb_id"] == tmdb_id
+                    and set(local).issubset(active["local_episodes"])):
                 continue
             pending = self._rating_queue.get(token_key)
-            if not local and pending and pending["tmdb_id"] == tmdb_id:
+            if not local and pending and pending["tmdb_id"] == tmdb_id and pending["revision"] == revision:
                 # A roster-only request must not discard queued local stills.
                 local = pending["local_episodes"]
             self._rating_queue[token_key] = {
                 "tmdb_id": int(tmdb_id),
                 "local_episodes": local,
                 "title": title,
+                "revision": revision,
+                "show": show,
+                "mapping_only": mapping_only,
             }
             if priority:
                 self._rating_queue.move_to_end(token_key, last=False)
@@ -1060,20 +1162,20 @@ class MetadataService:
         if resolved <= 0:
             return
         with self._lock:
-            pending = self._rating_pending.pop(key, None)
+            pending = self._rating_pending.get(key)
             if not isinstance(pending, dict):
                 return
+            show = pending.get("show")
+            if self._rating_identity_locked(key, show) != resolved:
+                return
+            self._rating_pending.pop(key, None)
             seasons = sorted(pending.get("seasons") or [])
             if not seasons:
                 return
             local_map = pending.get("episodes") or {}
-            title = str(pending.get("title") or "")
-            if not title:
-                entry = self._meta["shows"].get(key)
-                if isinstance(entry, dict):
-                    title = str(entry.get("original_title") or entry.get("title") or "").strip()
+            title = self._show_title_for_ratings(key, show, resolved)
             self._queue_ratings_locked(
-                key, resolved, seasons, now=time.time(), local_map=local_map, title=title,
+                key, resolved, seasons, now=time.time(), local_map=local_map, title=title, show=show,
             )
 
     def _rating_worker_main(self) -> None:
@@ -1083,8 +1185,10 @@ class MetadataService:
                     self._rating_worker = None
                     return
                 (key, season), meta = self._rating_queue.popitem(last=False)
-                self._rating_fetching[key, season] = meta["local_episodes"]
                 epoch = self._epoch
+                if not self._rating_request_current_locked(key, meta, epoch):
+                    continue
+                self._rating_fetching[key, season] = meta
             result = None
             try:
                 result = self._fetch_combined_episode_ratings(key, season, meta, epoch)
@@ -1096,8 +1200,12 @@ class MetadataService:
 
     def _resolve_imdb_id(self, key: str, tmdb_id: int, title: str, token_tmdb: str, omdb_key: str) -> str:
         with self._lock:
-            entry = self._rating_entry_locked(key)
-            cached = self._valid_imdb_id(entry.get("imdb_id")) if entry else ""
+            cached = ""
+            for cache_key in (key, self._other_language_key(key)):
+                entry = self._rating_entry_locked(cache_key, tmdb_id)
+                cached = self._valid_imdb_id(entry.get("imdb_id")) if entry else ""
+                if cached:
+                    break
         if cached:
             return cached
         if tmdb_id > 0 and token_tmdb:
@@ -1108,7 +1216,7 @@ class MetadataService:
                 )
             except ProviderError:
                 data = None
-            if isinstance(data, dict):
+            if isinstance(data, dict) and ("id" not in data or parse_int(data.get("id"), 0) == tmdb_id):
                 imdb = self._valid_imdb_id(data.get("imdb_id"))
                 if imdb:
                     return imdb
@@ -1268,6 +1376,12 @@ class MetadataService:
     def _fetch_combined_episode_ratings(
         self, key: str, season: int, meta: dict[str, Any], epoch: int,
     ) -> dict[str, Any] | None:
+        def current():
+            with self._lock:
+                return self._rating_request_current_locked(key, meta, epoch)
+
+        if not current():
+            return None
         token_tmdb = self._token()
         omdb_key = self._omdb_key()
         tmdb_id = parse_int(meta.get("tmdb_id"), 0)
@@ -1277,20 +1391,20 @@ class MetadataService:
         omdb_result = None
         if omdb_key:
             imdb_id = self._resolve_imdb_id(key, tmdb_id, title, token_tmdb, omdb_key)
-            if imdb_id and epoch == self._epoch:
+            if imdb_id and current():
                 omdb_result = self._fetch_omdb_ratings(imdb_id, season, omdb_key)
-        if epoch != self._epoch:
+        if not current():
             return None
         tmdb_data = None
         if tmdb_id > 0 and token_tmdb:
             result = self._fetch_episode_ratings(tmdb_id, season, epoch)
-            if epoch != self._epoch:
+            if not current():
                 return None
             if isinstance(result, dict):
                 tmdb_data = result
         stills = (self._collect_stills(tmdb_id, season, tmdb_data.get("episodes") or {}, epoch, local_episodes)
                   if tmdb_data is not None and local_episodes else {})
-        if epoch != self._epoch:
+        if not current():
             return None
         if omdb_result is not None or tmdb_data is not None:
             return merge_ratings(omdb_result, tmdb_data, imdb_id=imdb_id, stills=stills,
@@ -1305,11 +1419,12 @@ class MetadataService:
     ) -> bool:
         with self._disk_lock:
             with self._lock:
-                self._rating_fetching.pop((key, season), None)
-                if self._epoch != epoch:
+                if self._rating_fetching.get((key, season)) is meta:
+                    self._rating_fetching.pop((key, season), None)
+                if not self._rating_request_current_locked(key, meta, epoch):
                     return False
                 if result is None:
-                    self._rating_failed[(key, season)] = time.time()
+                    self._rating_failed[(key, season)] = (meta["tmdb_id"], time.time())
                     if not self.last_error:
                         self.last_error = "ratings_failed"
                     return False
@@ -1317,17 +1432,19 @@ class MetadataService:
                 if not isinstance(ratings, dict):
                     ratings = {}
                     self._meta["episode_ratings"] = ratings
+                tmdb_id = int(meta["tmdb_id"])
                 show_ratings = ratings.get(key)
-                if not isinstance(show_ratings, dict):
+                if self._tv_identity(show_ratings) != tmdb_id:
+                    # Do not keep seasons, IMDb ids or a previous roster from
+                    # another show's data when the provider identity changes.
                     show_ratings = {}
                     ratings[key] = show_ratings
                 seasons = show_ratings.get("seasons")
                 if not isinstance(seasons, dict):
                     seasons = {}
                     show_ratings["seasons"] = seasons
-                tmdb_id = parse_int(meta.get("tmdb_id"), 0)
-                if tmdb_id > 0:
-                    show_ratings["tmdb_id"] = tmdb_id
+                show_ratings["tmdb_id"] = tmdb_id
+                show_ratings["media_type"] = "tv"
                 imdb_id = self._valid_imdb_id(result.get("imdb_id"))
                 if imdb_id:
                     show_ratings["imdb_id"] = imdb_id
@@ -1428,7 +1545,12 @@ class MetadataService:
                 os.replace(image, self.image_dir / filename)
                 return True
 
-    def _fetch_metadata(self, show: dict[str, Any], epoch: int) -> dict[str, Any] | None:
+    def _fetch_metadata(self, show: dict[str, Any], epoch: int, explicit_override=None,
+                        should_continue=None) -> dict[str, Any] | None:
+        def current():
+            return epoch == self._epoch and (should_continue is None or should_continue())
+        if not current():
+            return None
         token = self._token()
         if not token:
             self.last_error = "no_token"
@@ -1437,7 +1559,8 @@ class MetadataService:
         movie = show.get("kind") == "movie"
         category = "movie" if movie else "tv"
         with self._lock:
-            manual = dict(self._overrides.get(self._base_key(show)) or {})
+            manual = dict(explicit_override if explicit_override is not None else
+                          self._overrides.get(self._base_key(show)) or {})
         tmdb_id = max(0, parse_int(manual.get("tmdb_id"), 0))
         if not tmdb_id:
             tmdb_id = card_links.pick_identity(show)
@@ -1466,11 +1589,15 @@ class MetadataService:
             self.last_error = "no_match"
             return None
 
+        if not current():
+            return None
         anime = show.get("kind") == "anime"
         details = (self._fetch_details(tmdb_id, token, category, translations=True) if anime else
                    self._fetch_details(tmdb_id, token, category))
         if details is None:
             self.last_error = "details_failed"
+            return None
+        if not current():
             return None
 
         self.image_dir.mkdir(parents=True, exist_ok=True)
@@ -1484,9 +1611,13 @@ class MetadataService:
         poster_ok = (self.image_dir / poster_file).is_file()
         if not poster_ok and poster_path:
             poster_ok = self._download_image(f"{IMAGE_BASE}/w500{poster_path}", poster_file, epoch)
+        if not current():
+            return None
         backdrop_ok = (self.image_dir / backdrop_file).is_file()
         if not backdrop_ok and backdrop_path:
             backdrop_ok = self._download_image(f"{IMAGE_BASE}/w1280{backdrop_path}", backdrop_file, epoch)
+        if not current():
+            return None
 
         if movie:
             details = dict(details, name=details.get("title"), original_name=details.get("original_title"),
@@ -1532,10 +1663,10 @@ class MetadataService:
                 if not complete:
                     result["search_titles_retry_at"] = int(time.time()) + 86400
             if series_status.ongoing(result) or series_status.ongoing(old):
-                result["schedule"] = self._schedule(result, old, token, epoch)
-        return result
+                result["schedule"] = self._schedule(result, old, token, epoch, should_continue)
+        return result if current() else None
 
-    def _schedule(self, meta, old, token, epoch):
+    def _schedule(self, meta, old, token, epoch, should_continue=None):
         # Only the seasons around the current release, including a season boundary.
         seasons = {meta.get("last_season"), meta.get("next_season")} - {None, 0}
         if not seasons and meta.get("seasons"):
@@ -1544,7 +1675,8 @@ class MetadataService:
             return old.get("schedule", {})
         schedule = {}
         for season in sorted(seasons):
-            if epoch != self._epoch or not self._downloads:
+            if (epoch != self._epoch or not self._downloads
+                    or (should_continue is not None and not should_continue())):
                 return old.get("schedule", {})
             url = f"{TMDB_BASE}/tv/{meta['tmdb_id']}/season/{season}"
             try:
@@ -1629,6 +1761,7 @@ class MetadataService:
         self._rating_fetching.clear()
         self._rating_failed.clear()
         self._rating_pending.clear()
+        self._rating_revisions.clear()
 
     def clear_cache(self) -> None:
         with self._disk_lock:

@@ -34,7 +34,7 @@ except (AttributeError, OSError):
 
 from PySide6.QtCore import QDir, QLockFile, QLibraryInfo, QLocale, QTimer, QTranslator, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QIcon  # noqa: E402
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon  # noqa: E402
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine  # noqa: E402
 from PySide6.QtQuick import QQuickWindow  # noqa: E402
@@ -44,6 +44,7 @@ import i18n
 from i18n import tr
 from config import default_state_dir
 from bridge import ControlBridge  # noqa: E402
+from backup import BackupRecoveryError  # noqa: E402
 from player import EXTERNAL_IPC_PIPE  # noqa: E402
 
 SERVER_NAME = "better_mpv_control_center_native_v1"
@@ -184,15 +185,31 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
         if translator.load("qtbase_ru", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
             app.installTranslator(translator)
 
-    bridge = ControlBridge(
-        config_dir=args.config_dir,
-        state_dir=args.state_dir,
-        mpv_exe=args.mpv_exe,
-        extra_args=args.mpv_arg,
-        external_pipe=EXTERNAL_IPC_PIPE,
-    )
+    try:
+        bridge = ControlBridge(
+            config_dir=args.config_dir,
+            state_dir=args.state_dir,
+            mpv_exe=args.mpv_exe,
+            extra_args=args.mpv_arg,
+            external_pipe=EXTERNAL_IPC_PIPE,
+        )
+    except BackupRecoveryError:
+        QMessageBox.critical(None, APP_NAME, tr(
+            "Незавершённое восстановление. Закройте все экземпляры mpv и запустите BetterMPV снова. "
+            "Если ошибка повторится, исходные файлы сохранены в control_center/backups/restore-*."
+        ))
+        return 1
     bridge.enable_async_commands()
     bridge.enable_async_scans()
+
+    def backup_recovery_required(committed):
+        detail = tr("Данные из копии применены, но для безопасного завершения требуется перезапуск.") if committed else tr(
+            "Незавершённое восстановление. Исходные файлы сохранены в control_center/backups/restore-*.")
+        QMessageBox.critical(None, APP_NAME, detail + "\n" + tr(
+            "Закройте все экземпляры mpv и запустите BetterMPV снова."))
+        app.quit()
+
+    bridge.backupRecoveryRequired.connect(backup_recovery_required)
     bridge.logger.info("native control center starting (config=%s, state=%s)",
                        bridge.settings["config_dir"], bridge.settings["state_dir"])
 
