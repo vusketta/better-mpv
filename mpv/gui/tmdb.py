@@ -18,6 +18,7 @@ import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,9 @@ from config import parse_float, parse_int
 TMDB_BASE = "https://api.themoviedb.org/3"
 IMAGE_BASE = "https://image.tmdb.org/t/p"
 OMDB_BASE = "https://www.omdbapi.com/"
-
+JSON_LIMIT = 8 * 1024 * 1024
+IMAGE_LIMIT = 12 * 1024 * 1024
+CACHE_BATCH_SIZE = 25
 CACHE_TTL = 30 * 24 * 3600
 RETRY_AFTER_FAILURE = 5 * 60
 RATING_RETRY_AFTER_FAILURE = 30 * 60
@@ -139,14 +142,17 @@ def http_json(url: str, headers: dict[str, str] | None = None, timeout: float = 
     request = urllib.request.Request(url, headers=req_headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8", "replace")
-            return json.loads(body)
+            body = response.read(JSON_LIMIT + 1)
+            if len(body) > JSON_LIMIT:
+                raise ProviderError("JSON response too large")
+            return json.loads(body.decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
-        raise ProviderError(f"HTTP {exc.code}") from exc
+        exc.close()
+        raise ProviderError(f"HTTP {exc.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise ProviderError(f"network error: {type(exc).__name__}") from exc
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise ProviderError("invalid JSON") from exc
+        raise ProviderError(f"network error: {type(exc).__name__}") from None
+    except (ValueError, RecursionError):
+        raise ProviderError("invalid JSON") from None
 
 
 def _download_file(url: str, destination: Path, timeout: float = 12.0) -> bool:
@@ -154,18 +160,8 @@ def _download_file(url: str, destination: Path, timeout: float = 12.0) -> bool:
     tmp = destination.with_suffix(destination.suffix + ".tmp")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = response.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > 12 * 1024 * 1024:
-                    return False
-                chunks.append(chunk)
-        data = b"".join(chunks)
-        if not data:
+            data = response.read(IMAGE_LIMIT + 1)
+        if not data or len(data) > IMAGE_LIMIT:
             return False
         destination.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "wb") as handle:
@@ -195,6 +191,7 @@ class MetadataService:
         self.token_file = settings.get("intro_token_file") or ""
         self._lock = threading.RLock()
         self._disk_lock = threading.Lock()
+        self._pending_writes = 0
         self._epoch = 0
         self._queued: dict[str, dict[str, Any]] = {}
         self._revisions: dict[str, int] = {}
@@ -205,7 +202,7 @@ class MetadataService:
         self._failed: dict[str, float] = {}
         self._rating_queue: OrderedDict[tuple[str, int], dict[str, Any]] = OrderedDict()
         self._rating_worker: threading.Thread | None = None
-        self._rating_fetching: set[tuple[str, int]] = set()
+        self._rating_fetching: dict[tuple[str, int], list[int]] = {}
         self._rating_failed: dict[tuple[str, int], float] = {}
         self._rating_pending: dict[str, dict[str, Any]] = {}
         self._discover_genres = {}
@@ -229,15 +226,32 @@ class MetadataService:
             pass
         return {"version": 1, "shows": {}, "episode_ratings": {}}
 
-    def _save_meta(self, snapshot: dict[str, Any]) -> None:
+    def flush_cache(self, *, queued: bool = False) -> None:
+        with self._disk_lock:
+            with self._lock:
+                if not self._pending_writes or (queued and self._pending_writes < CACHE_BATCH_SIZE):
+                    return
+                snapshot = {"version": 1, "shows": self._meta["shows"].copy(),
+                            "episode_ratings": self._meta["episode_ratings"].copy()}
+                pending = self._pending_writes
+            if self._save_meta(snapshot):
+                with self._lock:
+                    self._pending_writes -= pending
+
+    def _save_meta(self, snapshot: dict[str, Any]) -> bool:
+        tmp = self.meta_path.with_suffix(".json.tmp")
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self.meta_path.with_suffix(".json.tmp")
             with open(tmp, "w", encoding="utf-8") as handle:
                 json.dump(snapshot, handle, ensure_ascii=False, separators=(",", ":"))
             os.replace(tmp, self.meta_path)
+            return True
         except OSError:
-            pass
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
 
     def _load_overrides(self) -> dict[str, dict[str, Any]]:
         try:
@@ -335,13 +349,13 @@ class MetadataService:
 
     # ---------- проверка свежести ----------
 
-    def _image_exists(self, filename: Any) -> bool:
+    def _image_exists(self, filename: Any, images: set[str] | None = None) -> bool:
         if not isinstance(filename, str) or not filename or "\x00" in filename:
             return False
         name = os.path.basename(filename)
-        return (self.image_dir / name).is_file()
+        return (images is not None and name in images) or (self.image_dir / name).is_file()
 
-    def _entry_needs_refresh(self, key: str, entry: Any, now: float) -> bool:
+    def _entry_needs_refresh(self, key: str, entry: Any, now: float, images: set[str] | None = None) -> bool:
         if not isinstance(entry, dict):
             return True
         updated = parse_float(entry.get("updated"), 0.0)
@@ -351,9 +365,9 @@ class MetadataService:
         ttl = 86400 if series and series_status.ongoing(entry) else CACHE_TTL
         if not 0 <= now - updated <= ttl or entry.get("image_retry"):
             return True
-        if entry.get("poster_file") and not self._image_exists(entry.get("poster_file")):
+        if entry.get("poster_file") and not self._image_exists(entry.get("poster_file"), images):
             return True
-        if entry.get("backdrop_file") and not self._image_exists(entry.get("backdrop_file")):
+        if entry.get("backdrop_file") and not self._image_exists(entry.get("backdrop_file"), images):
             return True
         return False
 
@@ -374,9 +388,12 @@ class MetadataService:
     def _omdb_key(self) -> str:
         return read_omdb_key(self.token_file)
 
-    def _rating_needs_refresh_locked(self, key: str, season: int, now: float) -> bool:
+    def _rating_needs_refresh_locked(self, key: str, season: int, now: float, local: list[int]) -> bool:
         item = self._rating_season_locked(key, season)
         if item is None:
+            return True
+        checked = item.get("stills_for", item.get("local_episodes"))
+        if local and (not isinstance(checked, list) or not set(local).issubset(n for n in checked if type(n) is int)):
             return True
         source = str(item.get("source") or "")
         if source == "tmdb":
@@ -396,12 +413,12 @@ class MetadataService:
         updated = parse_float(item.get("updated"), 0.0)
         return not (0 <= now - updated <= CACHE_TTL)
 
-    def needs_refresh(self, show: dict[str, Any], now: float | None = None) -> bool:
+    def needs_refresh(self, show: dict[str, Any], now: float | None = None, *, images: set[str] | None = None) -> bool:
         now = time.time() if now is None else now
         key = self.cache_key(show)
         with self._lock:
             entry = self._meta["shows"].get(key)
-        return self._entry_needs_refresh(key, entry, now)
+        return self._entry_needs_refresh(key, entry, now, images)
 
     def revisions(self) -> tuple[int, dict[str, int]]:
         with self._lock:
@@ -584,10 +601,8 @@ class MetadataService:
                 self.generation += 1
                 self._revisions[key] = self.generation
                 self._save_overrides()
-                snapshot = {"version": 1, "shows": dict(self._meta["shows"]),
-                            "episode_ratings": dict(self._meta["episode_ratings"])}
-            with self._disk_lock:
-                self._save_meta(snapshot)
+                self._pending_writes += 1
+            self.flush_cache()
             self._activate_pending_ratings(key, result.get("tmdb_id"))
             return dict(result)
         except Exception as exc:
@@ -636,10 +651,8 @@ class MetadataService:
                 return False
             self.generation += 1
             self._revisions[key] = self.generation
-            snapshot = {"version": 1, "shows": dict(self._meta["shows"]),
-                        "episode_ratings": dict(self._meta["episode_ratings"])}
-        with self._disk_lock:
-            self._save_meta(snapshot)
+            self._pending_writes += 1
+        self.flush_cache()
         return removed
 
     def _art_file(self, show: dict[str, Any], field: str) -> Path | None:
@@ -662,11 +675,11 @@ class MetadataService:
 
     def allow_downloads(self, enabled):
         with self._lock:
+            if self._downloads == enabled:
+                return
             self._downloads = enabled
             if not enabled:
-                self._queued.clear()
-                self._rating_queue.clear()
-                self._rating_pending.clear()
+                self._invalidate_requests()
 
     def prefetch(self, shows: list[dict[str, Any]], *, expected_epoch: int | None = None, force=False) -> bool:
         # Один проход без токена вместо чтения файла для каждой папки.
@@ -680,8 +693,13 @@ class MetadataService:
             pending = {key: show for show in shows if (key := self.cache_key(show))
                        and (epoch, key) not in self._fetching and (force or not self._recently_failed(key, now))}
             entries = self._meta["shows"].copy()
+        # Bound the scan even when the directory contains many episode stills.
+        images = None
+        cached = sum(key in entries for key in pending)
+        if not force and cached >= 64:
+            images = {path.name for path in self._image_files(limit=8 * cached)}
         needed = {key: show for key, show in pending.items()
-                  if force or self._entry_needs_refresh(key, entries.get(key), now)}
+                  if force or self._entry_needs_refresh(key, entries.get(key), now, images)}
         with self._lock:
             if epoch != self._epoch:
                 return False
@@ -712,6 +730,7 @@ class MetadataService:
                     self.ensure_show(show, epoch=epoch)
             except Exception as exc:
                 self.last_error = type(exc).__name__
+            self.flush_cache(queued=bool(self._queued))
 
     # ---------- оценки эпизодов (OMDb / IMDb, резервно TMDB) ----------
 
@@ -890,7 +909,7 @@ class MetadataService:
         self, show: dict[str, Any], seasons: Any, *, priority: bool = False, force: bool = False,
     ) -> bool:
         """Поставить сезоны в фоновую очередь оценок (OMDb/IMDb, резервно TMDB)."""
-        if not isinstance(show, dict):
+        if not isinstance(show, dict) or show.get("kind") == "movie":
             return False
         if not self._downloads:
             return False
@@ -905,6 +924,8 @@ class MetadataService:
         title = self._show_title_for_ratings(key, show)
         now = time.time()
         with self._lock:
+            if not self._downloads:
+                return False
             if tmdb_id <= 0:
                 pending = self._rating_pending.get(key)
                 if not isinstance(pending, dict):
@@ -933,20 +954,23 @@ class MetadataService:
         local_map = local_map or {}
         for raw_season in seasons:
             season = int(raw_season)
+            local = list(local_map.get(season) or [])
             if not force:
-                entry = self._rating_season_locked(key, season) or {}
-                stills_for = entry.get("stills_for")
-                more_local = isinstance(stills_for, list) and bool(set(local_map.get(season) or []) - set(stills_for))
-                if not more_local and not self._rating_needs_refresh_locked(key, season, now):
+                if not self._rating_needs_refresh_locked(key, season, now, local):
                     continue
                 if now - self._rating_failed.get((key, season), 0.0) < RATING_RETRY_AFTER_FAILURE:
                     continue
-            if (key, season) in self._rating_fetching:
-                continue
             token_key = (key, season)
+            active = self._rating_fetching.get(token_key)
+            if active is not None and set(local).issubset(active):
+                continue
+            pending = self._rating_queue.get(token_key)
+            if not local and pending and pending["tmdb_id"] == tmdb_id:
+                # A roster-only request must not discard queued local stills.
+                local = pending["local_episodes"]
             self._rating_queue[token_key] = {
                 "tmdb_id": int(tmdb_id),
-                "local_episodes": list(local_map.get(season) or []),
+                "local_episodes": local,
                 "title": title,
             }
             if priority:
@@ -987,9 +1011,7 @@ class MetadataService:
                     self._rating_worker = None
                     return
                 (key, season), meta = self._rating_queue.popitem(last=False)
-                if (key, season) in self._rating_fetching:
-                    continue
-                self._rating_fetching.add((key, season))
+                self._rating_fetching[key, season] = meta["local_episodes"]
                 epoch = self._epoch
             result = None
             try:
@@ -998,6 +1020,7 @@ class MetadataService:
                 self.last_error = type(exc).__name__
                 result = None
             self._store_episode_ratings(key, season, meta, result, epoch)
+            self.flush_cache(queued=bool(self._rating_queue))
 
     def _resolve_imdb_id(self, key: str, tmdb_id: int, title: str, token_tmdb: str, omdb_key: str) -> str:
         with self._lock:
@@ -1208,7 +1231,7 @@ class MetadataService:
         omdb_result = None
         if omdb_key:
             imdb_id = self._resolve_imdb_id(key, tmdb_id, title, token_tmdb, omdb_key)
-            if imdb_id:
+            if imdb_id and epoch == self._epoch:
                 omdb_result = self._fetch_omdb_ratings(imdb_id, season, omdb_key)
         if epoch != self._epoch:
             return None
@@ -1304,7 +1327,7 @@ class MetadataService:
     ) -> bool:
         with self._disk_lock:
             with self._lock:
-                self._rating_fetching.discard((key, season))
+                self._rating_fetching.pop((key, season), None)
                 if self._epoch != epoch:
                     return False
                 if result is None:
@@ -1351,12 +1374,7 @@ class MetadataService:
                 self._rating_failed.pop((key, season), None)
                 self.generation += 1
                 self._revisions[key] = self.generation
-                snapshot = {
-                    "version": 1,
-                    "shows": self._meta["shows"].copy(),
-                    "episode_ratings": self._meta["episode_ratings"].copy(),
-                }
-            self._save_meta(snapshot)
+                self._pending_writes += 1
             return True
 
     # ---------- загрузка метаданных ----------
@@ -1585,12 +1603,9 @@ class MetadataService:
                 self.last_error = None
                 self.generation += 1
                 self._revisions[key] = self.generation
-                snapshot = {
-                    "version": 1,
-                    "shows": self._meta["shows"].copy(),
-                    "episode_ratings": self._meta.get("episode_ratings", {}).copy(),
-                }
-            self._save_meta(snapshot)
+                self._pending_writes += 1
+        if threading.current_thread() is not self._worker:
+            self.flush_cache()
         self._activate_pending_ratings(key, result.get("tmdb_id"))
         return dict(result)
 
@@ -1612,28 +1627,38 @@ class MetadataService:
             self.meta_path.unlink(missing_ok=True)
             with self._lock:
                 self._invalidate_requests()
+                self._pending_writes = 0
                 self._meta = {"version": 1, "shows": {}, "episode_ratings": {}}
             try:
                 shutil.rmtree(self.image_dir)
             except FileNotFoundError:
                 pass
 
-    def cache_info(self) -> dict[str, Any]:
+    def _image_files(self, limit: int | None = None):
+        try:
+            with os.scandir(self.image_dir) as paths:
+                for path in islice(paths, limit):
+                    try:
+                        if path.is_file():
+                            yield path
+                    except OSError:
+                        continue
+        except OSError:
+            return
+
+    def cache_info(self, *, images: set[str] | None = None) -> dict[str, Any]:
         with self._lock:
             count = len(self._meta["shows"])
         files = 0
         size = 0
-        try:
-            with os.scandir(self.image_dir) as paths:
-                for path in paths:
-                    try:
-                        if path.is_file():
-                            size += path.stat().st_size
-                            files += 1
-                    except OSError:
-                        continue
-        except OSError:
-            pass
+        for path in self._image_files():
+            try:
+                size += path.stat().st_size
+            except OSError:
+                continue
+            files += 1
+            if images is not None:
+                images.add(path.name)
         return {"metadata_entries": count, "image_files": files, "image_bytes": size}
 
 

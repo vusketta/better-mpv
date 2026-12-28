@@ -778,8 +778,9 @@ def build_status_view(
     if progress.get("unresolved"):
         progress_parts.append(tr('не найдено: {}').format(int(progress['unresolved'])))
 
-    meta_info = tmdb.cache_info()
-    meta_pending = sum(1 for show in built_shows if tmdb.needs_refresh(show))
+    images: set[str] = set()
+    meta_info = tmdb.cache_info(images=images)
+    meta_pending = sum(1 for show in built_shows if tmdb.needs_refresh(show, images=images))
     intro_cfg = settings.get("intro") or {}
     intro_cache = read_intro_skip_cache(settings.get("intro_cache_file") or "")
     intro_entries = build_intro_entries(intro_cache)

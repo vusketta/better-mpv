@@ -2450,6 +2450,9 @@ class ControlBridge(PlaybackBridge):
             self._picks_engine.close()
         self.anilist.invalidate()
         self._anime_clock.stop()
+
+        self.tmdb.allow_downloads(False)
+        self.tmdb.flush_cache()
         self._thumb_seq += 1
         with self._media_title_lock:
             self._media_title_seq += 1

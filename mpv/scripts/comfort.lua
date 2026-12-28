@@ -79,7 +79,7 @@ local function toggle_night_mode()
     if has_night_filter() then
         local _, err = mp.command_native({ "af", "remove", "@" .. FILTER_LABEL })
         if err then
-            mp.msg.error("Failed to remove night filter: " .. tostring(err))
+            mp.msg.error("Failed to remove night filter")
             show_osd(tr(tr("Ночной режим: ошибка", "Night mode: error"), "Night mode: error"))
             return
         end
@@ -93,7 +93,7 @@ local function toggle_night_mode()
     end
     local _, err = mp.command_native({ "af", "add", "@" .. FILTER_LABEL .. ":" .. filter })
     if err then
-        mp.msg.error("Failed to add night filter: " .. tostring(err))
+        mp.msg.error("Failed to add night filter")
         show_osd(tr(tr("Ночной режим: ошибка", "Night mode: error"), "Night mode: error"))
         return
     end
