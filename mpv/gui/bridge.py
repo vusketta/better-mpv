@@ -1714,19 +1714,30 @@ class ControlBridge(PlaybackBridge):
         """Открыть поиск RuTracker по текущему Playing-элементу (или его названию)."""
         return self.openTrackerSearch(self._tracker_current_query())
 
-    def _tracker_show_query(self, show_id: str) -> str:
-        view = self._by_id.get(str(show_id or ""))
-        if isinstance(view, dict):
-            return str(view.get("displayTitle") or view.get("originalTitle") or view.get("folder") or "")
-        return ""
+    def _search_for_view(self, view, provider, *, card=False):
+        if not view:
+            return ""
+        raw = self._built_by_id.get(view["id"]) or {}
+        link = release_calendar.link_for(raw, self.journal.options.get("anime_links"))
+        record = self.anilist.cache.get(str(link["media"])) if link else None
+        bound = record.get("titles") if isinstance(record, dict) else None
+        query, fallback = card_links.search_query(view, provider, card=card, bound=bound)
+        if fallback == "empty":
+            self.toast.emit(tr("Перевод названия не найден. Введите запрос на сайте."), "info")
+        elif fallback == "alternate":
+            self.toast.emit(tr("Перевод названия не найден. Используется доступное название."), "info")
+        return query
 
-    def _tracker_current_query(self) -> str:
+    def _tracker_show_query(self, show_id: str, provider="rutracker") -> str:
+        return self._search_for_view(self._by_id.get(str(show_id or "")), provider)
+
+    def _tracker_current_query(self, provider="rutracker") -> str:
         current = self._player_view.get("current") or {}
         if not isinstance(current, dict):
             return ""
         show_id = current.get("showId")
         if show_id and show_id in self._by_id:
-            return self._tracker_show_query(show_id)
+            return self._tracker_show_query(show_id, provider)
         if current.get("inLibrary"):
             title = current.get("showTitle") or current.get("episodeTitle")
         elif "://" not in str(current.get("path") or ""):
@@ -1743,12 +1754,12 @@ class ControlBridge(PlaybackBridge):
 
     @Slot(str, result=bool)
     def openPirateBayForShow(self, show_id: str) -> bool:
-        query = self._tracker_show_query(show_id)
+        query = self._tracker_show_query(show_id, "piratebay")
         return self.openPirateBaySearch(query if links.clean_query(query) else "")
 
     @Slot(result=bool)
     def openPirateBayForCurrent(self) -> bool:
-        query = self._tracker_current_query()
+        query = self._tracker_current_query("piratebay")
         return self.openPirateBaySearch(query if links.clean_query(query) else "")
 
     @Slot(str, result="QVariantMap")
@@ -1789,7 +1800,7 @@ class ControlBridge(PlaybackBridge):
         custom = card_links.custom_url(view, self.journal.options)
         if custom:
             return self._open_tracker_url(custom)
-        query = card_links.search_title(view, self.downloadSource)
+        query = self._search_for_view(view, self.downloadSource, card=True)
         factory = links.rutracker_search_url if self.downloadSource == "rutracker" else links.piratebay_search_url
         return self._open_tracker_url(factory(query))
 

@@ -8,6 +8,8 @@ import time
 import urllib.error
 import urllib.request
 
+import anime_titles
+
 from PySide6.QtCore import QObject, QTimer, Signal
 
 SEARCH = """query($name:String,$id:Int) {
@@ -17,7 +19,7 @@ SEARCH = """query($name:String,$id:Int) {
 }"""
 SCHEDULE = """query($id:Int!) {
   Media(type:ANIME,id:$id) {
-    id status startDate { year month day } nextAiringEpisode { episode airingAt }
+    id title { english romaji } status startDate { year month day } nextAiringEpisode { episode airingAt }
     airingSchedule(notYetAired:true,perPage:50) { nodes { episode airingAt } }
   }
 }"""
@@ -82,7 +84,7 @@ def premiere_day(item):
         return ""
 
 
-def schedule(media, *, include_announcement=False):
+def schedule(media, *, include_announcement=False, include_titles=False):
     data = request(SCHEDULE, {"id": media})["Media"]
     if data["id"] != media:
         raise ValueError("Unexpected AniList media")
@@ -94,6 +96,10 @@ def schedule(media, *, include_announcement=False):
         ep, stamp = item["episode"], item["airingAt"]
         if type(ep) is int and 0 < ep <= 99999 and type(stamp) is int and 0 < stamp < 4102444800:
             result[str(ep)] = stamp
+    if include_titles:
+        names = data.get("title") or {}
+        return result, premiere_day(data), {k: v for k in ("english", "romaji")
+                                          if isinstance(names, dict) and (v := anime_titles.title(names.get(k)))}
     if include_announcement:
         # A complete official start date is useful even before an airtime exists.
         return result, premiere_day(data)
@@ -139,8 +145,9 @@ class Client(QObject):
             return
         now = time.time()
         for media in ids:
-            last = self.cache.get(str(media), {}).get("updated", 0)
-            if force or not 0 <= now - last < 21600:
+            entry = self.cache.get(str(media), {})
+            last = entry.get("updated", 0)
+            if force or "titles" not in entry or not 0 <= now - last < 21600:
                 self.pending[media] = None
         self.pump()
 
@@ -167,7 +174,7 @@ class Client(QObject):
         def worker():
             value, retry = None, 0
             try:
-                value = schedule(media, include_announcement=True) if media else search(job[1])
+                value = schedule(media, include_titles=True) if media else search(job[1])
             except urllib.error.HTTPError as exc:
                 if exc.code == 429:
                     delay = exc.headers.get("Retry-After", "")
@@ -200,8 +207,12 @@ class Client(QObject):
                     # AniList guarantees future dates only. Retain the last week locally.
                     past = {n: t for n, t in cache.get(key, {}).get("times", {}).items()
                             if now - 8 * 86400 < t <= now}
-                    times, premiere = value if isinstance(value, tuple) else (value, "")
-                    cache[key] = dict(updated=now, times={**past, **times})
+                    times, premiere, *aliases = value if isinstance(value, tuple) else (value, "")
+                    previous = cache.get(key, {}).get("titles") or {}
+                    names = {k: v for source in (previous, aliases[0] if aliases else {})
+                             if isinstance(source, dict) for k in ("english", "romaji")
+                             if (v := anime_titles.title(source.get(k)))}
+                    cache[key] = dict(updated=now, times={**past, **times}, titles=names)
                     if premiere:
                         cache[key]["premiere"] = premiere
                     try:

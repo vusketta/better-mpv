@@ -379,6 +379,8 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "kindLabel": {"movie": tr('Фильм'), "anime": tr('Аниме')}.get(show.get("kind"), tr('Сериал')),
         "displayTitle": display_title,
         "originalTitle": original_title,
+        **({"searchTitles": meta.get("search_titles") or {}, "searchAliases": meta.get("search_aliases") or []}
+           if show.get("kind") == "anime" else {}),
         "overview": overview,
         "metaAvailable": meta_available,
         "tmdbId": max(0, parse_int(meta.get("tmdb_id"), 0)) or card_links.pick_identity(show),

@@ -1,5 +1,6 @@
 """Pure URL validation and stable title keys for local download preferences."""
 import re
+import anime_titles
 from urllib.parse import urlsplit, urlencode
 
 DEFAULT_SOURCE = "piratebay"
@@ -112,12 +113,19 @@ def tmdb_url(view, clean_query):
     return "https://www.themoviedb.org/search?" + urlencode({"query": title}) if title else ""
 
 
-def search_title(view, provider):
-    title = str((view.get("originalTitle") if provider == "piratebay" else view.get("displayTitle"))
-                or view.get("displayTitle") or view.get("originalTitle") or view.get("folder") or "")
+def search_query(view, provider, *, card=False, bound=None):
+    if view.get("kind") == "anime":
+        title, fallback = anime_titles.resolve(view, provider, bound)
+    else:
+        first = view.get("originalTitle") if card and provider == "piratebay" else view.get("displayTitle")
+        title, fallback = str(first or view.get("displayTitle") or view.get("originalTitle") or view.get("folder") or ""), ""
     year = str(view.get("yearText") or "")
     # For movies a verified year is useful for distinguishing remakes; avoid
     # imposing a premiere year on searches for later TV/anime seasons.
-    if tmdb_type(view) == "movie" and re.fullmatch(r"[0-9]{4}", year) and not re.search(r"(?<![0-9])" + year + r"(?![0-9])", title):
+    if card and title and tmdb_type(view) == "movie" and re.fullmatch(r"[0-9]{4}", year) and not re.search(r"(?<![0-9])" + year + r"(?![0-9])", title):
         title += " " + year
-    return title.strip()
+    return title.strip(), fallback
+
+
+def search_title(view, provider):
+    return search_query(view, provider, card=True)[0]

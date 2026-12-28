@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import series_status
+import anime_titles
 import card_links
 from episode_metadata import clean_title as _clean_title, merge_ratings, omdb_rows
 from i18n import tr
@@ -362,6 +363,20 @@ class MetadataService:
             return True
         return False
 
+    def _needs_show_refresh(self, show, key, entry, now, images=None):
+        if show.get("kind") == "anime" and isinstance(entry, dict):
+            # Upgrade a pre-localization entry once, even when its ordinary TTL
+            # has not expired. An empty dict is a completed (negative) lookup.
+            with self._lock:
+                override = self._overrides.get(self._base_key(show)) or {}
+            pinned = override.get("tmdb_id") or card_links.pick_identity(show)
+            retry = parse_float(entry.get("search_titles_retry_at"), 0.0)
+            if ((pinned and (entry.get("tmdb_id") != pinned or entry.get("media_type", "tv") != "tv"))
+                    or (entry.get("tmdb_id") and not isinstance(entry.get("search_titles"), dict))
+                    or (retry and now >= retry)):
+                return True
+        return self._entry_needs_refresh(key, entry, now, images)
+
     def _recently_failed(self, key: str, now: float) -> bool:
         return now - self._failed.get(key, 0.0) < RETRY_AFTER_FAILURE
 
@@ -409,7 +424,7 @@ class MetadataService:
         key = self.cache_key(show)
         with self._lock:
             entry = self._meta["shows"].get(key)
-        return self._entry_needs_refresh(key, entry, now, images)
+        return self._needs_show_refresh(show, key, entry, now, images)
 
     def revisions(self) -> tuple[int, dict[str, int]]:
         with self._lock:
@@ -438,12 +453,21 @@ class MetadataService:
         key = self.cache_key(show)
         base_key = self._base_key(show)
         with self._lock:
-            entry = self._meta["shows"].get(key) or self._other_language_entry(key) or None
+            primary = self._meta["shows"].get(key)
+            other = self._other_language_entry(key)
             override = self._overrides.get(base_key) or {}
+            if show.get("kind") == "anime":
+                pinned = override.get("tmdb_id") or card_links.pick_identity(show)
+                if pinned:
+                    primary, other = (item if isinstance(item, dict) and item.get("tmdb_id") == pinned
+                                      and item.get("media_type", "tv") == "tv" else None for item in (primary, other))
+            entry = primary or other or None
             custom_title = str(override.get("title") or "").strip()
             if not isinstance(entry, dict) or not entry:
                 return {"title": custom_title} if custom_title else None
             data = dict(entry)
+            if show.get("kind") == "anime":
+                data["search_titles"], data["search_aliases"] = anime_titles.for_card(entry, other, "tv")
         year = str(data.get("year") or "")
         if not year.isascii() or not year.isdecimal() or len(year) > 4:
             data["year"] = None
@@ -690,7 +714,7 @@ class MetadataService:
         if not force and cached >= 64:
             images = {path.name for path in self._image_files(limit=8 * cached)}
         needed = {key: show for key, show in pending.items()
-                  if force or self._entry_needs_refresh(key, entries.get(key), now, images)}
+                  if force or self._needs_show_refresh(show, key, entries.get(key), now, images)}
         with self._lock:
             if epoch != self._epoch:
                 return False
@@ -1311,14 +1335,24 @@ class MetadataService:
                 return best[1]
         return None
 
-    def _fetch_details(self, tmdb_id: int, token: str, category="tv") -> dict[str, Any] | None:
+    def _fetch_details(self, tmdb_id: int, token: str, category="tv", *, translations=False) -> dict[str, Any] | None:
         headers = {"Authorization": "Bearer " + token}
+        extra = "&append_to_response=translations" if translations else ""
         for language in (["en-US"] if self.language == "en" else ["ru-RU", "en-US"]):
+            url = f"{TMDB_BASE}/{category}/{tmdb_id}?language={language}"
             try:
-                data = http_json(f"{TMDB_BASE}/{category}/{tmdb_id}?language={language}", headers, timeout=self.timeout)
-            except ProviderError:
-                continue
-            if isinstance(data, dict) and data.get("id"):
+                data = http_json(url + extra, headers, timeout=self.timeout)
+            except ProviderError as exc:
+                if not extra or str(exc) not in ("JSON response too large", "HTTP 400", "HTTP 422"):
+                    continue
+                # Preserve ordinary metadata if just the expansion is rejected
+                # or too large. Do not retry the expansion again in this call.
+                extra = ""
+                try:
+                    data = http_json(url, headers, timeout=self.timeout)
+                except ProviderError:
+                    continue
+            if isinstance(data, dict) and type(data.get("id")) is int and data["id"] == tmdb_id:
                 return data
         return None
 
@@ -1362,8 +1396,9 @@ class MetadataService:
             with self._lock:
                 key = self.cache_key(show)
                 existing = self._meta["shows"].get(key)
-                if (movie or not isinstance(existing, dict)
-                        or not (series_status.ongoing(existing) or series_status.needs_upgrade(existing))):
+                if (movie or not isinstance(existing, dict) or not existing.get("tmdb_id")
+                        or not (show.get("kind") == "anime" or series_status.ongoing(existing)
+                                or series_status.needs_upgrade(existing))):
                     existing = self._other_language_entry(key)
                 tmdb_id = parse_int(existing.get("tmdb_id"), 0)
 
@@ -1373,7 +1408,9 @@ class MetadataService:
             self.last_error = "no_match"
             return None
 
-        details = self._fetch_details(tmdb_id, token, category)
+        anime = show.get("kind") == "anime"
+        details = (self._fetch_details(tmdb_id, token, category, translations=True) if anime else
+                   self._fetch_details(tmdb_id, token, category))
         if details is None:
             self.last_error = "details_failed"
             return None
@@ -1429,6 +1466,13 @@ class MetadataService:
             old = self.cached(show) or {}
             if old.get("tmdb_id") != tmdb_id:
                 old = {}
+            if anime:
+                aliases, complete = anime_titles.translations(details, category, tmdb_id)
+                # A partial response should not erase a verified title. Retry
+                # at most daily in the existing worker, not on every click.
+                result["search_titles"] = aliases if complete else {**(old.get("search_titles") or {}), **aliases}
+                if not complete:
+                    result["search_titles_retry_at"] = int(time.time()) + 86400
             if series_status.ongoing(result) or series_status.ongoing(old):
                 result["schedule"] = self._schedule(result, old, token, epoch)
         return result
@@ -1472,11 +1516,14 @@ class MetadataService:
             epoch = self._epoch
             existing = self._meta["shows"].get(key)
             existing_copy = dict(existing) if isinstance(existing, dict) else None
-            if not force and isinstance(existing, dict) and not self._entry_needs_refresh(key, existing, now):
+            if not force and isinstance(existing, dict) and not self._needs_show_refresh(show, key, existing, now):
                 return existing_copy
             if (epoch, key) in self._fetching:
                 return existing_copy
             self._fetching.add((epoch, key))
+            anime = show.get("kind") == "anime"
+            base_key = self._base_key(show) if anime else None
+            before = (self._overrides.get(base_key) or {}).get("tmdb_id") or card_links.pick_identity(show) if anime else None
 
         try:
             result = self._fetch_metadata(show, epoch)
@@ -1492,6 +1539,11 @@ class MetadataService:
                 if result is None:
                     self._failed[key] = time.time()
                     return existing_copy
+                if anime:
+                    pin = (self._overrides.get(base_key) or {}).get("tmdb_id") or card_links.pick_identity(show)
+                    if before != pin or (pin and result.get("tmdb_id") != pin):
+                        # Rebound or unbound during the fetch: discard the stale result.
+                        return None
                 self._meta["shows"][key] = result
                 if result.get("image_retry"):
                     self._failed[key] = time.time()

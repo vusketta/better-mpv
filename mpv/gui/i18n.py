@@ -707,6 +707,8 @@ ENGLISH = {
     "Библиотека, доступность API, постеры и таймкоды Intro Skip": "Library, APIs, posters and Intro Skip",
     "Найдено: {}": "Found: {}",
     "Не удалось открыть браузер": "Couldn’t open the browser",
+    "Перевод названия не найден. Введите запрос на сайте.": "No localized title found. Enter a search on the site.",
+    "Перевод названия не найден. Используется доступное название.": "No localized title found. Using an available title.",
     "Не удалось очистить кэш. Проверьте права доступа и занятость файлов.": "Couldn’t clear the cache. Check file permissions and whether files are in use.",
     "Кэш Intro Skip очищен": "Intro Skip cache cleared",
     "Кэш постеров и метаданных очищен": "Poster and metadata cache cleared",
