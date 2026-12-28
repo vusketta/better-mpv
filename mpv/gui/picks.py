@@ -470,6 +470,16 @@ class Engine:
                     raise
                 except Exception as exc:
                     failure = exc
+            # A speculative fetch can publish its final provider page between
+            # our snapshot and _step(). In that case _step sees no remaining
+            # cursor and returns False; the previous snapshot is now stale.
+            # Re-read after the bounded fetch loop without making another call.
+            with self.lock:
+                if not self.current(req):
+                    return [], "", 0
+                rows = list(deck.rows.values())
+                more = bool(deck.sources or deck.busy)
+            available = unique_candidates(rows, hidden, excluded)
             if failure and not available:
                 raise failure
         # Unlike strict in-session suppression, previous runs only demote

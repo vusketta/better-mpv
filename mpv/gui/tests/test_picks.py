@@ -211,6 +211,63 @@ class RotationTests(unittest.TestCase):
         self.assertFalse({c["identity"] for c in cards} & {c["identity"] for c in more})
         self.assertEqual(len(calls), 2)  # Foreground next uses reservoir without network.
 
+    def test_next_rereads_last_page_committed_by_cancelled_prefetch(self):
+        started, release, warm_done = (threading.Event() for _ in range(3))
+        calls, warm_result = [], []
+
+        def discover(*args, page, **kwargs):
+            calls.append(page)
+            if page == 1:
+                return [remote(i) for i in range(1, picks.BATCH + 1)], 2
+            started.set()
+            release.wait(5)
+            return [remote(i) for i in range(picks.BATCH + 1, 2 * picks.BATCH + 1)], 0
+
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0, discover_picks=discover), lambda *args: None)
+        first_req = self.req(1)
+        engine.latest = 1
+        first, error, nxt = engine._build(first_req)
+        self.assertFalse(error)
+        self.assertEqual(nxt, 2)
+        engine.accepted(first_req, first)
+
+        def prefetch():
+            try:
+                warm_result.append(engine._build(first_req, warm=True, anticipated=first))
+            finally:
+                warm_done.set()
+
+        real_step = engine._step
+
+        def step(req, deck, seeds, warm):
+            if req.number == 2 and not warm:
+                # The foreground already snapped the first page. Let the
+                # cancelled warm worker finish the final page right before
+                # _step checks its exhausted cursors.
+                release.set()
+                if not warm_done.wait(3):
+                    raise AssertionError("Speculative final page did not finish")
+            return real_step(req, deck, seeds, warm)
+
+        worker = threading.Thread(target=prefetch, daemon=True)
+        try:
+            with patch.object(engine, '_step', side_effect=step):
+                worker.start()
+                self.assertTrue(started.wait(2))
+                engine.latest = 2
+                second, error, nxt = engine._build(self.req(2, page=2))
+                self.assertFalse(error)
+                self.assertEqual(len(second), picks.BATCH)
+                self.assertFalse({row['identity'] for row in first} &
+                                 {row['identity'] for row in second})
+                self.assertEqual(nxt, 0)
+                self.assertEqual(calls, [1, 2])
+                self.assertEqual(warm_result, [([], "", 0)])
+        finally:
+            release.set()
+            worker.join(3)
+            engine.close()
+
     def test_latest_of_three_runs_when_either_busy_slot_frees(self):
         from dataclasses import replace
         started = [threading.Event(), threading.Event()]
