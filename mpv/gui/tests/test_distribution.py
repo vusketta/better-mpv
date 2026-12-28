@@ -23,7 +23,10 @@ class DistributionTests(unittest.TestCase):
     def test_only_reviewed_assets_are_shipped(self):
         files = release.manifest()
         for name in ("setup.bat", "install.ps1", "mpv/gui/main.py", "mpv/gui/qml/Main.qml",
-                     "mpv/gui/qml/media/LICENSE", "mpv/gui/requirements.txt"):
+                     "mpv/gui/qml/media/LICENSE", "mpv/gui/requirements.txt",
+                     "mpv/gui/qml/media/tmdb-blue-short.svg",
+                     "mpv/gui/picture.py", "mpv/gui/qml/PicturePicker.qml",
+                     "mpv/gui/qml/PicksPage.qml", "mpv/gui/qml/RatingDialog.qml"):
             self.assertIn(name, files)
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)

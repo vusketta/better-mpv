@@ -200,7 +200,18 @@ ColumnLayout {
                     font.pixelSize: 22; font.bold: true
                 }
             }
-            Copy { text: removal.selection.title || ''; font.pixelSize: 17; font.bold: true }
+            Copy {
+                objectName: 'delete-title'
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: removal.selection.title || ''
+                font.pixelSize: 17; font.bold: true
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                ToolTip.visible: truncated && titleHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: titleHover }
+            }
             Copy {
                 color: app.theme.colors.muted
                 text: (app.translations['Видеофайлов: '] || 'Видеофайлов: ') + (removal.selection.files ? removal.selection.files.length : 0)
@@ -208,6 +219,7 @@ ColumnLayout {
             }
             ListView {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 Layout.preferredHeight: Math.min(150, contentHeight)
                 cacheBuffer: 0
                 clip: true; spacing: 4
@@ -224,13 +236,19 @@ ColumnLayout {
                 }
             }
             Copy {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 color: app.theme.colors.ink2
+                wrapMode: Text.Wrap
                 text: removal.selection.kind === 'movie'
                     ? (app.translations['Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.'] || 'Фильм останется в библиотеке. Прогресс и история просмотра сохранятся.')
                     : (app.translations['Карточка останется в библиотеке. Прогресс и история просмотра сохранятся.'] || 'Карточка останется в библиотеке. Прогресс и история просмотра сохранятся.')
             }
             Copy {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 color: app.theme.colors.danger; font.pixelSize: 14
+                wrapMode: Text.Wrap
                 text: app.translations['Видео будут перемещены в корзину Windows. Если корзина недоступна, операция остановится.']
                     || (app.translations['Видео будут перемещены в корзину Windows. Если корзина недоступна, операция остановится.'] || 'Видео будут перемещены в корзину Windows. Если корзина недоступна, операция остановится.')
             }

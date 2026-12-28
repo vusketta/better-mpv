@@ -406,6 +406,38 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(app.collections["Films"], [entry])
         self.assertEqual(app.watchlist, {entry: True})
 
+    def test_backlog_auto_match_keeps_priority_watch_state_and_link(self):
+        app = self.app
+        video = self.add(name="Solaris.1972.1080p.mkv")
+        video.write_bytes(b"synthetic film")
+        entry = app.saveBacklogEntry("movie", "Solaris (1972)", "https://example.test/release", True)
+        self.assertTrue(app.setWatchlistPriority(entry, "high"))
+        self.assertEqual(app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")]), "")
+        key = media.show_id_for(video)
+        self.assertEqual(app.watchlist, {key: True})
+        self.assertEqual(app.watchlistPriorities, {key: "high"})
+        self.assertEqual(list(app._by_id), [key])
+        self.assertEqual(app._by_id[key]["linkedId"], entry)
+        self.assertEqual(app._by_id[key]["watchedCount"], 1)
+        self.assertEqual(app.titleDownloadUrl(key), "https://example.test/release")
+        self.assertTrue(app.unlinkManual(entry))
+        self.assertEqual(app.watchlistPriorities, {entry: "high"})
+
+    def test_backlog_merge_duplicate_bookmarks_uses_stable_identity(self):
+        app = self.app
+        video = self.add(name="Solaris.1972.1080p.mkv")
+        video.write_bytes(b"synthetic film")
+        app.saveLibraryFolders([dict(path=str(video.parent), kind="movie")])
+        key = media.show_id_for(video)
+        self.assertTrue(app.toggleWatchlist(key))
+        self.assertTrue(app.setWatchlistPriority(key, "high"))
+        entry = app.saveBacklogEntry("movie", "Solaris (1972)", "https://example.test/release", False)
+        self.assertEqual(app.watchlist, {key: True})
+        self.assertEqual(app.journal.options["watchlist"], [entry])
+        self.assertEqual(app.watchlistPriorities[key], "high")
+        self.assertTrue(app.unlinkManual(entry))
+        self.assertEqual(app.watchlistPriorities, {entry: "high"})
+
     def test_manual_link_missing_movie_and_reused_source(self):
         app = self.app
         video = self.add(name="Film.2014.mkv")

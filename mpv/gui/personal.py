@@ -1,8 +1,14 @@
 """Qt bindings for the local journal, library facets and episode transitions."""
 import i18n
+import picture
+import card_links
+import backlog
 from i18n import tr
 import re
 import sqlite3
+import threading
+from collections import Counter
+from tmdb import ProviderError, genre_key
 import time
 from datetime import date
 
@@ -12,7 +18,9 @@ from config import parse_bool
 from player import SUB_DEFAULTS
 from journal import Journal, match_track, preference
 from media import normalize_key
+import spoilers
 from theme import DEFAULT_THEME, ThemeBackend
+from release_notifications import CHANNELS
 
 
 class PersonalBridge(QObject):
@@ -22,6 +30,141 @@ class PersonalBridge(QObject):
     filterSelectionChanged = Signal()
     activityChanged = Signal()
     countdownChanged = Signal()
+    spoilersChanged = Signal()
+
+    picksReady = Signal(int, "QVariantList", str, int)
+    _pick_request = 0
+
+    @Property("QVariantMap", notify=optionsChanged)
+    def myRatings(self):
+        saved = self.journal.options.get("myRatings", {})
+        result = dict(saved)
+        for manual, scanned in getattr(self, "_linked_ids", {}).items():
+            if manual in saved:
+                result[scanned] = saved[manual]
+        return result
+
+    @Slot(str, int, result=bool)
+    def rateTitle(self, key, score):
+        # A newly saved manual entry can precede the asynchronous library scan.
+        if not 0 <= score <= 10 or (key not in self._by_id and not self.journal.manual_entry(key)):
+            return False
+        ratings = dict(self.journal.options.get("myRatings", {}))
+        stable = self._by_id.get(key, {}).get("linkedId") or key
+        if key != stable:
+            ratings.pop(key, None)
+        key = stable
+        if score:
+            ratings[key] = score
+        else:
+            ratings.pop(key, None)
+        return self._save("myRatings", ratings)
+
+    @Property("QVariantList", notify=optionsChanged)
+    def favoriteGenres(self):
+        return self.journal.options.get("favoriteGenres", [])
+
+    @Slot(str)
+    def toggleGenre(self, genre):
+        current = self.favoriteGenres
+        genre = str(genre).strip()[:100]
+        if genre:
+            remaining = [g for g in current if genre_key(g) != genre_key(genre)]
+            self._save("favoriteGenres", remaining if len(remaining) != len(current) else current + [genre])
+
+    @Slot(str, result=bool)
+    def isFavoriteGenre(self, genre):
+        return any(genre_key(g) == genre_key(genre) for g in self.favoriteGenres)
+
+    @Slot(str, str, str, bool, result=str)
+    def addPick(self, kind, title, url, watched):
+        key = card_links.pick_key(kind, url)
+        title = str(title or "").strip()[:200]
+        if not key or not title:
+            return ""
+        # Older picks used the manual download field. Recognize such entries
+        # on repeat adds, but never silently overwrite an existing user URL.
+        try:
+            entry = self.journal.manual_entry(key)
+            if not entry:
+                entry = next((e for e in self.journal.manual_entries() if e["url"] == url), None)
+            if entry:
+                key = entry["id"]
+                if not watched or entry["watched"]:
+                    return key
+                if not self.journal.set_manual_watched(key, True):
+                    return ""
+            else:
+                self.journal.ensure_catalog_entry(key, kind, title, watched=watched)
+        except sqlite3.Error:
+            self.toast.emit(tr("Не удалось сохранить запись"), "error")
+            return ""
+        self._reload_library()
+        self.toast.emit(tr("Добавлено в библиотеку"), "success")
+        return key
+
+    @Slot(str, result=bool)
+    def hidePick(self, key):
+        hidden = self.journal.options.get("hiddenPicks", [])
+        key = self._by_id.get(key, {}).get("linkedId") or key
+        return bool(key and len(key) <= 160) and (key in hidden or self._save("hiddenPicks", hidden + [key]))
+
+    @Slot(bool, str, result=int)
+    @Slot(bool, str, int, result=int)
+    def requestPicks(self, external, kind, page=1):
+        self._pick_request += 1
+        request = self._pick_request
+        category = "movie" if kind == "movie" else "tv"
+        weights = Counter()
+        excluded = set()
+        candidates = []
+        ratings = self.myRatings
+        for item in self._all_views:
+            if card_links.tmdb_type(item) == category and card_links.tmdb_id(item):
+                excluded.add(item["tmdbId"])
+            if item["kind"] != kind:
+                continue
+            score = ratings.get(item["id"])
+            if score or item["watchedCount"] or item.get("manualWatched"):
+                weight = score - 5.5 if score else 0.5
+                for genre in item["genres"]:
+                    weights[genre_key(genre)] += weight
+            elif not item["missing"] and not item["offline"]:
+                candidates.append(item)
+        for genre in self.favoriteGenres:
+            weights[genre_key(genre)] += 6
+
+        hidden = set(self.journal.options.get("hiddenPicks", []))
+        hidden.update(getattr(self, "_linked_ids", {}).get(k, k) for k in tuple(hidden))
+        if external:
+            hidden.update(entry["url"] for entry in self.journal.manual_entries() if entry["url"])
+
+        def publish(rows, error="", next_page=0):
+            ranked = sorted(rows, key=lambda v: sum(weights[genre_key(g)] for g in v["genres"]), reverse=True)
+            cards = [dict(key=v.get("id", ""), title=v["displayTitle"], year=v["yearText"],
+                          genres=" · ".join(v["genres"]), url=v.get("url", ""), poster=v.get("posterUrl", ""))
+                     for v in ranked if (v.get("url") or v.get("id")) not in hidden]
+            if self._closing:
+                return
+            self.picksReady.emit(request, cards, error, next_page)
+
+        if not external:
+            publish(candidates)
+        elif not self.features["online"]:
+            publish([], tr("Включите онлайн-метаданные"))
+        else:
+            def worker():
+                try:
+                    preferred = [g for g, value in weights.most_common(3) if value > 0]
+                    rows, next_page = self.tmdb.discover_picks(
+                        category, preferred, excluded, anime=kind == "anime", page=page)
+                except (ProviderError, ValueError, KeyError, TypeError, OSError):
+                    publish([], tr("Проверьте токен TMDB и подключение к сети"))
+                    return
+                publish(rows, next_page=next_page)
+
+            threading.Thread(target=worker, daemon=True, name="tmdb-discover").start()
+        return request
 
     def _init_personal(self):
         self.journal = Journal(self.settings["control_dir"], self.settings.get("watch_time_file"))
@@ -33,22 +176,27 @@ class PersonalBridge(QObject):
         self._level_path = ""
         self._defaults = dict(series=True, anime=True, autoScan=True, tracks=True, record=True, progress=True, online=True,
                               filters=True, collections=True, marks=True, movie=True,
+                              notifyRelease=False, notifyMove=False, notifyFile=False,
                               recent=True, history=True, stats=True, storage=True, resume=True,
                               levels=False, custom=bool(self.journal.options.get("sub_style")),
                               intro=parse_bool(self.settings["intro"].get("enabled"), True),
-                              blur=True, night=True, sleep=True, continuePage=True, shortcuts=True)
+                              blur=True, night=True, sleep=True, continuePage=True, shortcuts=True, spoilers=False)
         saved = self.journal.options.get("features", {})
         self.settings["features"] = {key: saved.get(key, default) for key, default in self._defaults.items()}
+        self._revealed_spoilers = set()
+        self._spoiler_revision = 0
         self._filters = {}
         self._facets = {}
         self._style_path = ""
         self._track_path = ""
+        self._picture_session = None
         self._previous_tracks = {}
         self._restoring = {}
         self._plan = None
         self._countdown = {}
         self._last_scan = time.monotonic()
         self._watchlist_kind = "all"
+        self._download_revision = 0
         self._history_limit = 100
         self._history_from = ""
         self._history_to = ""
@@ -126,8 +274,15 @@ class PersonalBridge(QObject):
         except sqlite3.Error as exc:
             self.toast.emit(str(exc), "error")
             return
+        if key == "online":
+            self._discovery.cancel()
         self.settings["features"] = values
         self.optionsChanged.emit()
+        if key == "spoilers":
+            self._revealed_spoilers.clear()
+            self._refresh_spoilers()
+        if key in CHANNELS:
+            self.alerts.check()
         if key == "filters" and not enabled:
             self.setFilter("", "")
         if key == "collections" and not enabled:
@@ -136,6 +291,9 @@ class PersonalBridge(QObject):
             self._track_path = ""
         if key == "online":
             self.tmdb.allow_downloads(enabled)
+            self.anilist.invalidate()
+            self._anime_check = 0
+            self._check_anime()
         if key in ("movie", "recent", "storage") or (key in ("autoScan", "online") and enabled):
             self._reload_library(force_scan=True)
         if key == "custom":
@@ -145,6 +303,35 @@ class PersonalBridge(QObject):
             self._sync_levels(self._player_raw)
         if key == "intro" and self._player_raw.get("running"):
             self.toast.emit(tr("Настройка вступит в силу после перезапуска mpv"), "info")
+
+    @Property(int, notify=spoilersChanged)
+    def spoilerRevision(self):
+        return self._spoiler_revision
+
+    def _refresh_spoilers(self):
+        self._spoiler_revision += 1
+        self.spoilersChanged.emit()
+        self._refresh_player_view()
+        self._update_plan()
+        self.countdownChanged.emit()
+        self.activityChanged.emit()
+
+    @Slot(str)
+    def toggleEpisodeSpoilers(self, path):
+        if not self.features.get("spoilers"):
+            return
+        key = normalize_key(path)
+        # Only the selected library episode may be explicitly revealed.
+        current = self._selected_view
+        row = next((ep for season in current.get("seasons", []) for ep in season["episodes"]
+                    if normalize_key(ep["path"]) == key), None)
+        if not row or not spoilers.eligible(row, current.get("kind")):
+            return
+        if key in self._revealed_spoilers:
+            self._revealed_spoilers.remove(key)
+        else:
+            self._revealed_spoilers.add(key)
+        self._refresh_spoilers()
 
     def _resolve_watch_time(self, key, event):
         hit = self._episode_index.get(key)
@@ -247,6 +434,11 @@ class PersonalBridge(QObject):
 
     @Property("QVariantMap", notify=countdownChanged)
     def countdown(self):
+        if self._countdown and self.features.get("spoilers"):
+            hit = self._episode_index.get(normalize_key(self._player_raw.get("path")))
+            target = hit and hit.get("next")
+            if target and spoilers.hidden(target, hit["show"].get("kind"), True, self._revealed_spoilers):
+                return dict(self._countdown, label=spoilers.safe_label(target))
         return self._countdown
 
     @Slot(bool)
@@ -273,7 +465,10 @@ class PersonalBridge(QObject):
         target = target or {}
         dest = target.get("path", "")
         label = target.get("label", "")
-        if target:
+        if target and spoilers.hidden(target, hit["show"].get("kind"), self.features.get("spoilers"),
+                                           self._revealed_spoilers):
+            label = spoilers.safe_label(target)
+        elif target:
             title = ""
             tmdb = getattr(self, "tmdb", None)
             if tmdb is not None and hit is not None:
@@ -290,6 +485,35 @@ class PersonalBridge(QObject):
             self._plan = plan
             self._command("night_plan", plan)
 
+    @Slot(str, str, object)
+    def _save_picture_preference(self, path, field, value):
+        hit = self._episode_index.get(normalize_key(path))
+        if not hit or hit["show"].get("kind") != "anime":
+            return
+        update = picture.preferences({field: value})
+        if not update:
+            return
+        key = "picture/" + hit["show"]["id"]
+        saved = picture.preferences(self.journal.options.get(key))
+        if saved.get(field) != value:
+            self._save(key, {**saved, **update})
+
+    def _restore_picture(self, raw, hit):
+        if (not raw.get("connected") or raw.get("idle") or self._player_busy
+                or not raw.get("pictureSupported") or not hit or hit["show"].get("kind") != "anime"):
+            self._picture_session = None
+            return
+        session = (raw.get("pid"), normalize_key(raw.get("path")), hit["show"]["id"])
+        if self._picture_session == session:
+            return
+        self._picture_session = session
+        saved = picture.preferences(self.journal.options.get("picture/" + hit["show"]["id"]))
+        preset = saved.get("preset")
+        if (preset == "off" or preset in raw.get("picturePresets", [])) and preset != raw.get("picturePreset"):
+            self._command("picture_preset", {"preset": preset})
+        if "deband" in saved and saved["deband"] != raw.get("pictureDeband"):
+            self._command("picture_deband", {"enabled": saved["deband"]})
+
     def _observe_playback(self):
         raw = self._player_raw
         night = raw.get("night") or {}
@@ -305,6 +529,7 @@ class PersonalBridge(QObject):
             if path and self.features["custom"]:
                 self._command("sub_style", {"style": self.subtitleStyle})
         hit = self._episode_index.get(path)
+        self._restore_picture(raw, hit)
         key = hit["show"]["id"] if hit else ""
         title = self._by_id.get(key, {}).get("displayTitle", "")
         try:
@@ -368,10 +593,27 @@ class PersonalBridge(QObject):
         if key and self._save("tracks/" + key, {}):
             self.toast.emit(tr('Выбор дорожек сброшен для следующих серий'), "success")
 
+    @Slot(str, result="QVariantMap")
+    def completedWatches(self, show_id):
+        """One indexed history read for the open title, not a query per row."""
+        show = self._built_by_id.get(show_id)
+        if not show or show.get("manual"):
+            return {"total": 0, "episodes": {}}
+        paths = [ep.get("path") for ep in show.get("episodes", [])]
+        try:
+            counts = self.journal.completed_watch_counts(show_id, paths)
+        except sqlite3.Error:
+            self.logger.exception("Cannot read completed viewing sessions")
+            counts = {}
+        # Use the exact path from the existing episode view as the QVariantMap key.
+        episodes = {path: counts.get(normalize_key(path), 0) for path in paths if path}
+        return {"total": sum(counts.values()), "episodes": episodes}
+
     @Property("QVariantMap", notify=activityChanged)
     def history(self):
         return self.journal.history(self._by_id, self._history_limit,
-                                    self._history_from, self._history_to, self._history_kind)
+                                    self._history_from, self._history_to, self._history_kind,
+                                    spoiler_reveals=self._revealed_spoilers if self.features.get("spoilers") else None)
 
     @Property("QVariantMap", notify=activityChanged)
     def historyFilter(self):
@@ -420,6 +662,14 @@ class PersonalBridge(QObject):
     def statistics(self):
         return self.journal.stats(self._by_id)
 
+    @Slot(result="QVariantList")
+    def annualYears(self):
+        return self.journal.annual_years()
+
+    @Slot(int, result="QVariantMap")
+    def annualReport(self, year):
+        return self.journal.annual_report(self._by_id, year)
+
     @Slot(str, str, int, bool)
     def markProgress(self, key, path, season, watched):
         show = self._built_by_id.get(key)
@@ -463,11 +713,55 @@ class PersonalBridge(QObject):
         if len(updated) == len(members):
             # A manual entry follows its linked movie even if the old path is reused.
             updated.append(self._by_id[key].get("linkedId") or key)
-        if not self._save("watchlist", updated):
+        priorities = backlog.priorities(self.journal.options.get(backlog.OPTION))
+        priorities = {item: value for item, value in priorities.items() if item in updated}
+        try:
+            self.journal.save_options({"watchlist": updated, backlog.OPTION: priorities})
+        except sqlite3.Error as exc:
+            self.toast.emit(str(exc), "error")
             return False
+        self.optionsChanged.emit()
+        self._refresh_watchlist()
+        return True
+
+    def _refresh_watchlist(self):
         if self._page == "watchlist":
             self._recompute_library_views()
             self._update_header()
+
+    @Property("QVariantMap", notify=optionsChanged)
+    def watchlistPriorities(self):
+        return backlog.resolved(self.journal.options.get("watchlist", []),
+                                self.journal.options.get(backlog.OPTION),
+                                getattr(self, "_linked_ids", {}))
+
+    @Slot(str, str, result=bool)
+    def setWatchlistPriority(self, key, value):
+        if key not in self.watchlist or value not in backlog.PRIORITIES:
+            return False
+        aliases = getattr(self, "_linked_ids", {})
+        priorities = backlog.priorities(self.journal.options.get(backlog.OPTION))
+        for item in self.journal.options.get("watchlist", []):
+            if aliases.get(item, item) == key:
+                if value == backlog.DEFAULT:
+                    priorities.pop(item, None)
+                else:
+                    priorities[item] = value
+        if not self._save(backlog.OPTION, priorities):
+            return False
+        self._refresh_watchlist()
+        return True
+
+    @Property(str, notify=optionsChanged)
+    def watchlistSort(self):
+        value = self.journal.options.get(backlog.ORDER)
+        return value if value in backlog.SORTS else "title"
+
+    @Slot(str, result=bool)
+    def setWatchlistSort(self, value):
+        if value not in backlog.SORTS or not self._save(backlog.ORDER, value):
+            return False
+        self._refresh_watchlist()
         return True
 
     @Property(str, notify=filtersChanged)
@@ -483,6 +777,23 @@ class PersonalBridge(QObject):
         self.filterSelectionChanged.emit()
         self._recompute_library_views()
         self._update_header()
+
+    @Property(str, notify=optionsChanged)
+    def downloadSource(self):
+        return card_links.source(self.journal.options.get(card_links.SOURCE_OPTION))
+
+    @Property(int, notify=optionsChanged)
+    def downloadRevision(self):
+        return self._download_revision
+
+    @Slot(str, result=bool)
+    def setDownloadSource(self, source):
+        if source not in card_links.SOURCES:
+            return False
+        if source == self.downloadSource:
+            return True
+        self._download_revision += 1
+        return self._save(card_links.SOURCE_OPTION, source)
 
     @Property("QVariantMap", notify=optionsChanged)
     def collections(self):

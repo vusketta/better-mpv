@@ -3,12 +3,73 @@ import threading
 import os
 from unittest.mock import patch
 from pathlib import Path
-from PySide6.QtCore import QObject, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, Qt, QUrl, Slot
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
 
 class PlaybackTests(WindowTests):
+    def test_picture_picker_uses_file_controls_and_closes_in_fullscreen(self):
+        self.raw.update(embedded=True, pictureSupported=True, picturePresets=['soft'],
+                        picturePreset='off', pictureDeband=False)
+        self.app._sync_player()
+        self.app.navigate('player')
+        self.window.requestActivate()
+        QTest.qWait(70)
+        self.click(self.find('objectName', 'video-picture'))
+        self.assertTrue(self.window.property('pictureOpen'))
+        self.assertFalse(self.find('objectName', 'picture-sharp').isEnabled())
+        self.click(self.find('objectName', 'picture-soft'))
+        self.click(self.find('objectName', 'picture-deband'))
+        self.assertEqual(self.commands[-2:], [('picture_preset', {'preset': 'soft', 'remember': True}),
+                            ('picture_deband', {'enabled': True, 'remember': True})])
+        self.click(self.find('objectName', 'picture-close'))
+        self.click(self.find('objectName', 'video-fullscreen'))
+        QTest.qWait(70)
+        self.click(self.find('objectName', 'video-picture'))
+        self.assertTrue(self.window.property('pictureOpen'))
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        self.assertFalse(self.window.property('pictureOpen'))
+        self.assertTrue(self.window.property('cinema'))
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        self.assertFalse(self.window.property('cinema'))
+
+    def test_picture_preferences_only_confirmed_and_restore_per_anime(self):
+        from media import normalize_key
+        hit = self.app._episode_index[normalize_key(self.first)]
+        hit["show"]["kind"] = "anime"
+        key = "picture/" + hit["show"]["id"]
+        self.raw.update(pictureSupported=True, picturePresets=["soft"], picturePreset="off", pictureDeband=False)
+        self.app._sync_player()
+        # A failed or cross-file command does not overwrite the saved choices.
+        self.app._confirm_picture("picture_preset", {"preset": "soft", "remember": True},
+                                  self.first, dict(self.raw, path="different", picturePreset="soft"))
+        self.app._confirm_picture("picture_preset", {"preset": "soft", "remember": True},
+                                  self.first, self.raw)
+        self.assertNotIn(key, self.app.journal.options)
+        self.app._confirm_picture("picture_preset", {"preset": "soft", "remember": True},
+                                  self.first, dict(self.raw, picturePreset="soft"))
+        self.app._confirm_picture("picture_deband", {"enabled": True, "remember": True},
+                                  self.first, dict(self.raw, pictureDeband=True))
+        self.assertEqual(self.app.journal.options[key], {"preset": "soft", "deband": True})
+        self.assertEqual(self.app.journal.backup_data()["options"][key], {"preset": "soft", "deband": True})
+        # The next episode inherits independently saved controls, once only.
+        next_hit = self.app._episode_index[normalize_key(self.second)]
+        next_hit["show"]["kind"] = "anime"
+        new = dict(self.raw, path=self.second)
+        self.commands.clear()
+        self.app._restore_picture(new, next_hit)
+        self.app._restore_picture(new, next_hit)
+        self.assertEqual(self.commands[-2:], [("picture_preset", {"preset": "soft"}),
+                                             ("picture_deband", {"enabled": True})])
+        self.assertEqual(len(self.commands), 2)
+        # Missing shader does not prevent independent debanding or erase the choice.
+        self.app._picture_session = None
+        self.commands.clear()
+        self.app._restore_picture(dict(new, picturePresets=[]), next_hit)
+        self.assertEqual(self.commands, [("picture_deband", {"enabled": True})])
+        self.assertEqual(self.app.journal.options[key]["preset"], "soft")
+
     def test_available_episode_opens_player_after_check(self):
         app = self.app
         with patch.object(app.player_manager, "play") as play:
@@ -273,11 +334,14 @@ class PlaybackTests(WindowTests):
                                 {"id": 4, "type": "sub", "lang": "en", "selected": True}])
         self.app.navigate("player")
         QTest.qWait(40)
-        self.raw["tracks"] = [{"id": 3, "type": "audio", "lang": "en", "title": "Second"},
+        long_title = "Очень длинное название аудиодорожки " * 4 + "Другой формат"
+        self.raw["tracks"] = [{"id": 3, "type": "audio", "lang": "en", "title": long_title},
                               {"id": 4, "type": "sub", "lang": "en", "selected": True}]
         self.app._sync_player()
         QTest.qWait(40)
-        self.click(self.find("text", "EN · Second"))
+        option = self.find("text", "EN · " + long_title)
+        self.assertTrue(option.property("labelTruncated"))
+        self.click(option)
         self.click(self.find("text", "Выкл"))
         self.assertEqual(self.commands, [("audio", {"id": 3}), ("subtitle", {"id": "no"})])
         self.app._player_busy = True
@@ -332,6 +396,166 @@ class PlaybackTests(WindowTests):
         QTest.keyClick(self.window, Qt.Key_Escape)
         QTest.keyClick(self.window, Qt.Key_Return)
         self.assertEqual(self.commands[-2:], [("night-cancel", {}), ("night-play", {})])
+
+    def test_picture_in_picture_restores_geometry_and_unpins_on_stop(self):
+        class FakePin(QObject):
+            def __init__(self):
+                super().__init__()
+                self.requests = []
+
+            @Slot(bool, result=bool)
+            def pinMiniPlayer(self, pinned):
+                self.requests.append(pinned)
+                return True
+
+            @Slot(result=QRect)
+            def miniPlayerGeometry(self):
+                return QRect(40, 50, 480, 316)
+
+        pin = FakePin()
+        self.window.setProperty("miniController", pin)
+        self.raw.update(embedded=True)
+        self.app._sync_player()
+        self.app.navigate("player")
+        self.window.requestActivate()
+        QTest.qWait(70)
+        original_size = self.window.size()
+        self.click(self.find("objectName", "video-mini"))
+        self.assertTrue(self.window.property("miniPlayer"))
+        self.assertEqual(self.window.width(), 480)
+        self.assertEqual(self.window.height(), 316)
+        self.assertEqual(pin.requests, [True, True])
+        self.assertTrue(self.find("objectName", "miniPlayerBar").isVisible())
+        # The same embedded scene remains the target; controls are outside its clip.
+        self.assertTrue(self.window.property("videoTarget").isVisible())
+        self.assertEqual(self.window.property("videoClip").height(),
+                         self.window.property("videoTarget").height())
+        self.assertLess(self.window.property("videoTarget").height(), self.window.height())
+        self.commands.clear()
+        self.click(self.find("objectName", "mini-play-pause"))
+        self.assertTrue(self.commands)
+        self.commands.clear()
+        slider = self.find("objectName", "mini-seek")
+        self.click(slider)
+        self.assertEqual(self.commands[-1][0], "seek")
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(60)
+        self.assertFalse(self.window.property("miniPlayer"))
+        self.assertEqual(self.window.size(), original_size)
+        self.assertEqual(pin.requests, [True, True, False])
+
+        self.click(self.find("objectName", "video-mini"))
+        self.raw.update(idle=True, path="")
+        self.app._sync_player()
+        self.wait_for(lambda: not self.window.property("miniPlayer"))
+        QTest.qWait(60)
+        self.assertEqual(self.window.size(), original_size)
+        self.assertEqual(pin.requests, [True, True, False, True, True, False])
+        # Only the offscreen plugin lacks native size hints; no QML error is ignored.
+        self.messages[:] = [msg for msg in self.messages
+                            if msg != "This plugin does not support propagateSizeHints()"]
+
+    def test_mini_player_preserves_speed_and_picture_controls(self):
+        self.raw.update(embedded=True, paused=False, speed=1.25, pictureSupported=True,
+                        picturePresets=["soft", "sharp", "upscale"], picturePreset="off",
+                        pictureDeband=False)
+        self.app._sync_player()
+        self.app.navigate("player")
+        self.window.requestActivate()
+        QTest.qWait(70)
+        self.click(self.find("objectName", "video-mini"))
+        self.assertTrue(self.window.property("miniPlayer"))
+        self.commands.clear()
+        self.click(self.find("objectName", "mini-speed"))
+        self.click(self.find("objectName", "speed-rate-1.5"))
+        self.assertIn(("speed", {"value": 1.5}), self.commands)
+        self.window.resize(320, 200)
+        QTest.qWait(40)
+        for name in ("mini-play-pause", "mini-seek", "mini-speed", "mini-picture", "mini-mute", "mini-restore"):
+            item = self.find("objectName", name)
+            point = item.mapToScene(item.boundingRect().center())
+            self.assertGreaterEqual(point.x(), 0)
+            self.assertLessEqual(point.x(), self.window.width())
+        # Compact speed popup must keep all preset buttons and the custom field
+        # inside the PiP window, not disappear above/left of the toolbar.
+        self.click(self.find("objectName", "mini-speed"))
+        for name in ("speed-rate-0.5", "speed-rate-0.75", "speed-rate-1",
+                     "speed-rate-1.25", "speed-rate-1.5", "speed-rate-2",
+                     "speed-rate-2.5", "speed-rate-3", "custom-playback-rate"):
+            item = self.find("objectName", name)
+            rect = item.mapRectToScene(item.boundingRect())
+            self.assertGreaterEqual(rect.left(), 0, name)
+            self.assertGreaterEqual(rect.top(), 0, name)
+            self.assertLessEqual(rect.right(), self.window.width(), name)
+            self.assertLessEqual(rect.bottom(), self.window.height(), name)
+        self.click(self.find("objectName", "speed-rate-0.5"))
+        self.assertIn(("speed", {"value": 0.5}), self.commands)
+        self.click(self.find("objectName", "mini-picture"))
+        self.assertTrue(self.window.property("pictureOpen"))
+        picker = self.window.property("videoOverlay")
+        self.assertTrue(picker.isVisible())
+        self.assertLessEqual(picker.height(), self.window.property("videoTarget").height())
+        scroll = self.find("objectName", "picture-settings-scroll")
+        self.assertGreater(scroll.property("contentHeight"), scroll.height())
+        deband = self.find("objectName", "picture-deband")
+        scroll.setProperty("contentY", min(deband.y(), scroll.property("contentHeight") - scroll.height()))
+        QTest.qWait(40)
+        self.click(deband)
+        self.assertIn(("picture_deband", {"enabled": True, "remember": True}), self.commands)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(40)
+        self.assertFalse(self.window.property("pictureOpen"))
+        self.assertTrue(self.window.property("miniPlayer"))
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(60)
+        self.assertFalse(self.window.property("miniPlayer"))
+        self.messages[:] = [msg for msg in self.messages
+                            if msg != "This plugin does not support propagateSizeHints()"]
+
+    def test_picture_in_picture_from_fullscreen_restores_fullscreen(self):
+        self.raw.update(embedded=True)
+        self.app._sync_player()
+        self.app.navigate("player")
+        self.window.requestActivate()
+        QTest.qWait(70)
+        original_size = self.window.size()
+        QTest.keyClick(self.window, Qt.Key_F11)
+        QTest.qWait(60)
+        self.assertTrue(self.window.property("cinema"))
+        self.click(self.find("objectName", "video-mini"))
+        self.assertTrue(self.window.property("miniPlayer"))
+        self.assertFalse(self.window.property("cinema"))
+        self.click(self.find("objectName", "mini-restore"))
+        self.assertFalse(self.window.property("miniPlayer"))
+        self.assertTrue(self.window.property("cinema"))
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(60)
+        self.assertFalse(self.window.property("cinema"))
+        self.assertEqual(self.window.size(), original_size)
+        self.messages[:] = [msg for msg in self.messages
+                            if msg != "This plugin does not support propagateSizeHints()"]
+
+    def test_picture_in_picture_from_maximized_and_resize(self):
+        self.raw.update(embedded=True)
+        self.app._sync_player()
+        self.app.navigate("player")
+        self.window.showMaximized()
+        QTest.qWait(70)
+        self.click(self.find("objectName", "video-mini"))
+        self.assertTrue(self.window.property("miniPlayer"))
+        self.window.resize(320, 200)
+        QTest.qWait(30)
+        for name in ("mini-play-pause", "mini-seek", "mini-mute", "mini-restore"):
+            item = self.find("objectName", name)
+            point = item.mapToScene(item.boundingRect().center())
+            self.assertGreaterEqual(point.x(), 0)
+            self.assertLessEqual(point.x(), self.window.width())
+            self.assertLessEqual(point.y(), self.window.height())
+        self.click(self.find("objectName", "mini-restore"))
+        self.assertFalse(self.window.property("miniPlayer"))
+        self.assertTrue(self.window.windowStates() & Qt.WindowMaximized)
+        self.messages[:] = [msg for msg in self.messages
+                            if msg != "This plugin does not support propagateSizeHints()"]
 
     def test_fullscreen_episode_picker_and_slow_switch(self):
         app = self.app
@@ -413,7 +637,7 @@ class PlaybackTests(WindowTests):
 
     def test_embedded_tracks_expand_from_transport(self):
         self.raw.update(embedded=True, tracks=[
-            {"id": 2, "type": "audio", "lang": "ru", "title": "First"},
+            {"id": 2, "type": "audio", "lang": "ru", "title": "Очень длинное название аудиодорожки " * 4 + "Альтернативный вариант"},
             {"id": 4, "type": "sub", "lang": "en", "selected": True},
         ])
         self.app._sync_player()
@@ -429,6 +653,11 @@ class PlaybackTests(WindowTests):
         self.assertFalse(picker.isVisible())
         self.click(tracks)
         self.assertTrue(picker.isVisible())
+        # Tracks with the same long prefix must remain distinguishable:
+        # provide their complete label when the rendered text is truncated.
+        option = self.find("objectName", "audio-2")
+        self.assertTrue(option.property("labelTruncated"))
+        self.assertIn("Альтернативный вариант", option.property("text"))
         self.click(self.find("objectName", "player-show-tracks"))
         self.assertFalse(picker.isVisible())
         self.click(self.find("objectName", "player-show-episodes"))

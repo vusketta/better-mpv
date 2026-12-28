@@ -1,4 +1,6 @@
 """Run directly on Windows with mpv.exe on PATH and a native Qt window."""
+import ctypes
+from ctypes import wintypes
 import os
 import shutil
 import sys
@@ -27,6 +29,7 @@ class Live(WindowTests):
                 for i in range(200):
                     stream.write(b"FRAME\n" + bytes([i + 16]) * 14400 + bytes([128]) * 7200)
         host = VideoHost(self.window)
+        self.window.setProperty("miniController", host)
         args = ["--no-config", "--no-load-scripts", "--ao=null", "--hwdec=no",
                 "--script=" + str(GUI / "night_next.lua"),
                 "--script=" + str(GUI.parent / "scripts" / "censor_blur.lua")]
@@ -65,6 +68,22 @@ class Live(WindowTests):
                 def key(k):
                     QTest.keyClick(self.window, k)
                     QTest.qWait(80)
+
+                # A nonzero SetWindowPos return did not guarantee the native
+                # window entered the topmost band while an mpv child was active.
+                def pinned():
+                    return bool(ctypes.windll.user32.GetWindowLongW(
+                        wintypes.HWND(int(self.window.winId())), -20) & 0x8)
+
+                orig_pin, orig_geometry = pinned(), self.window.geometry()
+                child = int(host.surface.winId())
+                self.click(self.find("objectName", "video-mini"))
+                wait(lambda: self.window.property("miniPlayer") and pinned() and
+                     self.window.size() == host.miniPlayerGeometry().size(), "PiP topmost after relayout")
+                self.assertEqual(int(host.surface.winId()), child)
+                self.click(self.find("objectName", "mini-restore"))
+                wait(lambda: not self.window.property("miniPlayer") and pinned() == orig_pin and
+                     self.window.geometry() == orig_geometry, "PiP restored geometry and z-order")
 
                 key(Qt.Key_F11)
                 wait(lambda: self.window.visibility() == self.window.Visibility.FullScreen, "F11")

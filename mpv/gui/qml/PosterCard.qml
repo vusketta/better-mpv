@@ -9,7 +9,7 @@ Item {
     objectName: 'poster-card'
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
-    Accessible.name: (app.translations['Открыть: '] || 'Открыть: ') + title
+    Accessible.name: (app.translations['Открыть: '] || 'Открыть: ') + title + (isFinished ? ' · ' + watchedLabel : '')
     Keys.onReturnPressed: activate()
     Keys.onEnterPressed: activate()
     Keys.onSpacePressed: activate()
@@ -21,23 +21,37 @@ Item {
     readonly property var pr: show && show.progress ? show.progress : null
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
     readonly property string artPath: show ? String(show.posterUrl || '') : ''
-    readonly property bool isAnime: show ? show.kind === 'anime' : false
     readonly property bool isFinished: !!show && !!show.completed
-    readonly property string topRightText: isAnime ? (app.translations['Аниме'] || 'Аниме') : (isFinished ? (app.translations['Просмотрено'] || 'Просмотрено') : '')
-    readonly property color topRightInk: isAnime ? app.theme.colors.ink : app.theme.colors.green
+    readonly property string watchedLabel: app.translations['Просмотрено'] || 'Просмотрено'
+    readonly property string unwatchedLabel: app.translations['Не просмотрено'] || 'Не просмотрено'
+    // Pass through to the existing card click area; only the tooltip differs on the badge.
+    readonly property bool watchedHovered: watchedBadge.visible && mouseArea.containsMouse &&
+        mouseArea.mouseX >= art.x + watchedBadge.x && mouseArea.mouseX < art.x + watchedBadge.x + watchedBadge.width &&
+        mouseArea.mouseY >= art.y + watchedBadge.y && mouseArea.mouseY < art.y + watchedBadge.y + watchedBadge.height
 
-    implicitHeight: art.height + 64
+    implicitHeight: linkButtons.y + linkButtons.height + 4
     implicitWidth: 182
+
+    function simpleWatchStatus(status) {
+        return status === watchedLabel || status === unwatchedLabel
+    }
 
     function secondLine() {
         if (!show) return ''
         if (app.page === 'recent') {
-            var latest = show.newestTitle ? [show.newestLabel, show.newestTitle].filter(Boolean).join(' · ')
+            var latest = app.features.spoilers && show.newestUnfinished ? (show.newestSpoilerLabel || show.kindLabel)
+                       : show.newestTitle ? [show.newestLabel, show.newestTitle].filter(Boolean).join(' · ')
                                            : (show.newestLabel || show.kindLabel)
             return show.addedText + '   ·   ' + latest
         }
-        if (show.manual) return String(show.manualStatus || '') + (show.manualUrl ? (app.translations['   ·   ссылка'] || '   ·   ссылка') : '')
-        if (pr) return String(pr.cardStatus || '')
+        if (show.manual) {
+            var manualStatus = String(show.manualStatus || '')
+            return simpleWatchStatus(manualStatus) ? '' : manualStatus
+        }
+        if (pr) {
+            var status = String(pr.cardStatus || '')
+            if (!simpleWatchStatus(status)) return status
+        }
         var parts = []
         if (show.hasYear) parts.push(String(show.yearText || ''))
         if (show.episodeCountText) parts.push(String(show.episodeCountText))
@@ -54,22 +68,34 @@ Item {
 
         Tag {
             id: rating
+            objectName: 'poster-rating'
             visible: !!(card.show && card.show.hasRating)
             x: 10
             y: 10
+            width: Math.min(implicitWidth, Math.max(0, art.width - x - (card.isFinished ? watchedBadge.width + 14 : 10)))
             glyph: 'star'
             text: card.show ? String(card.show.ratingText || '') : ''
             ink: app.theme.colors.gold
         }
-        Tag {
-            visible: card.topRightText.length > 0
+        Rectangle {
+            id: watchedBadge
+            objectName: 'poster-watched'
+            visible: card.isFinished
+            width: 28
+            height: 26
+            radius: 6
+            color: app.theme.colors.tagBg
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.rightMargin: 10
-            anchors.topMargin: rating.visible && rating.width + width + 26 > art.width
-                ? rating.y + rating.height + 5 : 10
-            text: card.topRightText
-            ink: card.topRightInk
+            anchors.topMargin: 10
+
+            UiIcon {
+                anchors.centerIn: parent
+                glyph: 'visibility'
+                size: 18
+                color: app.theme.colors.green
+            }
         }
         ProgressLine {
             anchors.left: parent.left
@@ -112,6 +138,7 @@ Item {
 
     Text {
         id: subText
+        objectName: 'poster-subtext'
         textFormat: Text.PlainText
         width: parent.width
         y: art.height + 36
@@ -135,15 +162,36 @@ Item {
 
     MouseArea {
         id: mouseArea
+        objectName: 'poster-card-hit'
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onEntered: card.hovered = true
         onExited: card.hovered = false
         onClicked: card.activate()
-        ToolTip.visible: card.hovered && card.title.length > 0
-        ToolTip.text: card.title + (subText.text ? '\n' + subText.text : '')
+        readonly property string tooltipText: card.watchedHovered ? card.watchedLabel
+            : card.title + (subText.text ? '\n' + subText.text : '')
+        ToolTip.visible: card.hovered && tooltipText.length > 0
+        ToolTip.text: tooltipText
         ToolTip.delay: 500
+    }
+
+    CardLinks {
+        id: linkButtons
+        y: subText.text ? subText.y + subText.implicitHeight + 4 : art.height + 34
+        show: card.show
+        z: 11
+    }
+
+    BacklogPriority {
+        showKey: card.show && card.show.id || ''
+        visible: app.page === 'watchlist' && !!app.watchlist[showKey]
+        anchors.left: art.left
+        anchors.bottom: art.bottom
+        anchors.leftMargin: 8
+        anchors.bottomMargin: card.show && card.show.missing ? 46 : 10
+        implicitWidth: 34
+        implicitHeight: 34
     }
 
     WatchlistButton {

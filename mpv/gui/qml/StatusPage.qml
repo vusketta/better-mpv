@@ -570,6 +570,54 @@ ListView {
             }
         }
 
+        // Provider credit is separate from connectivity/status information.
+        Rectangle { Layout.fillWidth: true; height: 1; color: app.theme.colors.raised }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: 8
+            Layout.rightMargin: 8
+            spacing: 9
+
+            Text {
+                Layout.fillWidth: true
+                text: app.translations['О программе и источники данных'] || 'О программе и источники данных'
+                color: app.theme.colors.ink
+                font.family: T.family
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+            Image {
+                objectName: "tmdbCreditLogo"
+                readonly property bool creditLogoReady: status === Image.Ready
+                Layout.preferredWidth: 130
+                Layout.preferredHeight: 18
+                source: "media/tmdb-blue-short.svg"
+                fillMode: Image.PreserveAspectFit
+                Accessible.name: "The Movie Database (TMDB)"
+            }
+            Text {
+                objectName: "tmdbCreditNotice"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: "This product uses the TMDB API but is not endorsed or certified by TMDB."
+                font.family: T.family
+                font.pixelSize: 13
+                color: app.theme.colors.ink2
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: app.languageId !== "en"
+                textFormat: Text.PlainText
+                text: "Продукт использует API TMDB, но не одобрен и не сертифицирован TMDB."
+                font.family: T.family
+                font.pixelSize: 13
+                color: app.theme.colors.ink2
+                wrapMode: Text.WordWrap
+            }
+        }
+
         // ================= Примечание =================
         RowLayout {
             Layout.fillWidth: true

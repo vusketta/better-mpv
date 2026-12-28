@@ -74,6 +74,44 @@ class PlayerTests(unittest.TestCase):
         self.player._monitor_loop(self.ipc, self.player._generation)
         self.assertEqual(self.player.state()["position"], 45)
 
+    def test_shader_compile_pauses_monitor_and_ignores_in_flight_query_timeout(self):
+        self.player._ipc = self.ipc
+        self.player._store_state(dict(default_state(), connected=True, position=12))
+        waited = 0
+
+        def poll(ipc):
+            if waited == 0:
+                # The poll was already in flight when the shader worker began.
+                self.player._shader_command.set()
+                raise IpcError("query timeout")
+            self.player._closed.set()
+            return dict(default_state(), connected=True, position=45)
+
+        def wait(interval):
+            nonlocal waited
+            waited += 1
+            if waited == 10:
+                self.assertTrue(self.player.state()["connected"])
+                self.assertEqual(self.player.state()["position"], 12)
+                self.player._shader_command.clear()
+
+        with patch.object(self.player._closed, "wait", side_effect=wait), \
+                patch.object(self.player, "_query_state", side_effect=poll) as query:
+            self.player._monitor_loop(self.ipc, self.player._generation)
+        self.assertEqual(query.call_count, 2)
+        self.assertEqual(self.player.state()["position"], 45)
+        self.assertFalse(self.ipc.closed.is_set())
+
+    def test_monitor_still_disconnects_closed_ipc_during_shader_compile(self):
+        self.player._ipc = self.ipc
+        self.player._shader_command.set()
+        self.ipc.close()
+        with patch.object(self.player, "_query_state") as query:
+            self.player._monitor_loop(self.ipc, self.player._generation)
+        query.assert_not_called()
+        self.assertIsNone(self.player._ipc)
+        self.assertFalse(self.player.state()["connected"])
+
     def test_reconnect_failure_never_attaches_partial_player(self):
         self.player._write_player_json("isolated", 12)
         with patch("player.MpvIpc", return_value=self.ipc), patch.object(self.ipc, "connect"), \

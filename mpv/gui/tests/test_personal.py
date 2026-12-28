@@ -88,6 +88,139 @@ class PersonalTests(unittest.TestCase):
         app.navigate("library")
         self.assertEqual(app.filters, {"rating": "9+"})
 
+    def test_backlog_priorities_sort_backup_and_restart(self):
+        import backup
+        app = self.app
+        self.assertTrue(app.toggleWatchlist(self.key))
+        self.assertEqual(app.watchlistPriorities[self.key], "normal")
+        low = app.saveBacklogEntry("movie", "A Title", "", False)
+        high = app.saveBacklogEntry("movie", "Z Title", "https://example.test/download", True)
+        self.assertEqual(app.saveBacklogEntry("movie", "Z Title", "", False), high)
+        self.assertTrue(app.journal.manual_entry(high)["watched"])
+        self.assertEqual(app.titleDownloadUrl(high), "https://example.test/download")
+        self.assertTrue(app.setWatchlistPriority(low, "low"))
+        self.assertTrue(app.setWatchlistPriority(high, "high"))
+        self.assertFalse(app.setWatchlistPriority(high, "invalid"))
+        app.navigate("watchlist")
+        self.assertEqual(app.libraryCard(0)["id"], low)
+        self.assertTrue(app.setWatchlistSort("priority"))
+        self.assertEqual([app.libraryCard(i)["id"] for i in range(app.librarySize)], [high, self.key, low])
+        app.markProgress(high, "", -1, False)
+        self.assertIn(high, app.watchlist)
+        app = self.open()
+        app.navigate("watchlist")
+        self.assertEqual(app.watchlistSort, "priority")
+        self.assertEqual(app.watchlistPriorities[high], "high")
+        snap = app.journal.backup_data()
+        self.assertEqual(snap["options"]["watchlist_priorities"], {low: "low", high: "high"})
+        backup.validate_backup(snap)
+        invalid = dict(snap, options=dict(snap["options"], watchlist_priorities={high:"bogus"}))
+        with self.assertRaises(ValueError):
+            backup.validate_backup(invalid)
+        self.assertTrue(app.deleteManualEntry(low))
+        self.assertNotIn(low, app.journal.options["watchlist_priorities"])
+        self.assertTrue(app.toggleWatchlist(high))
+        self.assertNotIn(high, app.journal.options["watchlist_priorities"])
+        self.assertTrue(app.toggleWatchlist(high))
+        self.assertEqual(app.watchlistPriorities[high], "normal")
+
+    def test_discover_excludes_library(self):
+        service = self.app.tmdb
+        genres = {"genres": [{"id": 18, "name": "Drama"}]}
+        titles = {"results": [{"id": i, "title": str(i), "genre_ids": [18]} for i in (1, 2)]}
+        with patch.object(service, "_token", return_value="test"), patch(
+                "tmdb.http_json", side_effect=[genres, titles]) as http:
+            cards, next_page = service.discover_picks("movie", ["drama"], {1}, page=2)
+        self.assertIn("page=2", http.call_args.args[0])
+        self.assertEqual(next_page, 0)
+        self.assertIn("with_genres=18", http.call_args.args[0])
+        self.assertEqual([card["displayTitle"] for card in cards], ["2"])
+
+    def test_add_pick_once(self):
+        url = "https://www.themoviedb.org/tv/123"
+        for watched in (True, False):
+            self.assertTrue(self.app.addPick("anime", "Test", url, watched))
+        entry, = self.app.journal.manual_entries()
+        self.assertEqual((entry["kind"], entry["url"], entry["watched"]), ("anime", "", True))
+        self.assertGreater(entry["watched_at"], 0)
+        self.assertEqual(self.app._by_id[entry["id"]]["tmdbId"], 123)
+        self.assertEqual(self.app.titleDownloadUrl(entry["id"]), "")
+        self.app._by_id.pop(entry["id"], None)
+        self.assertTrue(self.app.rateTitle(entry["id"], 10))
+        self.assertEqual(self.open().myRatings[entry["id"]], 10)
+
+    def test_pick_identity_links_rating_and_backup(self):
+        app = self.app
+        url = "https://www.themoviedb.org/tv/357"
+        key = app.addPick("series", "An unrelated localized title", url, False)
+        self.assertTrue(key)
+        download = "https://example.test/own-file"
+        self.assertTrue(app.setTitleDownloadUrl(key, download))
+        self.assertEqual(app.addPick("series", "Different locale", url, True), key)
+        self.assertEqual(app.titleDownloadUrl(key), download)
+        self.assertEqual(app._by_id[key]["tmdbType"], "tv")
+        with patch("links.open_url", return_value=True) as launch:
+            app.openTitleTmdb(key)
+            launch.assert_called_once_with(url)
+        self.assertTrue(app.rateTitle(key, 8))
+        self.assertTrue(app.linkManual(key, self.key))
+        with patch("links.open_url", return_value=True) as launch:
+            app.openTitleTmdb(self.key)
+            launch.assert_called_once_with(url)
+        self.assertEqual(app.myRatings[self.key], 8)
+        self.assertEqual(app.titleDownloadUrl(self.key), download)
+        self.assertTrue(app.rateTitle(self.key, 9))
+        self.assertTrue(app.unlinkManual(key))
+        self.assertEqual(app.myRatings[key], 9)
+        app.toggleGenre("Drama")
+        target = self.root / "picks.json"
+        app.backups.export(target)
+        app.backups.preview(target)
+        self.assertTrue(app.deleteManualEntry(key))
+        self.assertNotIn(key, app.myRatings)
+        app.backups.restore(target)
+        restored = self.open()
+        self.assertEqual(restored.myRatings[key], 9)
+        self.assertEqual(restored.titleDownloadUrl(key), download)
+        self.assertEqual(restored._by_id[key]["tmdbId"], 357)
+        self.assertTrue(restored.isFavoriteGenre("драма"))
+        self.assertEqual(restored.addPick("series", "Название", url, False), key)
+        self.assertTrue(restored.manualEntry(key)["watched"])
+        self.assertNotEqual(restored.addPick("movie", "Remake", url.replace("/tv/", "/movie/"), False), key)
+        self.assertFalse(restored.addPick("movie", "Wrong category", url, False))
+
+    def test_existing_pick_keeps_user_title(self):
+        url = "https://www.themoviedb.org/tv/123"
+        key = self.app.saveManualEntry("", "anime", "Custom", url, False)
+        self.assertTrue(self.app.addPick("series", "Test", url, True))
+        entry, = self.app.journal.manual_entries()
+        self.assertEqual((entry["id"], entry["title"], entry["kind"]), (key, "Custom", "anime"))
+        self.assertTrue(entry["watched"])
+
+    def test_personal_picks(self):
+        rows = []
+        self.app.picksReady.connect(lambda request, cards, error, next_page: rows.append(cards))
+        self.app.toggleGenre("Drama")
+        self.app.rateTitle(self.key, 9)
+        restored = self.open()
+        self.assertEqual(restored.myRatings[self.key], 9)
+        self.assertEqual(restored.favoriteGenres, ["Drama"])
+        self.app.requestPicks(False, "series")
+        self.assertEqual(rows[-1], [])
+        self.app.rateTitle(self.key, 0)
+        self.app.requestPicks(False, "series")
+        self.assertEqual(rows[-1][0]["key"], self.key)
+        original = self.app._all_views[0]
+        self.app._all_views = [dict(original, id=key, genres=[genre], watchedCount=watched)
+                               for key, genre, watched in [("a", "Drama", 0), ("b", "Comedy", 0),
+                                                           ("c", "Comedy", 1)]]
+        self.app.requestPicks(False, "series")
+        self.assertEqual([v["key"] for v in rows[-1]], ["a", "b"])
+        self.assertTrue(self.app.hidePick("a"))
+        self.app.requestPicks(False, "series")
+        self.assertEqual([v["key"] for v in rows[-1]], ["b"])
+        self.assertEqual(self.app.myRatings, {})
+
     def test_collections_and_intersection(self):
         app = self.app
         self.assertTrue(app.editCollection("create", "", "Synthetic"))

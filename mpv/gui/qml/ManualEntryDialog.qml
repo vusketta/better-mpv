@@ -14,6 +14,7 @@ Popup {
     closePolicy: Popup.CloseOnEscape
     property string entryId: ''
     property bool isEdit: false
+    property bool addToBacklog: false
     property string kind: 'series'
     property bool watched: false
     property bool confirmDelete: false
@@ -44,14 +45,19 @@ Popup {
         if (index < 0 || index >= suggestions.length) return
         var item = suggestions[index]
         if (!item || !item.title) return
-        titleField.text = String(item.title)
+        var name = String(item.title)
+        var year = String(item.year || '')
+        if (addToBacklog && /^(18|19|20|21)\d{2}$/.test(year) && !name.endsWith(year) && !name.endsWith('(' + year + ')'))
+            name += ' (' + year + ')'
+        titleField.text = name
         titleField.cursorPosition = titleField.text.length
         confirmDelete = false
         clearSuggestions()
         titleField.forceActiveFocus()
     }
 
-    function openFor(id) {
+    function openFor(id, backlogMode) {
+        addToBacklog = !!backlogMode
         clearSuggestions()
         entryId = String(id || '')
         var entry = entryId ? (app.manualEntry(entryId) || ({})) : ({})
@@ -70,7 +76,9 @@ Popup {
     onClosed: clearSuggestions()
 
     function save() {
-        if (app.saveManualEntry(entryId, kind, titleField.text, urlField.text, watched)) {
+        var saved = addToBacklog ? app.saveBacklogEntry(kind, titleField.text, urlField.text, watched)
+                                 : app.saveManualEntry(entryId, kind, titleField.text, urlField.text, watched)
+        if (saved) {
             close()
         }
     }

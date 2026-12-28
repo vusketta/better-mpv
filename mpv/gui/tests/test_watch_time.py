@@ -106,6 +106,123 @@ class WatchTimeTests(unittest.TestCase):
         self.ingest()
         self.assertEqual(self.session_seconds(), {today: 5})
 
+    def test_confirmed_watch_counts_deduplicate_and_restore(self):
+        app = self.app
+        key = app.latestCard["id"] if app.latestCard else next(iter(app._built_by_id))
+        yesterday = date.today() - timedelta(days=1)
+        today = date.today().isoformat()
+        start = datetime.combine(yesterday, dtime(23, 50)).timestamp()
+        now = time.time()
+        def counts(*expected):
+            actual = app.completedWatches(key)
+            self.assertEqual(actual["total"], sum(expected))
+            self.assertEqual([actual["episodes"][p] for p in self.paths], list(expected))
+
+        # Progress and historical near-end estimates are not confirmed EOF.
+        app.markProgress(key, "", -1, True)
+        counts(0, 0)
+        old = self.event("legacy-near-end", self.paths[0], {today: 10}, started=now,
+                         at=now, finished=True, position=500)
+        split = self.event("split-eof", self.paths[0], {yesterday.isoformat(): 15, today: 10},
+                           started=start, at=now, finished=True, position=500)
+        self.append_ledger([old, split])
+        self.assertTrue(self.ingest())
+        counts(0, 0)
+
+        # The final cumulative event can have identical seconds and finished flag.
+        split = dict(split, eof_confirmed=True)
+        other = self.event("replay", self.paths[0], {today: 20}, started=now,
+                           at=now, finished=True, extra={"eof_confirmed": True})
+        episode = self.event("another", self.paths[1], {today: 30}, started=now,
+                             at=now, finished=True, extra={"eof_confirmed": True})
+        self.append_ledger([split, split, other, episode, episode])
+        self.assertTrue(self.ingest())
+        counts(2, 1)
+        app.markProgress(key, "", -1, False)
+        counts(2, 1)
+
+        snapshot = app.journal.backup_data()
+        self.assertEqual(sum(row["eof_confirmed"] for row in snapshot["sessions"]), 4)
+        legacy = dict(snapshot, sessions=[{k: v for k, v in row.items() if k != "eof_confirmed"}
+                                        for row in snapshot["sessions"]])
+        app.journal.restore(legacy, before_replace=lambda _: None)
+        counts(0, 0)
+        app.journal.restore(snapshot, before_replace=lambda _: None)
+        counts(2, 1)
+
+        # Delete only the old daily segment; the remaining segment still counts.
+        app.removeHistory(f'{yesterday.isoformat()}|{normalize_key(self.paths[0])}', key, False)
+        counts(2, 1)
+        app.removeHistory(f'{today}|{normalize_key(self.paths[0])}', key, True)
+        counts(0, 0)
+        self.append_ledger([split, other, episode])
+        self.ingest()
+        counts(0, 0)
+
+    def test_completed_counts_ignore_reused_path_and_nonrecorded_events(self):
+        app = self.app
+        key = app.latestCard["id"] if app.latestCard else next(iter(app._built_by_id))
+        today = date.today().isoformat()
+        now = time.time()
+        event = self.event("known-eof", self.paths[0], {today: 10}, started=now - 50,
+                           at=now, finished=True, extra={"eof_confirmed": True})
+        self.append_ledger([event])
+        app.journal.ingest_ledger(app._resolve_watch_time, record=False)
+        self.assertEqual(app.completedWatches(key)["total"], 0)
+        self.append_ledger([event])
+        self.ingest()
+        self.assertEqual(app.completedWatches(key)["total"], 1)
+        with app.journal.db() as db:
+            db.execute("INSERT OR REPLACE INTO reused_paths VALUES (?,?)",
+                       (normalize_key(self.paths[0]), now))
+        self.assertEqual(app.completedWatches(key)["total"], 0)
+        fresh = dict(event, id="replacement-eof", started=now + 5, at=now + 25)
+        self.append_ledger([fresh])
+        self.ingest()
+        self.assertEqual(app.completedWatches(key)["total"], 1)
+
+    def test_completed_counts_do_not_reassign_old_midnight_segment_after_replacement(self):
+        app = self.app
+        key = app.latestCard["id"] if app.latestCard else next(iter(app._built_by_id))
+        yesterday = date.today() - timedelta(days=1)
+        today = date.today().isoformat()
+        started = datetime.combine(yesterday, dtime(23, 50)).timestamp()
+        cutoff = started + 300  # replacement before the second daily segment
+        source = f"{int(started)}-100-1"
+        event = self.event(source, self.paths[0],
+                           {yesterday.isoformat(): 15, today: 10}, started=started, at=time.time(),
+                           finished=True, extra={"eof_confirmed": True})
+        self.append_ledger([event])
+        self.ingest()
+        self.assertEqual(app.completedWatches(key)["total"], 1)
+        app.removeHistory(f'{yesterday.isoformat()}|{normalize_key(self.paths[0])}', key, False)
+        self.assertEqual(app.completedWatches(key)["total"], 1)
+        with app.journal.db() as db:
+            db.execute("INSERT OR REPLACE INTO reused_paths VALUES (?,?)",
+                       (normalize_key(self.paths[0]), cutoff))
+        self.assertEqual(app.completedWatches(key)["total"], 0)
+
+    def test_completed_counts_follow_unique_relink_not_the_replacement(self):
+        app = self.app
+        original = Path(self.paths[0])
+        original.write_bytes(b"synthetic first video" * 100)
+        app._reload_library(True)
+        key = app.latestCard["id"] if app.latestCard else next(iter(app._built_by_id))
+        now = time.time()
+        event = self.event(f"{int(now)-60}-200-1", str(original), {date.today().isoformat(): 15},
+                           started=now - 60, at=now, finished=True, extra={"eof_confirmed": True})
+        self.append_ledger([event])
+        self.ingest()
+        self.assertEqual(app.completedWatches(key)["episodes"][str(original)], 1)
+        destination = original.with_name("Test.S01E03.1080p.mkv")
+        original.rename(destination)
+        original.write_bytes(b"synthetic different video" * 100)
+        app._reload_library(True)
+        result = app.completedWatches(key)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["episodes"][str(original)], 0)
+        self.assertEqual(result["episodes"][str(destination)], 1)
+
     def test_removed_active_session_still_saves_progress(self):
         app = self.app
         path = self.paths[0]
@@ -299,6 +416,8 @@ class WatchTimeTests(unittest.TestCase):
             with journal.db() as conn:
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
                 self.assertIn("source_id", columns)
+                self.assertIn("eof_confirmed", columns)
+                self.assertEqual(conn.execute("SELECT eof_confirmed FROM sessions WHERE series='old'").fetchone()[0], 0)
                 tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 self.assertIn("ledger_state", tables)
                 old = conn.execute("SELECT title, seconds FROM sessions WHERE series='old'").fetchone()
@@ -377,6 +496,7 @@ class WatchTimeTests(unittest.TestCase):
             events = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
             self.assertTrue(events)
             self.assertEqual(events[-1]["path"], str(media))
+            self.assertTrue(events[-1]["eof_confirmed"])
             self.assertGreater(events[-1]["total"], 1.0)
             self.assertGreater(events[-1]["days"].get(date.today().isoformat(), 0), 1.0)
 

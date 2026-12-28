@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from urllib.parse import urlencode
 
+from card_links import web_url
+
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
@@ -41,7 +43,10 @@ def piratebay_search_url(query: object = "") -> str:
 
 def open_url(url: str) -> bool:
     """Открыть ссылку в браузере по умолчанию."""
+    safe = web_url(url)
+    if not safe:
+        return False
     try:
-        return bool(QDesktopServices.openUrl(QUrl(url)))
+        return bool(QDesktopServices.openUrl(QUrl(safe)))
     except Exception:  # noqa: BLE001
         return False

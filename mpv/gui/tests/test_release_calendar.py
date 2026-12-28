@@ -1,0 +1,64 @@
+from unittest import TestCase
+
+from release_calendar import rows
+
+
+class ReleaseCalendarTests(TestCase):
+    def events(self, episodes, **meta):
+        show = dict(kind="anime", episodes=episodes)
+        view = dict(displayTitle="Example", posterUrl="")
+        return rows({"a": show}, {"a": view}, lambda _: dict(ongoing=True, **meta))
+
+    def test_batch_and_changed_date(self):
+        events = self.events([], schedule={"2": {"1": "2099-01-03", "2": "2099-01-04"}},
+                             next_season=2, next_episode=1, next_air_date="2099-01-04")
+        self.assertEqual([(e["episode"], e["day"]) for e in events],
+                         [(1, "2099-01-04"), (2, "2099-01-04")])
+        self.assertFalse(any(e["aired"] for e in events))
+
+    def test_no_guessing_or_launching_unavailable_files(self):
+        ep = dict(season=1, episode=1, path="a.mkv")
+        for files in ([ep, ep], [dict(ep, missing=True)], [dict(ep, offline=True)],
+                      [dict(ep, filename="OVA.mkv")], [dict(ep, season=2)]):
+            aired, pending = self.events(files, last_season=1, last_episode=1,
+                                         last_air_date="2020-04-04")
+            self.assertTrue(aired["aired"])
+            self.assertFalse(aired["path"])
+            self.assertFalse(pending["day"])
+
+    def test_watched_and_missing_preserves_history(self):
+        ep = dict(season=2, episode=3, path="b.mkv", missing=True, progress={"finished": True})
+        event = self.events([ep], schedule={"2": {"3": "2021-01-01"}})[0]
+        self.assertTrue(event["finished"])
+        self.assertFalse(event["path"])
+        self.assertFalse(event["aired"])
+
+    def test_anime_tracking_follows_metadata_and_manual_link(self):
+        show = dict(id="local", kind="anime", linked_id="manual")
+        meta = dict(tmdb_id=33, ongoing=True, next_season=1, next_episode=1, next_air_date="2099-01-01")
+        views = {"local": dict(displayTitle="Anime", posterUrl="")}
+
+        def calendar(prefs):
+            return rows({"local": show}, views, lambda _: meta, prefs)
+
+        self.assertEqual(len(calendar({})), 1)
+        self.assertFalse(calendar({"manual": False}))
+        self.assertFalse(calendar({"tv:33": False}))
+        self.assertEqual(len(calendar({"manual": False, "tv:33": True})), 1)
+        self.assertFalse(calendar({"local": False}))
+
+    def test_tracking_profile_and_backup(self):
+        from tempfile import TemporaryDirectory
+        from journal import Journal
+        with TemporaryDirectory() as folder:
+            journal = Journal(folder)
+            journal.save("release_tracking", {"tv:33": False})
+            saved = journal.backup_data()
+            reopened = Journal(folder)
+            self.assertFalse(reopened.options["release_tracking"]["tv:33"])
+            reopened.save("release_tracking", {"tv:33": True})
+            reopened.restore(saved, before_replace=lambda _: None)
+            self.assertFalse(reopened.options["release_tracking"]["tv:33"])
+            saved["options"]["release_tracking"]["tv:33"] = "false"
+            with self.assertRaises(ValueError):
+                reopened.validate_backup(saved)

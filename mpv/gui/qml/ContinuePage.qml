@@ -151,4 +151,10 @@ ColumnLayout {
             }
         }
     }
+
+    ReleasePanel {
+        Layout.fillWidth: true
+        Layout.topMargin: 24
+        visible: events.length > 0
+    }
 }

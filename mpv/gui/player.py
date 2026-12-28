@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from i18n import tr
+import picture
 import copy
 import ctypes
 import json
@@ -29,7 +30,10 @@ LEVEL_FILTER = (f"@{LEVEL_LABEL}:lavfi=[acompressor=threshold=0.063:ratio=4:atta
                 "alimiter=limit=0.89:attack=5:release=80:level=false:latency=1]")
 SUB_DEFAULTS = {"sub-font": "Segoe UI", "sub-font-size": 40, "sub-color": "#FFFFFF",
                 "sub-outline-size": 2, "sub-pos": 96, "sub-ass-override": "force"}
-FILE_ACTIONS = frozenset({"levels", "sub_style", "sub_delay", "seek", "seek_by", "audio", "subtitle", "night_plan", "visibility", "subtitles_toggle", "skip_accept", "skip_cancel", "next_episode"})
+# Cold D3D11 shader compilation may hold up mpv's IPC for many seconds.
+# Limit the extended budget to a picture preset command and its confirmation.
+SHADER_COMMAND_TIMEOUT = 45.0
+FILE_ACTIONS = frozenset({"picture_preset", "picture_deband", "levels", "sub_style", "sub_delay", "seek", "seek_by", "speed", "speed_hold_start", "audio", "subtitle", "night_plan", "visibility", "subtitles_toggle", "skip_accept", "skip_cancel", "next_episode"})
 # Общий канал вручную запущенного mpv: его открывает open_gui.lua при F9,
 # чтобы центр мог подключиться к уже идущему просмотру.
 EXTERNAL_IPC_PIPE = r"\\.\pipe\better-mpv-gui"
@@ -296,6 +300,8 @@ def default_state() -> dict[str, Any]:
         "duration": 0.0,
         "paused": False,
         "volume": 100.0,
+        "volume_confirmed": False,
+        "speed": 1.0,
         "mute": False,
         "aid": "no",
         "sid": "no",
@@ -303,6 +309,10 @@ def default_state() -> dict[str, Any]:
         "sub_visibility": False,
         "tracks": [],
         "vf_active": False,
+        "pictureSupported": False,
+        "picturePresets": [],
+        "picturePreset": "off",
+        "pictureDeband": False,
         "af_night": False,
         "sleep_active": False,
         "sleep_remaining": 0,
@@ -362,6 +372,9 @@ class PlayerManager:
         self._generation = 0
         self._monitor: threading.Thread | None = None
         self._closed = threading.Event()
+        self._shader_command = threading.Event()
+        self.preferred_volume: float | None = None
+        self._speed_hold: tuple[MpvIpc, str, float] | None = None
         self._expected_exit = False
 
     # ---------- логирование ----------
@@ -524,6 +537,9 @@ class PlayerManager:
             "--resume-playback=no",
             "--script-opts=" + ",".join(script_opts),
         ]
+        if self.preferred_volume is not None and not any(
+                arg == "--volume" or arg.startswith("--volume=") for arg in cleaned):
+            args.append(f"--volume={self.preferred_volume:.2f}")
         args.extend(cleaned)
         if self.video_handle is not None:
             handle = self.video_handle
@@ -608,15 +624,15 @@ class PlayerManager:
             self._state = state
             self._state_revision += 1
 
-    def _query_state(self, ipc: MpvIpc) -> dict[str, Any]:
+    def _query_state(self, ipc: MpvIpc, *, timeout: float = 3.0) -> dict[str, Any]:
         prop = ipc.get_properties((
             "sub-delay", "user-data/night-next", "path", "filename", "media-title", "idle-active", "time-pos", "duration",
-            "volume", "track-list", "user-data/better_mpv/sleep_remaining",
+            "volume", "speed", "track-list", "user-data/better_mpv/sleep_remaining",
             "playlist-pos", "playlist-count", "pid", "aid", "sid", "vid", "pause", "mute",
             "sub-visibility", "vf", "af", "user-data/better_mpv/sleep_active",
             "user-data/better_mpv/intro_skip_active", "user-data/better_mpv/intro_skip_kind",
-            "user-data/better_mpv/watch_time",
-        )).get
+            "user-data/better_mpv/watch_time", "current-vo", "glsl-shaders", "deband",
+        ), timeout=timeout).get
 
         path = prop("path")
         if not isinstance(path, str):
@@ -630,7 +646,8 @@ class PlayerManager:
         idle = bool(prop("idle-active")) or path == ""
         position = max(0.0, _number(prop("time-pos"), 0.0))
         duration = max(0.0, _number(prop("duration"), 0.0))
-        volume = _number(prop("volume"), 100.0)
+        confirmed_volume = _number(prop("volume"), -1.0)
+        volume = confirmed_volume if 0 <= confirmed_volume <= 200 else 100.0
         tracks_raw = prop("track-list")
         tracks: list[dict[str, Any]] = []
         if isinstance(tracks_raw, list):
@@ -655,7 +672,15 @@ class PlayerManager:
         pid = prop("pid")
         aid, sid, vid = prop("aid"), prop("sid"), prop("vid")
 
+        shaders = picture.preset_paths(self.settings.get("config_dir"))
+        chain = prop("glsl-shaders")
+        supported = (not idle and prop("current-vo") in picture.SUPPORTED_OUTPUTS
+                     and picture.chain_valid(chain) and isinstance(prop("deband"), bool))
         return {
+            "pictureSupported": supported,
+            "picturePresets": picture.installed_presets(shaders) if supported else [],
+            "picturePreset": picture.selection(shaders, chain) if supported else "off",
+            "pictureDeband": prop("deband") is True,
             "night": prop("user-data/night-next"),
             "running": True,
             "connected": not ipc.closed.is_set(),
@@ -668,6 +693,8 @@ class PlayerManager:
             "duration": duration,
             "paused": bool(prop("pause")),
             "volume": volume,
+            "volume_confirmed": 0 <= confirmed_volume <= 200,
+            "speed": max(0.01, _number(prop("speed"), 1.0)),
             "mute": bool(prop("mute")),
             "aid": aid if aid is not None else "no",
             "sid": sid if sid is not None else "no",
@@ -688,8 +715,8 @@ class PlayerManager:
             "pid": int(_number(pid)) or self._mpv_pid,
         }
 
-    def _refresh_now(self, ipc: MpvIpc) -> dict[str, Any]:
-        state = self._query_state(ipc)
+    def _refresh_now(self, ipc: MpvIpc, *, timeout: float = 3.0) -> dict[str, Any]:
+        state = self._query_state(ipc, timeout=timeout)
         if self._ipc is ipc:
             self._store_state(state)
         return state
@@ -699,18 +726,30 @@ class PlayerManager:
         reason = "loop finished"
         try:
             while not self._closed.is_set() and self._generation == generation and not ipc.closed.is_set():
+                # Do not let ordinary 3s polls queue up while the worker is
+                # waiting for a shader compilation; keep the last confirmed state.
+                if self._shader_command.is_set():
+                    process = self._process
+                    if process is not None and process.poll() is not None:
+                        break
+                    self._closed.wait(0.25)
+                    continue
                 with self._state_lock:
                     revision = self._state_revision
                 try:
                     state = self._query_state(ipc)
                 except PlayerError as exc:
-                    failures += 1
-                    reason = f"query error {failures}: {exc}"
                     if self._closed.is_set() or self._generation != generation:
                         return
                     process = self._process
                     if ipc.closed.is_set() or (process is not None and process.poll() is not None):
+                        reason = f"query error: {exc}"
                         break
+                    if self._shader_command.is_set():
+                        self._closed.wait(0.25)
+                        continue
+                    failures += 1
+                    reason = f"query error {failures}: {exc}"
                     if failures >= 8:
                         break
                     self._closed.wait(0.25)
@@ -720,7 +759,8 @@ class PlayerManager:
                     return
                 with self._state_lock:
                     # За время опроса команда могла уже опубликовать более свежий снимок.
-                    if self._state_revision == revision and self._generation == generation:
+                    if (not self._shader_command.is_set() and self._state_revision == revision
+                            and self._generation == generation):
                         self._state = state
                         self._state_revision += 1
                 self._closed.wait(0.25)
@@ -735,6 +775,7 @@ class PlayerManager:
 
     def _disconnect_locked(self, ipc: MpvIpc, *, keep_address: bool = False) -> None:
         if self._ipc is ipc:
+            self._speed_hold = None
             pipe = self._pipe_path
             ipc.close()
             self._ipc = None
@@ -788,6 +829,7 @@ class PlayerManager:
         with self._lock:
             ipc = self._require_ipc()
             try:
+                self._end_speed_hold(ipc)
                 ipc.command(["loadfile", path, "replace"], timeout=8.0)
                 deadline = time.monotonic() + 12.0
                 loaded = False
@@ -825,16 +867,23 @@ class PlayerManager:
                 raise PlayerError(tr('Ошибка управления mpv: {}').format(exc)) from exc
 
     @staticmethod
-    def _check_path(ipc: MpvIpc, path: str | None) -> None:
+    def _check_path(ipc: MpvIpc, path: str | None, *, timeout: float | None = None) -> None:
         # Монитор опрашивает mpv с интервалом. Перед действием сверяем
         # файл на момент нажатия с самим плеером.
-        current = ipc.get_property("path")
+        current = ipc.get_property("path") if timeout is None else ipc.get_property("path", timeout=timeout)
         if not path or not isinstance(current, str) or not current:
             raise PlayerError(tr('Файл в плеере уже сменился'))
         if path == current:
             return
         if "://" in path or os.path.normcase(os.path.normpath(path)) != os.path.normcase(os.path.normpath(current)):
             raise PlayerError(tr('Файл в плеере уже сменился'))
+
+    @staticmethod
+    def _shader_timeout(deadline: float) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise IpcError(tr('Превышено время ожидания ответа mpv'))
+        return remaining
 
     def command(self, action: str, params: dict[str, Any] | None = None, *,
                 expected_path: str | None = None) -> dict[str, Any]:
@@ -844,15 +893,30 @@ class PlayerManager:
         with self._lock:
             if self._closed.is_set():
                 raise PlayerError(tr('Центр управления закрывается'))
+            if action == "speed_hold_end" and self._speed_hold is None:
+                return self.state()
             ipc = self._require_ipc()
+            shader_deadline = None
             try:
                 if action in FILE_ACTIONS:
                     self._check_path(ipc, path)
-                self._dispatch(ipc, action, params)
+                if action in ('picture_preset', 'picture_deband'):
+                    params = {**params, '_expected_path': path}
+                if action == "picture_preset":
+                    self._shader_command.set()
+                    shader_deadline = time.monotonic() + SHADER_COMMAND_TIMEOUT
+                    self._dispatch(ipc, action, params, shader_deadline=shader_deadline)
+                else:
+                    self._dispatch(ipc, action, params)
                 time.sleep(0.04)
+                if shader_deadline is not None:
+                    return self._refresh_now(ipc, timeout=self._shader_timeout(shader_deadline))
                 return self._refresh_now(ipc)
             except IpcError as exc:
                 raise PlayerError(tr('Команда «{}» не выполнена: {}').format(action, exc)) from exc
+            finally:
+                if shader_deadline is not None:
+                    self._shader_command.clear()
 
     def set_media_title(self, expected_path: str, title: str) -> bool:
         """Показать реальное название файла в mpv (окно, uosc, media-title).
@@ -879,7 +943,18 @@ class PlayerManager:
             except PlayerError:
                 return False
 
-    def _dispatch(self, ipc: MpvIpc, action: str, params: dict[str, Any]) -> None:
+    def _end_speed_hold(self, ipc: MpvIpc) -> None:
+        hold = self._speed_hold
+        if not hold:
+            return
+        owner, path, original = hold
+        if owner is ipc and ipc.get_property("path") == path:
+            ipc.command(["set_property", "file-local-options/speed", original])
+        # File-local options revert automatically on the next file.
+        self._speed_hold = None
+
+    def _dispatch(self, ipc: MpvIpc, action: str, params: dict[str, Any], *,
+                  shader_deadline: float | None = None) -> None:
         if action == "language":
             self._send_language(ipc)
         elif action in ("keypress", "keydown", "keyup"):
@@ -894,6 +969,31 @@ class PlayerManager:
         elif action == "seek_by":
             delta = _number(params.get("delta"), 0.0)
             ipc.command(["seek", f"{delta:.3f}", "relative+exact"])
+        elif action == "speed":
+            value = _number(params.get("value"), -1.0)
+            if not 0.5 <= value <= 3.0:
+                raise PlayerError(tr("Скорость должна быть от 0,5 до 3"))
+            self._end_speed_hold(ipc)
+            ipc.command(["set_property", "speed", value])
+        elif action == "speed_hold_start":
+            path = ipc.get_property("path")
+            if not path or ipc.get_property("pause"):
+                return
+            hold = self._speed_hold
+            if hold and hold[0] is ipc and hold[1] == path:
+                return
+            self._speed_hold = None
+            value = _number(ipc.get_property("speed"), 1.0)
+            if value < 2.0:
+                target = 2.0
+            elif value < 3.0:
+                target = 3.0
+            else:
+                return
+            ipc.command(["set_property", "file-local-options/speed", target])
+            self._speed_hold = (ipc, path, value)
+        elif action == "speed_hold_end":
+            self._end_speed_hold(ipc)
         elif action == "volume":
             value = max(0.0, min(200.0, _number(params.get("value"), 100.0)))
             ipc.command(["set_property", "volume", round(value, 2)])
@@ -934,6 +1034,36 @@ class PlayerManager:
                 ipc.command(["af", "add" if enable else "remove", LEVEL_FILTER if enable else "@" + LEVEL_LABEL])
                 if _has_label(ipc.get_property("af"), LEVEL_LABEL) != enable:
                     raise PlayerError(tr('mpv не применил нормализацию'))
+        elif action in ("picture_preset", "picture_deband"):
+            picture_path = params.get("_expected_path") or ipc.get_property("path")
+            if ipc.get_property("current-vo") not in picture.SUPPORTED_OUTPUTS:
+                raise PlayerError(tr("Настройки изображения требуют gpu или gpu-next"))
+            if action == "picture_deband":
+                enabled = params.get("enabled")
+                if not isinstance(enabled, bool):
+                    raise PlayerError(tr("Не удалось изменить Debanding"))
+                self._check_path(ipc, picture_path)
+                ipc.command(["set_property", "file-local-options/deband", enabled])
+                self._check_path(ipc, picture_path)
+                if ipc.get_property("deband") is not enabled:
+                    raise PlayerError(tr("Не удалось изменить Debanding"))
+            else:
+                name = params.get("preset")
+                chain = ipc.get_property("glsl-shaders")
+                if not picture.chain_valid(chain):
+                    raise PlayerError(tr("Не удалось прочитать список шейдеров"))
+                try:
+                    updated = picture.with_preset(picture.preset_paths(self.settings.get("config_dir")), chain, name)
+                except ValueError as exc:
+                    raise PlayerError(tr("Шейдер не установлен")) from exc
+                if updated != chain:
+                    self._check_path(ipc, picture_path)
+                    deadline = shader_deadline if shader_deadline is not None else time.monotonic() + SHADER_COMMAND_TIMEOUT
+                    ipc.command(["set_property", "file-local-options/glsl-shaders", updated],
+                                timeout=self._shader_timeout(deadline))
+                    self._check_path(ipc, picture_path, timeout=self._shader_timeout(deadline))
+                    if not picture.same_chain(ipc.get_property("glsl-shaders", timeout=self._shader_timeout(deadline)), updated):
+                        raise PlayerError(tr("Не удалось применить шейдер"))
         elif action == "sub_delay":
             ipc.command(["set_property", "file-local-options/sub-delay", str(params["delay"])])
         elif action == "sub_style":

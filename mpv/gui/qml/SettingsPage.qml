@@ -32,7 +32,8 @@ ColumnLayout {
             ['tracks', page.tr('Запоминать дорожки'), page.tr('Выбор озвучки и субтитров для каждого сериала и фильма.')],
             ['custom', page.tr('Свой стиль субтитров'), page.tr('При отключении возвращается оформление mpv.')],
             ['levels', page.tr('Нормализация звука'), page.tr('Сглаживает перепады громкости. Ночной режим имеет приоритет.')],
-            ['intro', page.tr('Пропуск заставок'), page.tr('Настройка скрипта Intro Skip при следующем запуске mpv.')]
+            ['intro', page.tr('Пропуск заставок'), page.tr('Настройка скрипта Intro Skip при следующем запуске mpv.')],
+            ['spoilers', page.tr('Защита от спойлеров'), page.tr('Скрывать кадры, названия и оценки непросмотренных серий.')]
         ],
         [
             ['autoScan', page.tr('Автоматический поиск файлов'), page.tr('Проверять папки во время работы. Можно пересканировать вручную.')],
@@ -56,6 +57,11 @@ ColumnLayout {
             ['night', page.tr('Кнопка «Ночной режим»'), page.tr('Только видимость кнопки. Горячие клавиши mpv не меняются.')],
             ['blur', page.tr('Кнопка «Блюр»'), page.tr('Показывать управление размытием в плеере.')],
             ['sleep', page.tr('Кнопка таймера сна'), page.tr('Скрытие кнопки не отменяет запущенный таймер.')]
+        ],
+        [
+            ['notifyRelease', page.tr('Выход серий'), page.tr('В момент эфира по AniList или после подтверждения выхода в TMDB.')],
+            ['notifyMove', page.tr('Переносы дат'), page.tr('Когда у отслеживаемой серии меняется дата или время эфира.')],
+            ['notifyFile', page.tr('Новые файлы'), page.tr('Когда сканирование находит новые фильмы или серии отслеживаемых тайтлов.')]
         ]
         ]
     }
@@ -86,11 +92,11 @@ ColumnLayout {
         spacing: 8
         Repeater {
             id: tabs
-            model: 4
+            model: 5
             UiButton {
                 required property int index
                 objectName: 'settings-tab-' + index
-                text: page.tr(['Воспроизведение', 'Данные', 'Интерфейс', 'Оформление'][index])
+                text: page.tr(['Воспроизведение', 'Данные', 'Интерфейс', 'Оформление', 'Уведомления'][index])
                 checked: page.tab === index
                 Accessible.role: Accessible.PageTab
                 Accessible.selected: checked
@@ -141,6 +147,59 @@ ColumnLayout {
             }
         }
     }
+    RowLayout {
+        visible: page.tab === 1
+        Layout.fillWidth: true
+        spacing: 8
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            Text {
+                Layout.fillWidth: true
+                text: page.tr('Источник поиска для скачивания')
+                color: app.theme.colors.ink
+                font.family: T.family
+                font.pixelSize: 15
+                font.bold: true
+                wrapMode: Text.Wrap
+            }
+            Text {
+                Layout.fillWidth: true
+                text: page.tr('Используется, если для карточки не сохранена собственная ссылка.')
+                color: app.theme.colors.muted
+                font.family: T.family
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
+        }
+        Repeater {
+            model: [{id: 'piratebay', label: 'The Pirate Bay'}, {id: 'rutracker', label: 'RuTracker'}]
+            UiButton {
+                required property var modelData
+                objectName: 'download-source-' + modelData.id
+                text: modelData.label
+                checked: app.downloadSource === modelData.id
+                onClicked: app.setDownloadSource(modelData.id)
+            }
+        }
+    }
+    RowLayout {
+        visible: page.tab === 4
+        Layout.fillWidth: true
+        Text {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: page.tr('Уведомления Windows работают, пока открыт центр BetterMPV, в том числе в свёрнутом окне.')
+            color: app.theme.colors.ink2
+            font.family: T.family; font.pixelSize: 15
+        }
+        UiButton {
+            objectName: 'testNotification'
+            text: page.tr('Проверить уведомления')
+            enabled: app.features.notifyRelease || app.features.notifyMove || app.features.notifyFile
+            onClicked: app.testNotification()
+        }
+    }
     ListView {
         id: list
         objectName: 'settings-options'
@@ -158,7 +217,7 @@ ColumnLayout {
         }
         visible: page.tab !== 3
         Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-        model: page.tab < 3 ? page.sections[page.tab] : []
+        model: page.tab === 4 ? page.sections[3] : page.tab < 3 ? page.sections[page.tab] : []
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
         bottomMargin: 20; spacing: 3
@@ -286,6 +345,7 @@ ColumnLayout {
                 columns: Math.max(1, Math.min(4, Math.floor(themeView.width / 300)))
                 columnSpacing: 12
                 rowSpacing: 12
+                uniformCellWidths: true
 
                 Repeater {
                     id: cards
@@ -307,6 +367,8 @@ ColumnLayout {
                         required property var modelData
                         readonly property bool active: app.theme.themeId === modelData.id
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1
                         Layout.preferredHeight: 196
                         implicitHeight: 196
                         leftPadding: 14; rightPadding: 14; topPadding: 14; bottomPadding: 12
@@ -420,6 +482,9 @@ ColumnLayout {
                                 wrapMode: Text.Wrap
                                 maximumLineCount: 2
                                 elide: Text.ElideRight
+                                HoverHandler { id: descriptionHover }
+                                ToolTip.visible: truncated && descriptionHover.hovered
+                                ToolTip.text: text
                             }
                         }
                     }

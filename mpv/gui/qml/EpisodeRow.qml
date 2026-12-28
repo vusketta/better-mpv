@@ -9,6 +9,8 @@ Rectangle {
     property string showId: ''
     property string currentPath: ''
     property bool paused: false
+    readonly property bool spoilerHidden: !!ep.spoilerHidden
+    property int completedWatchCount: 0
 
     function pathKey(value) { return String(value || '').replace(/\\/g, '/').toLowerCase() }
     function ratingHint() {
@@ -106,7 +108,7 @@ Rectangle {
                 readonly property bool hasTitle: !!(root.ep && root.ep.episodeTitle)
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                text: titleText.hasTitle ? String(root.ep.episodeTitle) : String(root.ep && root.ep.filename || '')
+                text: root.spoilerHidden ? (app.translations['Сведения скрыты'] || 'Сведения скрыты') : titleText.hasTitle ? String(root.ep.episodeTitle) : String(root.ep && root.ep.filename || '')
                 color: titleText.hasTitle ? app.theme.colors.ink : app.theme.colors.ink2
                 font.family: T.family
                 font.pixelSize: titleText.hasTitle ? 15 : 14
@@ -114,15 +116,22 @@ Rectangle {
                 elide: titleText.hasTitle ? Text.ElideRight : Text.ElideMiddle
                 maximumLineCount: 1
                 HoverHandler { id: titleHover }
-                ToolTip.visible: titleHover.hovered && titleText.hasTitle
+                ToolTip.visible: titleHover.hovered && titleText.hasTitle && !root.spoilerHidden
                 ToolTip.delay: 600
-                ToolTip.text: [root.ep.label, root.ep.episodeTitle, root.ep.filename].filter(Boolean).join(' · ')
+                ToolTip.text: root.spoilerHidden ? '' : [root.ep.label, root.ep.episodeTitle, root.ep.filename].filter(Boolean).join(' · ')
             }
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                visible: root.partial || root.isCurrent
-                text: root.isCurrent ? (root.paused ? (app.translations['Воспроизведение приостановлено'] || 'Воспроизведение приостановлено') : (app.translations['Воспроизводится сейчас'] || 'Воспроизводится сейчас')) : String(root.ep.progressText || '')
+                objectName: 'episode-completed-watches'
+                visible: root.partial || root.isCurrent || root.completedWatchCount > 0
+                readonly property string playbackText: root.isCurrent
+                    ? (root.paused ? (app.translations['Воспроизведение приостановлено'] || 'Воспроизведение приостановлено')
+                                   : (app.translations['Воспроизводится сейчас'] || 'Воспроизводится сейчас'))
+                    : (root.partial ? String(root.ep.progressText || '') : '')
+                readonly property string countText: root.completedWatchCount > 0
+                    ? (app.translations['Досмотрено до конца: '] || 'Досмотрено до конца: ') + root.completedWatchCount : ''
+                text: [playbackText, countText].filter(Boolean).join(' · ')
                 color: app.theme.colors.muted
                 font.family: T.family
                 font.pixelSize: 12
@@ -131,6 +140,17 @@ Rectangle {
             }
         }
 
+        IconButton {
+            objectName: 'episode-spoiler-toggle'
+            visible: !!root.ep.spoilerAvailable
+            Layout.alignment: Qt.AlignVCenter
+            flatStyle: true
+            glyph: root.spoilerHidden ? 'visibility' : 'visibility_off'
+            hint: root.spoilerHidden
+                ? (app.translations['Показать сведения о серии'] || 'Показать сведения о серии')
+                : (app.translations['Скрыть сведения о серии'] || 'Скрыть сведения о серии')
+            onClicked: app.toggleEpisodeSpoilers(root.ep.path)
+        }
         MarkButton {
             visible: app.features.marks
             showKey: root.showId

@@ -10,10 +10,16 @@ import time
 
 from journal_values import SESSION_ID, epoch_seconds, finite_number, parse_day
 from media import normalize_key
+from picture import preferences as picture_preferences
+import card_links
+import backlog
+from release_calendar import valid_link
 
 MAX_RECORDS = 50000
 BACKUP_LIMIT = 25 * 1024 * 1024
-_BACKUP_OPTIONS = {"theme", "features", "sub_style", "rewind", "autoplay", "collections", "watchlist"}
+_BACKUP_OPTIONS = {"theme", "features", "sub_style", "rewind", "autoplay", "collections", "player_volume", "watchlist",
+                   card_links.PREFERENCES, card_links.SOURCE_OPTION, backlog.OPTION, backlog.ORDER,
+                   "myRatings", "favoriteGenres", "hiddenPicks", "release_tracking", "anime_links"}
 
 
 def _backup_json(value, limit: int = 32768):
@@ -34,10 +40,14 @@ def _backup_options(raw: dict) -> dict:
         if name == "theme":
             if isinstance(value, str) and value.strip():
                 result[name] = value.strip()[:64]
-        elif name == "features":
+        elif name in ("features", "release_tracking"):
             if isinstance(value, dict):
                 result[name] = {str(k): v for k, v in value.items()
                                 if isinstance(k, str) and len(k) <= 80 and isinstance(v, bool)}
+        elif name == "anime_links":
+            if isinstance(value, dict) and all(isinstance(k, str) and 0 < len(k) <= 100 and valid_link(v)
+                                                for k, v in value.items()):
+                result[name] = value
         elif name == "sub_style":
             clean = _backup_json(value, 4096)
             if isinstance(clean, dict):
@@ -45,12 +55,34 @@ def _backup_options(raw: dict) -> dict:
         elif name == "rewind":
             if isinstance(value, int) and not isinstance(value, bool) and value in (0, 5, 7, 10, 15):
                 result[name] = value
+        elif name == "player_volume":
+            if type(value) in (int, float) and 0 <= value <= 200:
+                result[name] = value
         elif name == "autoplay":
             if isinstance(value, bool):
                 result[name] = value
         elif name == "watchlist":
             if isinstance(value, list):
                 result[name] = list(dict.fromkeys(item for item in value if isinstance(item, str) and item))
+        elif name == backlog.OPTION:
+            if isinstance(value, dict) and len(value) <= MAX_RECORDS:
+                result[name] = backlog.priorities(value)
+        elif name == backlog.ORDER:
+            if value in backlog.SORTS:
+                result[name] = value
+        elif name == card_links.SOURCE_OPTION:
+            if value in card_links.SOURCES:
+                result[name] = value
+        elif name == card_links.PREFERENCES:
+            if isinstance(value, dict) and len(value) <= MAX_RECORDS:
+                result[name] = {key: url for key, url in value.items()
+                                if isinstance(key, str) and card_links.KEY.fullmatch(key)
+                                and isinstance(url, str) and card_links.web_url(url) == url}
+        elif name == "myRatings" and isinstance(value, dict) and len(value) <= MAX_RECORDS:
+            result[name] = {k: v for k, v in value.items()
+                            if isinstance(k, str) and 0 < len(k) <= 64 and type(v) is int and 1 <= v <= 10}
+        elif name in ("favoriteGenres", "hiddenPicks") and isinstance(value, list) and len(value) <= MAX_RECORDS:
+            result[name] = list(dict.fromkeys(g for g in value if isinstance(g, str) and 0 < len(g) <= 160))
         elif name == "collections":
             if isinstance(value, dict):
                 clean = {}
@@ -64,6 +96,9 @@ def _backup_options(raw: dict) -> dict:
                         member for member in members if isinstance(member, str) and member
                     ))
                 result[name] = clean
+        elif name.startswith("picture/") and len(name) <= 160:
+            if isinstance(value, dict):
+                result[name] = picture_preferences(value)
         elif name.startswith("tracks/") and len(name) <= 160:
             clean = _backup_json(value, 32768)
             if isinstance(clean, dict):
@@ -82,8 +117,8 @@ def snapshot(db):
             "SELECT path, updated, position, duration, finished FROM progress ORDER BY path")
     ]
     sessions = []
-    for path, series, title, label, started, seconds, day, finished, source_id in db.execute(
-            "SELECT path, series, title, label, started, seconds, day, finished, source_id "
+    for path, series, title, label, started, seconds, day, finished, source_id, eof_confirmed in db.execute(
+            "SELECT path, series, title, label, started, seconds, day, finished, source_id, eof_confirmed "
             "FROM sessions ORDER BY started, id"):
         parsed = parse_day(day)
         sessions.append({
@@ -91,6 +126,7 @@ def snapshot(db):
             "label": str(label or ""), "started": finite_number(started), "seconds": max(0.0, finite_number(seconds)),
             "day": parsed.isoformat() if parsed else str(day or ""),
             "finished": bool(finished), "source_id": str(source_id) if source_id else None,
+            "eof_confirmed": bool(eof_confirmed),
         })
     manual = []
     for entry_id, kind, title, url, added, watched, watched_at in db.execute(
@@ -100,7 +136,7 @@ def snapshot(db):
             "added": finite_number(added), "watched": bool(watched), "watched_at": finite_number(watched_at),
         })
     options = {name: value for name, value in options.items()
-               if name in _BACKUP_OPTIONS or name.startswith("tracks/")}
+               if name in _BACKUP_OPTIONS or name.startswith(("tracks/", "picture/"))}
     return {"format": "better-mpv-backup", "version": 1, "created_at": int(time.time()),
             "options": options, "progress": progress, "sessions": sessions, "manual": manual,
             "links": [list(row) for row in db.execute("SELECT * FROM manual_links ORDER BY entry")],
@@ -123,7 +159,7 @@ def validate_backup(payload):
         raise ValueError("Слишком большой объём данных")
     options = _backup_options(options_raw)
     for key, value in options_raw.items():
-        if (key in _BACKUP_OPTIONS or key.startswith("tracks/")) and options.get(key) != value:
+        if (key in _BACKUP_OPTIONS or key.startswith(("tracks/", "picture/"))) and options.get(key) != value:
             raise ValueError("Повреждённые настройки резервной копии")
     progress = []
     seen_paths = set()
@@ -169,6 +205,9 @@ def validate_backup(payload):
         finished = item.get("finished")
         if not isinstance(finished, bool):
             raise ValueError("Повреждённая отметка истории")
+        eof_confirmed = item.get("eof_confirmed", False)
+        if not isinstance(eof_confirmed, bool) or (eof_confirmed and not finished):
+            raise ValueError("Invalid EOF confirmation")
         source_id = item.get("source_id")
         # Lua sources identify a daily segment, not just the raw session id.
         if isinstance(source_id, str) and source_id.startswith("lua:"):
@@ -184,6 +223,7 @@ def validate_backup(payload):
         sessions.append((
             path[:4096], str(series or "")[:200], str(title or "")[:300], str(label or "")[:200],
             started, seconds, day, int(finished), source_id,
+            int(eof_confirmed and bool(source_id and source_id.startswith("lua:"))),
         ))
     manual = []
     seen_manual = set()

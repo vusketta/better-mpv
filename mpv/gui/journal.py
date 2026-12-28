@@ -1,5 +1,6 @@
 """Local viewing sessions and library preferences, separate from mpv's files."""
 from i18n import ENGLISH, tr
+import spoilers
 from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
@@ -13,6 +14,8 @@ import time
 import uuid
 
 import backup
+import backlog
+import card_links
 import relink
 from journal_values import SESSION_ID, epoch_seconds, finite_number, parse_day
 from media import normalize_key
@@ -88,7 +91,7 @@ class Journal:
                     position REAL, duration REAL, finished INT);
                 CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, path TEXT, series TEXT,
                     title TEXT, label TEXT, started REAL, seconds REAL, day TEXT, finished INT,
-                    source_id TEXT);
+                    source_id TEXT, eof_confirmed INT NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS removed_sessions (source_id TEXT PRIMARY KEY);
                 CREATE INDEX IF NOT EXISTS calendar ON sessions(day);
                 CREATE TABLE IF NOT EXISTS ledger_state (path TEXT PRIMARY KEY, offset INTEGER,
@@ -107,7 +110,11 @@ class Journal:
             columns = {row[1] for row in db.execute("PRAGMA table_info(sessions)")}
             if "source_id" not in columns:
                 db.execute("ALTER TABLE sessions ADD COLUMN source_id TEXT")
+            if "eof_confirmed" not in columns:
+                db.execute("ALTER TABLE sessions ADD COLUMN eof_confirmed INT NOT NULL DEFAULT 0")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS sessions_source ON sessions(source_id)")
+            db.execute("CREATE INDEX IF NOT EXISTS completed_watch_series ON sessions(series) "
+                       "WHERE eof_confirmed=1 AND finished=1")
             ledger_columns = {row[1] for row in db.execute("PRAGMA table_info(ledger_state)")}
             if "tail" not in ledger_columns:
                 db.execute("ALTER TABLE ledger_state ADD COLUMN tail BLOB")
@@ -121,9 +128,13 @@ class Journal:
             yield db
 
     def save(self, name, value):
+        self.save_options({name: value})
+
+    def save_options(self, values):
         with self.db() as db:
-            db.execute("INSERT OR REPLACE INTO options VALUES (?,?)", (name, json.dumps(value)))
-        self.options[name] = value
+            db.executemany("INSERT OR REPLACE INTO options VALUES (?,?)",
+                           [(name, json.dumps(value)) for name, value in values.items()])
+        self.options.update(values)
 
     @contextmanager
     def retain_movie(self, show):
@@ -156,7 +167,12 @@ class Journal:
         kept = [key for key in members if key not in keys]
         if kept != members:
             db.execute("INSERT OR REPLACE INTO options VALUES ('watchlist',?)", (json.dumps(kept),))
-        return kept
+        values = backlog.priorities(self.options.get(backlog.OPTION))
+        cleaned = {key: value for key, value in values.items() if key not in keys}
+        if cleaned != values:
+            db.execute("INSERT OR REPLACE INTO options VALUES (?,?)",
+                       (backlog.OPTION, json.dumps(cleaned)))
+        return kept, cleaned
 
     def remove_movies(self, keys, erase):
         groups = self.options.get("collections", {})
@@ -175,9 +191,11 @@ class Journal:
             if remaining != groups:
                 db.execute("INSERT OR REPLACE INTO options VALUES ('collections',?)",
                            (json.dumps(remaining, ensure_ascii=False),))
-            bookmarks = self._remove_bookmarks(db, keys)
+            bookmarks, priorities = self._remove_bookmarks(db, keys)
         if "watchlist" in self.options:
             self.options["watchlist"] = bookmarks
+        if backlog.OPTION in self.options:
+            self.options[backlog.OPTION] = priorities
         if remaining != groups:
             self.options["collections"] = remaining
 
@@ -206,13 +224,27 @@ class Journal:
                              "FROM manual WHERE id = ?", (entry_id,)).fetchone()
         return self._manual_row(row)
 
-    def add_manual(self, kind, title, url="", watched=False):
+    def ensure_catalog_entry(self, entry_id, kind, title, *, watched=False):
+        """Insert a provider-keyed entry once; never replace the user's URL or marks."""
+        now = time.time()
+        with self.db() as db:
+            db.execute("INSERT OR IGNORE INTO manual(id, kind, title, url, added, watched, watched_at) "
+                       "VALUES (?, ?, ?, '', ?, ?, ?)",
+                       (entry_id, kind, title, now, int(bool(watched)), now if watched else 0.0))
+        return entry_id
+
+    def add_manual(self, kind, title, url="", watched=False, bookmark=False):
         entry_id = "manual:" + uuid.uuid4().hex[:12]
         now = time.time()
         with self.db() as db:
             db.execute("INSERT INTO manual(id, kind, title, url, added, watched, watched_at) "
                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
                        (entry_id, kind, title, url, now, int(bool(watched)), now if watched else 0.0))
+            if bookmark:
+                members = list(self.options.get("watchlist", [])) + [entry_id]
+                db.execute("INSERT OR REPLACE INTO options VALUES ('watchlist',?)", (json.dumps(members),))
+        if bookmark:
+            self.options["watchlist"] = members
         return entry_id
 
     def save_manual(self, entry_id, kind, title, url, watched):
@@ -234,6 +266,21 @@ class Journal:
                        "WHERE id = ?", (kind, title, url, int(bool(watched)), watched_at, entry_id))
         return entry_id
 
+    def set_manual_download_url(self, entry_id, url):
+        """Edit only the existing manual URL; never touch its watch state or title."""
+        links = card_links.saved_links(self.options)
+        if url:
+            links.pop(entry_id, None)
+        else:
+            links[entry_id] = ""
+        with self.db() as db:
+            if not db.execute("UPDATE manual SET url=? WHERE id=?", (url, entry_id)).rowcount:
+                return False
+            db.execute("INSERT OR REPLACE INTO options VALUES (?,?)",
+                       (card_links.PREFERENCES, json.dumps(links)))
+        self.options[card_links.PREFERENCES] = links
+        return True
+
     def set_manual_watched(self, entry_id, watched):
         now = time.time()
         with self.db() as db:
@@ -251,6 +298,9 @@ class Journal:
         return True
 
     def attach_manual(self, pairs, shows):
+        members = list(self.options.get("watchlist", []))
+        priorities = backlog.priorities(self.options.get(backlog.OPTION))
+        old_members, old_priorities = members[:], priorities.copy()
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
             for entry, (target, method) in pairs.items():
@@ -263,6 +313,25 @@ class Journal:
                 db.execute("INSERT INTO manual_links VALUES (?,?,?,?,?,?)",
                            (entry, target, method, time.time(), path, sample[0] if sample else ""))
                 db.execute("DELETE FROM rejected_links WHERE entry=? AND target=?", (entry, target))
+                # Both bookmarks now identify one title; follow the stable manual ID.
+                if target in members:
+                    value = priorities.pop(target, backlog.DEFAULT)
+                    if entry in members:
+                        value = max(value, priorities.get(entry, backlog.DEFAULT), key=backlog.rank)
+                    members = list(dict.fromkeys(entry if key == target else key for key in members))
+                    if value != backlog.DEFAULT:
+                        priorities[entry] = value
+                    else:
+                        priorities.pop(entry, None)
+            if members != old_members:
+                db.execute("INSERT OR REPLACE INTO options VALUES ('watchlist',?)", (json.dumps(members),))
+            if priorities != old_priorities:
+                db.execute("INSERT OR REPLACE INTO options VALUES (?,?)",
+                           (backlog.OPTION, json.dumps(priorities)))
+        if members != old_members:
+            self.options["watchlist"] = members
+        if priorities != old_priorities:
+            self.options[backlog.OPTION] = priorities
 
     def detach_manual(self, entry):
         with self.db() as db:
@@ -341,11 +410,34 @@ class Journal:
                     if changed:
                         db.execute("INSERT OR REPLACE INTO options VALUES ('collections', ?)",
                                    (json.dumps(collections),))
-            bookmarks = self._remove_bookmarks(db, {entry_id})
+            bookmarks, priorities = self._remove_bookmarks(db, {entry_id})
+            ratings = dict(self.options.get("myRatings", {}))
+            removed_rating = ratings.pop(entry_id, None) is not None
+            if removed_rating:
+                db.execute("INSERT OR REPLACE INTO options VALUES ('myRatings',?)", (json.dumps(ratings),))
+            hidden = self.options.get("hiddenPicks", [])
+            remaining_hidden = [key for key in hidden if key != entry_id]
+            if remaining_hidden != hidden:
+                db.execute("INSERT OR REPLACE INTO options VALUES ('hiddenPicks',?)",
+                           (json.dumps(remaining_hidden),))
+            downloads = card_links.saved_links(self.options)
+            removed_download = entry_id in downloads
+            if removed_download:
+                del downloads[entry_id]
+                db.execute("INSERT OR REPLACE INTO options VALUES (?,?)",
+                           (card_links.PREFERENCES, json.dumps(downloads)))
+        if removed_rating:
+            self.options["myRatings"] = ratings
+        if remaining_hidden != hidden:
+            self.options["hiddenPicks"] = remaining_hidden
+        if removed_download:
+            self.options[card_links.PREFERENCES] = downloads
         if changed:
             self.options["collections"] = collections
         if "watchlist" in self.options:
             self.options["watchlist"] = bookmarks
+        if backlog.OPTION in self.options:
+            self.options[backlog.OPTION] = priorities
         return True
 
     def discover(self, shows):
@@ -555,7 +647,8 @@ class Journal:
             position = max(0.0, finite_number(event.get("position"), 0.0))
             duration = max(0.0, finite_number(event.get("duration"), 0.0))
             near_end = duration > 0 and position >= duration - min(5.0, duration * 0.05)
-            finished = bool(event.get("finished")) or near_end
+            eof_confirmed = event.get("eof_confirmed") is True
+            finished = bool(event.get("finished")) or near_end or eof_confirmed
             if record:
                 start_day = datetime.fromtimestamp(started).date().isoformat()
                 for day_text, seconds in clean_days.items():
@@ -570,25 +663,26 @@ class Journal:
                         except (ValueError, OSError, OverflowError):
                             seg_started = started
                     row = db.execute(
-                        "SELECT seconds, finished FROM sessions WHERE source_id=?", (source_id,)
+                        "SELECT seconds, finished, eof_confirmed FROM sessions WHERE source_id=?", (source_id,)
                     ).fetchone()
                     if row is None:
                         db.execute(
-                            "INSERT INTO sessions (path, series, title, label, started, seconds, day, finished, source_id) "
-                            "VALUES (?,?,?,?,?,?,?,?,?)",
+                            "INSERT INTO sessions (path, series, title, label, started, seconds, day, finished, source_id, eof_confirmed) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (path_key, series, title, label, seg_started, seconds, day_text,
-                             int(finished), source_id),
+                             int(finished), source_id, int(eof_confirmed)),
                         )
                         changed = True
                     else:
                         old_seconds = finite_number(row[0], 0.0)
                         old_finished = bool(row[1])
-                        if seconds > old_seconds + 1e-6 or (finished and not old_finished):
+                        old_eof = bool(row[2])
+                        if seconds > old_seconds + 1e-6 or (finished and not old_finished) or (eof_confirmed and not old_eof):
                             db.execute(
-                                "UPDATE sessions SET seconds=?, finished=?, path=?, series=?, title=?, label=? "
+                                "UPDATE sessions SET seconds=?, finished=?, path=?, series=?, title=?, label=?, eof_confirmed=? "
                                 "WHERE source_id=?",
                                 (max(old_seconds, seconds), int(old_finished or finished),
-                                 path_key, series, title, label, source_id),
+                                 path_key, series, title, label, int(old_eof or eof_confirmed), source_id),
                             )
                             changed = True
                 if finished:
@@ -614,6 +708,40 @@ class Journal:
                 if cur.rowcount > 0:
                     changed = True
         return changed
+
+    def completed_watch_counts(self, series, paths):
+        """Count recorded, explicit EOF sessions; deduplicate their midnight segments.
+
+        Exclude old history on a reused path and require the current title ID.
+        Missing/deleted history, manual marks and estimated completion do not
+        contribute.  A resumed session that reaches EOF is a completion too.
+        """
+        wanted = {normalize_key(path) for path in paths if path}
+        if not series or not wanted:
+            return {}
+        sessions = {}
+        with self.db() as db:
+            for path, source, started, cutoff in db.execute("""
+                    SELECT s.path, s.source_id, s.started, r.cutoff FROM sessions s
+                    LEFT JOIN reused_paths r ON r.path=s.path
+                    WHERE s.series=? AND s.eof_confirmed=1 AND s.finished=1
+                    """, (series,)):
+                key = normalize_key(path)
+                if key not in wanted or not isinstance(source, str) or not source.startswith("lua:"):
+                    continue
+                raw_id, _, day = source[4:].partition("|")
+                if not SESSION_ID.fullmatch(raw_id) or not parse_day(day):
+                    continue
+                # Current Lua generates time-pid-counter IDs at file load.
+                # A later daily segment alone cannot prove a session began after
+                # replacement, even if its earlier history was erased.
+                first = raw_id.split("-", 1)[0]
+                loaded = epoch_seconds(first, None) if first.isdecimal() else None
+                original = min(started, loaded) if loaded is not None else started
+                group = sessions.setdefault(key, {})
+                group[raw_id] = (min(group.get(raw_id, (original, cutoff))[0], original), cutoff)
+        return {key: sum(cutoff is None or started > cutoff for started, cutoff in ids.values())
+                for key, ids in sessions.items()}
 
     @staticmethod
     def _history_bounds(date_from, date_to):
@@ -653,7 +781,7 @@ class Journal:
             self.current.update(removed=True, id=None)
         return True
 
-    def history(self, views, limit, date_from=None, date_to=None, kind="all"):
+    def history(self, views, limit, date_from=None, date_to=None, kind="all", *, spoiler_reveals=None):
         """One card per file and recorded local day, newest activity first."""
         views = views or {}
         library = {}
@@ -698,7 +826,12 @@ class Journal:
                         label = tr("Фильм")
                     else:
                         label = selected_ep.get("label") or label or ""
-                    episode_title = str(selected_ep.get("episodeTitle") or "").strip()
+                    if (spoiler_reveals is not None and not movie and
+                            spoilers.hidden(selected_ep, selected_view.get("kind"), True, spoiler_reveals)):
+                        label = spoilers.safe_label(selected_ep)
+                        episode_title = ""
+                    else:
+                        episode_title = str(selected_ep.get("episodeTitle") or "").strip()
                     if episode_title and episode_title != label:
                         label = f"{label} · {episode_title}" if label else episode_title
                     groups[key] = dict(
@@ -780,6 +913,86 @@ class Journal:
                     month=elapsed(sum(v for k, v in days.items() if k.startswith(month))),
                     calendar=calendar, top=top, start=start.strftime("%d.%m"), end=today.strftime("%d.%m"))
 
+    def annual_years(self, today=None):
+        """Selectable years from recorded local viewing dates, plus the current year."""
+        years = {(today or date.today()).year}
+        with self.db() as db:
+            for (day,) in db.execute("SELECT DISTINCT day FROM sessions WHERE seconds > 0"):
+                parsed = parse_day(day)
+                if parsed:
+                    years.add(parsed.year)
+        return sorted(years, reverse=True)
+
+    def annual_report(self, views, year):
+        """Aggregate only persisted actual watch time, using each session's local day.
+
+        Genres are based on available title metadata and overlap intentionally.
+        No completion is inferred from progress, marks, or the library's files.
+        """
+        if type(year) is not int or not 1 <= year <= 9999:
+            return {}
+        views = views or {}
+        days, titles, genres, months = Counter(), Counter(), Counter(), Counter()
+        names, completed = {}, set()
+        genre_seconds = 0.0
+        with self.db() as db:
+            sessions = db.execute(
+                """SELECT day,series,title,path,seconds,finished FROM sessions
+                   WHERE day BETWEEN ? AND ? ORDER BY day,started,id""",
+                (f"{year:04d}-01-01", f"{year:04d}-12-31"),
+            )
+            for day, series, title, path, seconds, finished in sessions:
+                parsed = parse_day(day)
+                seconds = finite_number(seconds)
+                if not parsed or seconds <= 0:
+                    continue
+                days[parsed] += seconds
+                months[parsed.month] += seconds
+                file_key = normalize_key(path)
+                # The recorded title ID, not a recently scanned file at the same path,
+                # is the authority for title and genre attribution.
+                key = ("series", series) if series else ("file", file_key or title)
+                view = views.get(series, {}) if series else {}
+                names[key] = str(view.get("displayTitle") or title or tr("Без названия"))
+                titles[key] += seconds
+                if finished and file_key:
+                    completed.add((key, file_key))
+                metadata_genres = view.get("genres") if view.get("metaAvailable") else ()
+                known = ({genre.strip() for genre in metadata_genres
+                          if isinstance(genre, str) and genre.strip()}
+                         if isinstance(metadata_genres, (list, tuple)) else set())
+                if known:
+                    genre_seconds += seconds
+                    for genre in known:
+                        genres[genre] += seconds
+        total = sum(days.values())
+        longest = run = 0
+        previous = None
+        for day in sorted(days):
+            run = run + 1 if previous and (day - previous).days == 1 else 1
+            longest = max(longest, run)
+            previous = day
+        busiest = max(sorted(days), key=days.get) if days else None
+
+        def ranked(counts, title_for):
+            peak = max(counts.values(), default=0)
+            order = sorted(counts, key=lambda key: (-counts[key], title_for(key).casefold(),
+                                                     str(key)))
+            return [dict(title=title_for(key), seconds=counts[key],
+                         duration=elapsed(counts[key]), fraction=counts[key] / peak)
+                    for key in order[:5]]
+
+        peak_month = max(months.values(), default=0)
+        return dict(year=year, seconds=total, total=elapsed(total), days=len(days),
+                    completed=len(completed), streak=longest,
+                    busiest=busiest.isoformat() if busiest else "",
+                    busiestTime=elapsed(days[busiest]) if busiest else "",
+                    months=[dict(month=month, seconds=months[month], duration=elapsed(months[month]),
+                                 fraction=months[month] / peak_month if peak_month else 0)
+                            for month in range(1, 13)],
+                    top=ranked(titles, names.__getitem__), genres=ranked(genres, str),
+                    genreTime=elapsed(genre_seconds), genreSeconds=genre_seconds)
+
     def backup_data(self) -> dict:
         with self.db() as db:
             db.execute("BEGIN")
@@ -809,8 +1022,8 @@ class Journal:
                 progress,
             )
             db.executemany(
-                "INSERT INTO sessions(path, series, title, label, started, seconds, day, finished, source_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO sessions(path, series, title, label, started, seconds, day, finished, source_id, eof_confirmed) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 sessions,
             )
             # An explicitly restored segment can receive later playback updates again.

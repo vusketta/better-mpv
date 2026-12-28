@@ -6,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QUrl
+from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
 from media import normalize_key
 
@@ -18,6 +19,20 @@ class WindowTests(WindowTests):
         label = self.window.findChild(QObject, "installedVersion")
         self.assertTrue(label.property("text").startswith(f"BetterMPV v{APP_VERSION} · "))
         self.assertEqual(self.app.version, APP_VERSION)
+
+    def test_tmdb_attribution_in_about_and_credits(self):
+        self.app.navigate("status")
+        self.wait_for(lambda: self.window.findChild(QObject, "tmdbCreditNotice") is not None)
+        notice = self.window.findChild(QObject, "tmdbCreditNotice")
+        self.assertEqual(notice.property("text"),
+                         "This product uses the TMDB API but is not endorsed or certified by TMDB.")
+        logo = self.window.findChild(QObject, "tmdbCreditLogo")
+        self.assertIsNotNone(logo)
+        source = logo.property("source").toString()
+        self.assertTrue(source.endswith("media/tmdb-blue-short.svg"))
+        self.assertFalse(source.startswith(("http:", "https:")))
+        self.wait_for(lambda: logo.property("creditLogoReady"))
+        self.assertGreater(logo.property("implicitWidth"), 0)
 
     def test_scan_failure_releases_busy_state(self):
         app = self.app
@@ -76,6 +91,68 @@ class WindowTests(WindowTests):
         self.click(action)
         self.assertEqual(app.page, "library")
 
+    def test_backlog_add_without_file_priority_and_sort(self):
+        app = self.app
+        app.navigate("watchlist")
+        for width, height in ((1020, 700), (1400, 900)):
+            self.window.resize(width, height)
+            QTest.qWait(70)
+            self.click(self.find("objectName", "manual-add"))
+            QTest.qWait(40)
+            self.find("placeholderText", "Название").setProperty("text", "Длинное синтетическое название " + str(width))
+            self.click(self.find("text", "Добавить"))
+            self.wait_for(lambda: len(app.watchlist) == (1 if width == 1020 else 2))
+            key = next(x["id"] for x in app.journal.manual_entries() if str(width) in x["title"])
+            QTest.qWait(40)
+            priority = self.find("objectName", "backlog-priority-" + key)
+            self.assertIn("Обычный", priority.property("hint"))
+            self.click(priority)
+            self.click(self.find("objectName", "backlog-set-high"))
+            self.assertEqual(app.watchlistPriorities[key], "high")
+            self.assertEqual(app.page, "watchlist")
+            self.assertIn("Высокий", self.find("objectName", "backlog-priority-" + key).property("hint"))
+        self.click(self.find("objectName", "watchlist-sort"))
+        self.assertEqual(app.watchlistSort, "priority")
+        self.click(self.find("objectName", "watchlist-sort"))
+        self.assertEqual(app.watchlistSort, "title")
+
+    def test_resume_unknown_duration_badges_do_not_cross_posters(self):
+        app = self.app
+        app._publish_views([dict(v, canContinue=i < 4,
+                                 displayTitle="Длинное название синтетического сериала " + str(i),
+                                 progress=dict(v.get("progress") or {}, remainingSeconds=0,
+                                               remainingLabel="Длительность неизвестна"))
+                            for i, v in enumerate(app._all_views)])
+        app.navigate("continue")
+        for width, height in ((1020, 700), (1400, 900)):
+            self.window.resize(width, height)
+            QTest.qWait(70)
+            cards = [item for item in walk(self.window.contentItem()) if item.objectName() == "resume-card"]
+            self.assertGreaterEqual(len(cards), 2)
+            bounds = []
+            for card in cards:
+                tag = next(item for item in walk(card) if item.objectName() == "resume-remaining")
+                rect = tag.mapRectToScene(tag.boundingRect())
+                self.assertEqual(tag.property("text"), "Длительность неизвестна")
+                self.assertTrue(card.mapRectToScene(card.boundingRect()).contains(rect))
+                self.assertFalse(any(rect.intersects(other) for other in bounds))
+                bounds.append(rect)
+                accessible = QAccessible.queryAccessibleInterface(card)
+                self.assertIn("Длительность неизвестна", accessible.text(QAccessible.Text.Name))
+
+    def test_long_active_filter_exposes_entire_selection(self):
+        app = self.app
+        genre = "Очень длинная синтетическая категория приключенческих фильмов"
+        app._publish_views([dict(v, genres=[genre]) for v in app._all_views])
+        app.navigate("library")
+        app.setFilter("genre", genre)
+        QTest.qWait(70)
+        facet = self.find("field", "genre")
+        self.assertEqual(facet.property("fullLabel"), "Жанр: " + genre)
+        accessible = QAccessible.queryAccessibleInterface(facet)
+        self.assertEqual(accessible.text(QAccessible.Text.Name), "Жанр: " + genre)
+        self.assertTrue(facet.property("checked"))
+
     def test_amber_navigation_and_library_shelf(self):
         self.app.navigate("continue")
         self.wait_for(lambda: self.app.latestCard.get("id"))
@@ -106,17 +183,95 @@ class WindowTests(WindowTests):
 
     def test_narrow_poster_keeps_rating_and_finished_badges_separate(self):
         app = self.app
-        app._publish_views([dict(v, hasRating=True, ratingText="9.5", completed=True) for v in app._all_views])
+        app._publish_views([dict(v, kind="anime", hasRating=True, ratingText="9.5", completed=True,
+                                 progress=dict(v.get("progress") or {}, cardStatus="Просмотрено"))
+                            for v in app._all_views])
+        app.navigate("library")
+        self.window.requestActivate()
+        QTest.qWait(80)
+        for width, height in ((1020, 700), (1400, 900)):
+            self.window.resize(width, height)
+            QTest.qWait(40)
+            card = self.find("objectName", "poster-card")
+            for poster_width in (168, 130):
+                card.setWidth(poster_width)
+                QTest.qWait(30)
+                rating = self.find("objectName", "poster-rating")
+                eye = self.find("objectName", "poster-watched")
+                self.assertIn(eye, list(walk(card)))
+                self.assertIn(rating, list(walk(card)))
+                self.assertEqual(eye.y(), rating.y())
+                self.assertEqual(eye.width(), 28)
+                accessible = QAccessible.queryAccessibleInterface(card)
+                self.assertIsNotNone(accessible)
+                self.assertIn("Просмотрено", accessible.text(QAccessible.Text.Name))
+                self.assertFalse(rating.mapRectToScene(rating.boundingRect()).intersects(
+                    eye.mapRectToScene(eye.boundingRect())))
+                self.assertTrue(any(item.property("glyph") == "visibility" for item in walk(eye)))
+                self.assertFalse(any(item.property("text") in ("Аниме", "Просмотрено") for item in walk(card)))
+                self.assertNotEqual(self.find("objectName", "poster-subtext").property("text"), "Просмотрено")
+                point = eye.mapToScene(eye.boundingRect().center()).toPoint()
+                QTest.mouseMove(self.window, point)
+                QTest.qWait(30)
+                self.assertTrue(card.property("watchedHovered"))
+                hit = self.find("objectName", "poster-card-hit")
+                self.assertEqual(hit.property("tooltipText"), "Просмотрено")
+                QTest.mouseMove(self.window, rating.mapToScene(rating.boundingRect().center()).toPoint())
+                QTest.qWait(30)
+                self.assertFalse(card.property("watchedHovered"))
+                self.assertIn(card.property("title"), hit.property("tooltipText"))
+        self.click(eye)
+        self.assertEqual(app.page, "show")
+
+    def test_poster_watched_eye_preserves_other_statuses_and_manual_link(self):
+        app = self.app
         app.navigate("library")
         QTest.qWait(80)
         card = self.find("objectName", "poster-card")
-        card.setWidth(168)
-        QTest.qWait(40)
-        badges = [item for item in walk(card) if item.property("text") in ("9.5", "Просмотрено")
-                  and item.property("ink") is not None]
-        self.assertEqual(len(badges), 2)
-        self.assertFalse(badges[0].mapRectToScene(badges[0].boundingRect()).intersects(
-            badges[1].mapRectToScene(badges[1].boundingRect())))
+        base = card.property("show")
+        for completed, status in ((False, "Ждём продолжения"),
+                                  (False, "Все доступные серии просмотрены"),
+                                  (True, "Нет на диске")):
+            with self.subTest(completed=completed, status=status):
+                card.setProperty("show", dict(base, kind="anime", completed=completed,
+                                              progress={"cardStatus": status},
+                                              missing=completed))
+                QTest.qWait(25)
+                sub = next(item for item in walk(card) if item.objectName() == "poster-subtext")
+                self.assertEqual(sub.property("text"), status)
+                self.assertEqual(any(item.objectName() == "poster-watched" for item in walk(card)), completed)
+                if completed:
+                    self.assertTrue(any(item.property("text") == "Нет на диске" for item in walk(card)))
+                self.assertTrue(any(str(item.objectName()).startswith("bookmark-") for item in walk(card)))
+        for language, watched, unwatched in (("ru", "Просмотрено", "Не просмотрено"),
+                                             ("en", "Watched", "Unwatched")):
+            app.setLanguage(language)
+            QTest.qWait(40)
+            card = self.find("objectName", "poster-card")
+            for completed, status, expected in ((True, watched, ""),
+                                                 (False, unwatched, "")):
+                card.setProperty("show", dict(base, kind="anime", manual=True, completed=completed,
+                                              manualStatus=status, manualUrl="https://example.invalid",
+                                              progress=None))
+                QTest.qWait(25)
+                sub = next(item for item in walk(card) if item.objectName() == "poster-subtext")
+                self.assertEqual(sub.property("text"), expected)
+                download = next(item for item in walk(card) if item.objectName().startswith("card-download-"))
+                tmdb = next(item for item in walk(card) if item.objectName().startswith("card-tmdb-"))
+                self.assertFalse(download.mapRectToScene(download.boundingRect()).intersects(
+                    tmdb.mapRectToScene(tmdb.boundingRect())))
+                self.assertLessEqual(download.mapRectToScene(download.boundingRect()).bottom(),
+                                     card.mapRectToScene(card.boundingRect()).bottom())
+                self.assertEqual(card.property("watchedLabel"), watched)
+                self.assertEqual(any(item.objectName() == "poster-watched" for item in walk(card)), completed)
+            for status in (watched, unwatched):
+                card.setProperty("show", dict(base, kind="anime", manual=False, completed=status == watched,
+                                              progress={"cardStatus": status}, hasYear=True, yearText="2026"))
+                QTest.qWait(20)
+                sub = next(item for item in walk(card) if item.objectName() == "poster-subtext")
+                self.assertTrue(sub.property("text").startswith("2026"))
+                self.assertNotIn(sub.property("text"), (watched, unwatched))
+        app.setLanguage("ru")
 
     def test_theme_picker_changes_theme_live_and_saves(self):
         def click_theme(name):
@@ -216,6 +371,8 @@ class WindowTests(WindowTests):
             focused("settings-tab-3")
             if lang == "en":
                 self.find("text", "Cinema poster")
+            key(Qt.Key_Right)
+            focused("settings-tab-4")
             key(Qt.Key_Right)
             focused("settings-tab-0")
             key(Qt.Key_Down)

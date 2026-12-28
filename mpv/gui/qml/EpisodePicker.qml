@@ -51,6 +51,7 @@ Rectangle {
     Connections {
         target: app
         function onContinueShowsChanged() { picker.refresh() }
+        function onSpoilersChanged() { picker.refresh() }
     }
     MouseArea { anchors.fill: parent }
     Text {

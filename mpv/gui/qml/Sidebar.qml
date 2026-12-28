@@ -165,7 +165,9 @@ Rectangle {
         }
         GroupTitle { visible: rail.cinema; label: (app.translations['МЕДИАТЕКА'] || 'МЕДИАТЕКА') }
         Entry { section: 'recent'; glyph: 'new_releases'; text: (app.translations['Недавно добавлено'] || 'Недавно добавлено') }
+        Entry { section: 'calendar'; glyph: 'calendar_month'; text: app.translations['Календарь'] || 'Календарь' }
         GroupTitle { visible: rail.cinema && (app.features.history !== false || app.features.stats !== false); label: (app.translations['ПРОСМОТР'] || 'ПРОСМОТР') }
+        Entry { section: 'picks'; glyph: 'star'; text: app.translations['Рекомендации'] || 'Рекомендации' }
         Entry { section: 'history'; glyph: 'schedule'; text: (app.translations['История'] || 'История'); Layout.topMargin: rail.cinema ? 0 : 14 }
         Entry { section: 'stats'; glyph: 'bar_chart'; text: (app.translations['Статистика'] || 'Статистика') }
         GroupTitle { visible: rail.cinema; label: (app.translations['УПРАВЛЕНИЕ'] || 'УПРАВЛЕНИЕ') }
