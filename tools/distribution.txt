@@ -49,6 +49,7 @@ mpv/gui/qml/ExternalSearch.qml
 mpv/gui/qml/FilmEdge.qml
 mpv/gui/qml/FilterBar.qml
 mpv/gui/qml/HeroBanner.qml
+mpv/gui/qml/EpisodeHeatmap.qml
 mpv/gui/qml/HistoryPage.qml
 mpv/gui/qml/IconButton.qml
 mpv/gui/qml/KindTabs.qml
@@ -109,6 +110,7 @@ mpv/gui/release_discovery.py
 mpv/gui/release_notifications.py
 mpv/gui/series_status.py
 mpv/gui/spoilers.py
+mpv/gui/rating_heatmap.py
 mpv/gui/start.bat
 mpv/gui/storage_delete.py
 mpv/gui/theme.py

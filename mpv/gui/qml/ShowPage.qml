@@ -12,6 +12,8 @@ ListView {
     readonly property bool hasShow: !!show.id
     readonly property var seasons: show && show.seasons ? show.seasons : []
     readonly property bool movie: show.kind === "movie"
+    readonly property bool chartAvailable: hasShow && !movie && !show.manual
+    readonly property bool chartInline: chartAvailable && width >= 1180
     property int season: -1
     property string syncedShowId: ''
     property string expandedCalendarId: ''
@@ -112,11 +114,60 @@ ListView {
             onActionTriggered: function (action) { if (action === 'back') app.goBack() }
         }
 
-        HeroBanner {
+        GridLayout {
             visible: page.hasShow
             Layout.fillWidth: true
-            detail: true
-            show: page.show
+            columns: page.chartInline ? 2 : 1
+            columnSpacing: 12; rowSpacing: 12
+            HeroBanner {
+                Layout.fillWidth: true
+                Layout.preferredWidth: parent.columns === 2 ? page.width * 0.57 : page.width
+                Layout.alignment: Qt.AlignTop
+                detail: true
+                show: page.show
+                showRatingChartAction: page.chartAvailable && !page.chartInline
+                onRatingChartRequested: heatmapPopup.open()
+            }
+            EpisodeHeatmap {
+                id: heatmap
+                visible: page.chartInline
+                Layout.fillWidth: true
+                Layout.preferredWidth: parent.columns === 2 ? page.width * 0.43 : page.width
+                Layout.alignment: Qt.AlignTop
+                showId: page.show.id || ''
+                overview: page.show
+                spoilerRevision: app.spoilerRevision
+            }
+        }
+
+        Popup {
+            id: heatmapPopup
+            objectName: 'episode-heatmap-popup'
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(640, parent.width - 44)
+            height: Math.min(parent.height - 44, compactHeatmap.implicitHeight + 16)
+            padding: 8
+            modal: true
+            focus: true
+            background: Rectangle { radius: T.radiusLg; color: app.theme.colors.panel; border.color: app.theme.colors.line }
+            contentItem: Flickable {
+                contentWidth: width
+                contentHeight: compactHeatmap.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                EpisodeHeatmap {
+                    id: compactHeatmap
+                    width: parent.width; height: implicitHeight
+                    visible: heatmapPopup.opened
+                    modalChart: true
+                    onCloseRequested: heatmapPopup.close()
+                    showId: page.show.id || ''
+                    overview: page.show
+                    spoilerRevision: app.spoilerRevision
+                }
+            }
         }
 
         Tag {

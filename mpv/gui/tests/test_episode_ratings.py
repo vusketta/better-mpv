@@ -112,6 +112,30 @@ class EpisodeRatingsMetadataTests(unittest.TestCase):
             self.assertFalse(self.meta.request_episode_ratings(self.show, [2]))
             http.assert_not_called()
 
+    def test_remote_heatmap_roster_keeps_real_dates_without_downloading_stills(self):
+        self.meta._omdb_key = lambda: ""
+        show = {"folder": "GOT", "episodes": []}
+        def fetch(url, headers=None, timeout=8.0):
+            self.assertIn("/season/4", url)
+            return {"episodes": [
+                {"episode_number": 1, "name": "First", "vote_average": 9.1, "vote_count": 20,
+                 "air_date": "2020-01-01", "still_path": "/unused.jpg"},
+                {"episode_number": 2, "name": "Future", "vote_average": 0, "vote_count": 0,
+                 "air_date": "2099-01-02"},
+                {"episode_number": 4, "name": "Unknown", "vote_average": 0, "vote_count": 0,
+                 "air_date": "not-a-date"},
+            ]}
+        with patch("tmdb.http_json", side_effect=fetch), patch.object(self.meta, "_collect_stills") as stills:
+            self.assertTrue(self.meta.request_episode_ratings(show, [4]))
+            self.wait_idle()
+            stills.assert_not_called()
+        reloaded = MetadataService(self.settings)
+        snapshot = reloaded.episode_season_snapshot(show, 4)
+        self.assertEqual(snapshot["roster"], {"1": "2020-01-01", "2": "2099-01-02", "4": ""})
+        self.assertEqual(snapshot["episodes"]["1"], {"rating": 9.1, "votes": 20, "source": "TMDB"})
+        self.assertNotIn("3", snapshot["roster"])
+        self.assertIsNone(reloaded.episode_rating(show, 4, 2))
+
     def test_imdb_id_resolved_via_title_search_and_cached(self):
         show = {
             "folder": "GOT",

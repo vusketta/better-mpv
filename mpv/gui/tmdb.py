@@ -762,6 +762,34 @@ class MetadataService:
             return None
         return {"rating": round(rating, 1), "votes": votes, "source": source}
 
+    def episode_season_snapshot(self, show: dict[str, Any], season: int) -> dict[str, Any]:
+        """Cached episode facts, without I/O, titles or still images."""
+        key = self.cache_key(show)
+        with self._lock:
+            item = (self._rating_season_locked(key, season)
+                    or self._rating_season_locked(self._other_language_key(key), season))
+            if not isinstance(item, dict):
+                return {"episodes": {}, "pending": ((key, season) in self._rating_fetching
+                        or (key, season) in self._rating_queue)}
+            raw_episodes = item.get("episodes") or {}
+            if not isinstance(raw_episodes, dict):
+                raw_episodes = {}
+            episodes = {}
+            for number, raw in raw_episodes.items():
+                if not isinstance(raw, dict):
+                    continue
+                value = parse_float(raw.get("rating"), -1.0)
+                data = {}
+                if 0 < value <= 10:
+                    data = {"rating": round(value, 1), "votes": max(0, parse_int(raw.get("votes"), 0)),
+                            "source": str(raw.get("source") or "TMDB")}
+                episodes[str(number)] = data
+            roster = item.get("roster")
+            result = {"episodes": episodes, "pending": False}
+            if isinstance(roster, dict):
+                result["roster"] = {str(number): series_status.air_date(day) for number, day in roster.items()}
+            return result
+
     def episode_title(self, show: dict[str, Any], season: Any, episode: Any) -> str:
         """Название эпизода из кэша TMDB/OMDb (без сетевых запросов)."""
         if not isinstance(show, dict):
@@ -891,7 +919,10 @@ class MetadataService:
         for raw_season in seasons:
             season = int(raw_season)
             if not force:
-                if not self._rating_needs_refresh_locked(key, season, now):
+                entry = self._rating_season_locked(key, season) or {}
+                stills_for = entry.get("stills_for")
+                more_local = isinstance(stills_for, list) and bool(set(local_map.get(season) or []) - set(stills_for))
+                if not more_local and not self._rating_needs_refresh_locked(key, season, now):
                     continue
                 if now - self._rating_failed.get((key, season), 0.0) < RATING_RETRY_AFTER_FAILURE:
                     continue
@@ -1104,7 +1135,9 @@ class MetadataService:
                 entry["rating"] = round(rating, 1)
                 entry["votes"] = votes
             episodes[str(number)] = entry
-        return {"updated": int(time.time()), "episodes": episodes}
+        return {"updated": int(time.time()), "episodes": episodes,
+                "roster": {str(parse_int(item.get("episode_number"), 0)): series_status.air_date(item.get("air_date"))
+                           for item in raw_episodes if parse_int(item.get("episode_number"), 0) > 0}}
 
     def _collect_stills(
         self, tmdb_id: int, season: int, episodes: dict[str, Any], epoch: int,
@@ -1166,6 +1199,7 @@ class MetadataService:
             return None
         tmdb_loaded = False
         tmdb_eps: dict[str, Any] = {}
+        roster = None
         if tmdb_id > 0 and token_tmdb:
             tmdb_data = self._fetch_episode_ratings(tmdb_id, season, epoch)
             if epoch != self._epoch:
@@ -1173,7 +1207,9 @@ class MetadataService:
             if isinstance(tmdb_data, dict):
                 tmdb_loaded = True
                 tmdb_eps = tmdb_data.get("episodes") or {}
-        stills = self._collect_stills(tmdb_id, season, tmdb_eps, epoch, local_episodes) if tmdb_loaded else {}
+                roster = tmdb_data.get("roster")
+        stills = (self._collect_stills(tmdb_id, season, tmdb_eps, epoch, local_episodes)
+                  if tmdb_loaded and local_episodes else {})
         if epoch != self._epoch:
             return None
         stills_checked = bool(tmdb_loaded or not token_tmdb or tmdb_id <= 0)
@@ -1183,9 +1219,12 @@ class MetadataService:
             for raw_number, raw_item in (omdb_result.get("episodes") or {}).items():
                 if isinstance(raw_item, dict):
                     episodes[str(raw_number)] = dict(raw_item)
-            # Какие серии остались без оценки IMDb: локальные номера сезона,
-            # а если их нет — серии, для которых OMDb вернул N/A.
-            needed = set(local_episodes) if local_episodes else set(omdb_result.get("unrated") or [])
+            for number in omdb_result.get("unrated") or []:
+                episodes.setdefault(str(number), {})
+            # Сохраняем IMDb, дополняем отсутствующие оценки для известных серий.
+            needed = set(local_episodes) | set(omdb_result.get("unrated") or [])
+            if isinstance(roster, dict):
+                needed.update(parse_int(number, 0) for number in roster)
             for raw_number, item in tmdb_eps.items():
                 if not isinstance(item, dict):
                     continue
@@ -1218,6 +1257,7 @@ class MetadataService:
                 "updated": int(time.time()), "episodes": episodes,
                 "source": "omdb", "imdb_id": imdb_id,
                 "stills_checked": stills_checked, "titles_checked": titles_checked,
+                **({"roster": roster} if isinstance(roster, dict) else {}),
             }
         if tmdb_loaded:
             episodes = {}
@@ -1234,10 +1274,11 @@ class MetadataService:
                     entry["still"] = stills[number]
                 if entry:
                     episodes[str(number)] = entry
-            if episodes:
+            if episodes or isinstance(roster, dict):
                 return {
                     "updated": int(time.time()), "episodes": episodes, "source": "tmdb",
                     "imdb_id": imdb_id, "stills_checked": True, "titles_checked": True,
+                    **({"roster": roster} if isinstance(roster, dict) else {}),
                 }
         if not omdb_key and not token_tmdb:
             self.last_error = "no_token"
@@ -1279,9 +1320,16 @@ class MetadataService:
                     "updated": int(result.get("updated") or time.time()),
                     "source": source,
                     "stills_checked": bool(result.get("stills_checked")),
+                    "stills_for": list(meta.get("local_episodes") or []),
                     "titles_checked": bool(result.get("titles_checked")),
                     "episodes": result.get("episodes") or {},
                 }
+                if isinstance(result.get("roster"), dict):
+                    season_entry["roster"] = result["roster"]
+                elif isinstance(seasons.get(str(int(season))), dict):
+                    previous = seasons.get(str(int(season))) or {}
+                    if isinstance(previous.get("roster"), dict):
+                        season_entry["roster"] = previous["roster"]
                 if source == "tmdb":
                     season_entry["retry_at"] = int(time.time() + RATING_RETRY_AFTER_FAILURE)
                 seasons[str(int(season))] = season_entry
@@ -1435,6 +1483,9 @@ class MetadataService:
             "genres": genres[:4],
             "rating": round(parse_float(details.get("vote_average"), 0.0), 1) or None,
             "seasons": parse_int(details.get("number_of_seasons"), 0) or None,
+            "season_numbers": sorted({int(item["season_number"]) for item in (details.get("seasons") or [])
+                                      if isinstance(item, dict) and type(item.get("season_number")) is int
+                                      and item["season_number"] >= 0}),
             "episodes": parse_int(details.get("number_of_episodes"), 0) or None,
             **({} if movie else series_status.release_fields(details)),
             "status": str(details.get("status") or ""),

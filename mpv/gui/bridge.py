@@ -25,6 +25,7 @@ import backlog
 import storage_delete
 import matching
 import spoilers
+import rating_heatmap
 import viewmodel as vm
 import release_calendar
 from release_notifications import ReleaseAlerts
@@ -387,6 +388,25 @@ class ControlBridge(PlaybackBridge):
             return {}
         return spoilers.protected_episode(episodes[index], self._selected_view.get("kind"),
                                           self.features.get("spoilers"), self._revealed_spoilers)
+
+    @Slot(int, int, result="QVariantMap")
+    def selectedRatingHeatmap(self, season_offset: int, episode_offset: int) -> dict[str, Any]:
+        raw = self._built_by_id.get(self._selected_id)
+        if not raw or raw.get("kind") == "movie":
+            return {}
+        return rating_heatmap.matrix(raw, self._selected_view, self.tmdb, season_offset, episode_offset,
+                                     self.features.get("spoilers"), self._revealed_spoilers)
+
+    @Slot(int)
+    def requestRatingHeatmap(self, season_offset: int) -> None:
+        if not self.features.get("online", True):
+            return
+        raw = self._built_by_id.get(self._selected_id)
+        if not raw or raw.get("kind") == "movie":
+            return
+        seasons = rating_heatmap.season_numbers(raw, self.tmdb.cached(raw))
+        offset = max(0, season_offset)
+        self.tmdb.request_episode_ratings(raw, seasons[offset:offset + rating_heatmap.SEASONS_PER_PAGE])
 
     @Property("QVariantMap", notify=thumbnailPreviewChanged)
     def thumbnailPreview(self) -> dict[str, Any]:
@@ -1316,7 +1336,7 @@ class ControlBridge(PlaybackBridge):
         if not seasons:
             return
         try:
-            self.tmdb.request_episode_ratings(raw, seasons)
+            self.tmdb.request_episode_ratings(raw, seasons[:1])
         except Exception:  # noqa: BLE001
             self.logger.exception("episode ratings request failed")
 

@@ -1,17 +1,21 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic
 import 'theme.js' as T
 
 Rectangle {
     id: root
     property var show: ({})
     property bool detail: false
+    property bool showRatingChartAction: false
+    signal ratingChartRequested()
 
     readonly property var pr: show && show.progress ? show.progress : null
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
-    readonly property string bgPath: show ? String(show.backdropUrl || show.posterUrl || '') : ''
+    readonly property string bgPath: show ? String(detail ? (show.posterUrl || '') : (show.backdropUrl || show.posterUrl || '')) : ''
     readonly property string posterPath: show ? String(show.posterUrl || '') : ''
     readonly property int posterWidth: root.width < 970 ? 132 : 156
+    readonly property real detailInfoWidth: Math.max(100, root.width - root.posterWidth - 80)
 
     function cap(text) {
         var s = String(text || '')
@@ -28,7 +32,7 @@ Rectangle {
 
     readonly property int baseHeight: detail ? 368 : Math.max(352, Math.min(430, width * 0.40))
 
-    radius: 0
+    radius: root.detail ? T.radiusLg : 0
     color: app.theme.colors.panel
     clip: true
     // Высота следует за содержимым: на узком окне описание и кнопки могут занять больше строк.
@@ -36,13 +40,38 @@ Rectangle {
 
     // Фон: кадр из TMDB (или постер), затем градиентное затемнение.
     Poster {
+        visible: !root.detail
         anchors.fill: parent
         path: root.bgPath
         title: root.title
         showTitle: false
         imageRadius: 0
     }
+    Image {
+        objectName: 'detail-poster-backdrop'
+        visible: root.detail && status === Image.Ready
+        anchors.fill: parent
+        source: root.detail ? root.bgPath : ''
+        asynchronous: true
+        cache: true
+        smooth: true
+        fillMode: Image.PreserveAspectCrop
+        // Decode a tiny static image and upscale for a soft, inexpensive background.
+        sourceSize: Qt.size(48, 72)
+        opacity: 0.52
+    }
     Rectangle {
+        visible: root.detail
+        anchors.fill: parent
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: T.alpha(app.theme.colors.bg, 0.16) }
+            GradientStop { position: 0.31; color: T.alpha(app.theme.colors.bg, 0.68) }
+            GradientStop { position: 1; color: T.alpha(app.theme.colors.bg, 0.88) }
+        }
+    }
+    Rectangle {
+        visible: !root.detail
         anchors.fill: parent
         gradient: Gradient {
             orientation: Gradient.Horizontal
@@ -56,7 +85,7 @@ Rectangle {
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, 0.10) }
+            GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, root.detail ? 0.22 : 0.10) }
             GradientStop { position: 0.55; color: T.alpha(app.theme.colors.bg, 0.0) }
             GradientStop { position: 1.0; color: T.alpha(app.theme.colors.bg, 1.0) }
         }
@@ -72,7 +101,8 @@ Rectangle {
 
         Poster {
             Layout.preferredWidth: root.posterWidth
-            visible: root.posterPath.length > 0 && !root.show.backdropUrl
+            visible: root.detail || (root.posterPath.length > 0 && !root.show.backdropUrl)
+            objectName: 'detail-foreground-poster'
             Layout.preferredHeight: Math.round(root.posterWidth * 1.5)
             Layout.alignment: Qt.AlignVCenter
             path: root.posterPath
@@ -89,7 +119,7 @@ Rectangle {
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                Layout.maximumWidth: Math.min(root.width * 0.53, 740)
+                Layout.maximumWidth: root.detail ? root.detailInfoWidth : Math.min(root.width * 0.53, 740)
                 text: root.kickerText().toUpperCase()
                 color: app.theme.colors.accent
                 font.family: T.family
@@ -103,12 +133,12 @@ Rectangle {
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                Layout.maximumWidth: Math.min(root.width * 0.53, 740)
+                Layout.maximumWidth: root.detail ? root.detailInfoWidth : Math.min(root.width * 0.53, 740)
                 Layout.topMargin: 10
                 text: root.title
                 color: app.theme.colors.ink
                 font.family: T.family
-                font.pixelSize: root.width < 950 ? 38 : 52
+                font.pixelSize: root.detail && root.width < 760 ? 32 : root.width < 950 ? 38 : 52
                 font.weight: Font.Bold
                 font.letterSpacing: -1.0
                 lineHeight: 0.98
@@ -119,7 +149,7 @@ Rectangle {
 
             Flow {
                 Layout.fillWidth: true
-                Layout.maximumWidth: Math.min(root.width * 0.53, 740)
+                Layout.maximumWidth: root.detail ? root.detailInfoWidth : Math.min(root.width * 0.53, 740)
                 Layout.topMargin: 14
                 spacing: 8
 
@@ -161,7 +191,7 @@ Rectangle {
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                Layout.maximumWidth: Math.min(root.width * 0.43, 545)
+                Layout.maximumWidth: root.detail ? root.detailInfoWidth : Math.min(root.width * 0.43, 545)
                 Layout.topMargin: 14
                 visible: text.length > 0
                 text: {
@@ -183,7 +213,7 @@ Rectangle {
             ColumnLayout {
                 visible: root.pr !== null
                 Layout.fillWidth: true
-                Layout.maximumWidth: Math.min(456, root.width * 0.45)
+                Layout.maximumWidth: root.detail ? root.detailInfoWidth : Math.min(456, root.width * 0.45)
                 Layout.topMargin: 15
                 spacing: 7
 
@@ -249,6 +279,16 @@ Rectangle {
                     glyph: 'restart_alt'
                     text: root.show ? String(root.show.restartLabel || '') : ''
                     onClicked: app.playEpisode(root.pr.activePath, root.show.id, true)
+                }
+                UiButton {
+                    objectName: 'open-episode-heatmap'
+                    visible: root.detail && root.showRatingChartAction
+                    width: Math.min(implicitWidth, parent.width)
+                    glyph: 'bar_chart'
+                    Accessible.name: app.translations['Оценки серий'] || 'Оценки серий'
+                    ToolTip.visible: hovered || activeFocus
+                    ToolTip.text: Accessible.name
+                    onClicked: root.ratingChartRequested()
                 }
                 MarkButton {
                     width: Math.min(implicitWidth, parent.width)
