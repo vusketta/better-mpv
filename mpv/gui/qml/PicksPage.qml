@@ -32,6 +32,7 @@ Item {
     readonly property bool failed: errorText !== ''
     readonly property int columns: shelf.capacity
     function tr(s) { return app.translations[s] || s }
+    readonly property var previewEntry: shelf.previewEntry
 
     function requestBatch(page, replace) {
         request = -1
@@ -366,7 +367,10 @@ Item {
                 ScrollBar.vertical: ScrollBar { width: 5 }
                 // Clamp the scroll position if a reflow removes the lower row;
                 // when a keyboard control is focused, reveal it after layout.
-                onContentHeightChanged: contentY = Math.max(0, Math.min(contentY, contentHeight - height))
+                onContentHeightChanged: {
+                    contentY = Math.max(0, Math.min(contentY, contentHeight - height))
+                    if (resizeFocus) resizeFocus.restart()
+                }
                 onWidthChanged: if (resizeFocus) resizeFocus.restart()
                 onHeightChanged: if (resizeFocus) resizeFocus.restart()
                 Timer {
@@ -402,7 +406,12 @@ Item {
                     readonly property int fitted: Math.max(1, Math.floor((usableWidth + columnSpacing) /
                                                                          (minCardWidth + columnSpacing)))
                     readonly property int capacity: fitted >= 8 ? 8 : Math.min(4, fitted)
-                    readonly property int cardWidth: Math.max(1, Math.min(maxCardWidth,
+                    // On compact-height windows keep at least the first row,
+                    // including its caption/actions, above the synopsis panel.
+                    readonly property int captionHeight: leadCard ? leadCard.captionHeight : 88
+                    readonly property int heightBoundWidth: Math.max(136,
+                        Math.floor((scroller.height - captionHeight - 1) / 1.5))
+                    readonly property int cardWidth: Math.max(1, Math.min(maxCardWidth, heightBoundWidth,
                         Math.floor((usableWidth - (capacity - 1) * columnSpacing) / capacity)))
                     // Size from available space, not count; hiding just one
                     // item must not make all other posters jump in size.
@@ -410,7 +419,19 @@ Item {
                     readonly property int rowCount: Math.ceil(cardCount / capacity)
                     readonly property int baseColumns: rowCount ? Math.floor(cardCount / rowCount) : 0
                     readonly property int extra: rowCount ? cardCount % rowCount : 0
-                    property Item leadCard: null
+                    // Stable delegate references keep the preview in sync even as
+                    // entries change in place. A hover wins over keyboard focus;
+                    // neither is remembered after its card leaves the shelf.
+                    property var previewItems: []
+                    readonly property var previewEntry: {
+                        let focused = null
+                        for (const card of previewItems) {
+                            if (card && card.previewHovered) return card.entry
+                            if (card && card.previewFocused) focused = card.entry
+                        }
+                        return focused
+                    }
+                    property PickCard leadCard: null
                     readonly property real rowHeight: leadCard ? leadCard.implicitHeight : 0
                     implicitHeight: rowCount ? rowCount * rowHeight + (rowCount - 1) * rowSpacing : 0
 
@@ -433,8 +454,14 @@ Item {
                     // This preserves focus, media identity and poster loading.
                     Repeater {
                         model: shelf.cardCount
-                        onItemAdded: (index, item) => { if (index === 0) shelf.leadCard = item }
-                        onItemRemoved: (index, item) => { if (item === shelf.leadCard) shelf.leadCard = null }
+                        onItemAdded: (index, item) => {
+                            if (index === 0) shelf.leadCard = item
+                            shelf.previewItems = shelf.previewItems.concat([item])
+                        }
+                        onItemRemoved: (index, item) => {
+                            if (item === shelf.leadCard) shelf.leadCard = null
+                            shelf.previewItems = shelf.previewItems.filter(card => card !== item)
+                        }
                         PickCard {
                             required property int index
                             readonly property int rowIndex: shelf.rowFor(index)
@@ -445,6 +472,8 @@ Item {
                             y: rowIndex * (shelf.rowHeight + shelf.rowSpacing)
                             entry: picks.cards[index] || null
                             busy: !picks.scopeReady
+                            previewed: available && !!picks.previewEntry &&
+                                       picks.previewEntry.identity === cardIdentity
                             posterPath: entry ? (entry.poster || picks.posters[entry.identity + '|' + entry.posterSource] || '') : ''
                             onRevealRequested: item => scroller.reveal(item)
                             onOpenRequested: {
@@ -505,6 +534,74 @@ Item {
                         text: picks.tr(picks.external ? 'Из библиотеки' : 'Найти новое')
                         onClicked: picks.switchSource(!picks.external, picks.kind)
                     }
+                }
+            }
+        }
+        // Reserve a small, fixed area below the scroll viewport so hovering
+        // different titles changes text, never the positions of their cards.
+        Rectangle {
+            id: preview
+            objectName: 'pick-preview'
+            visible: picks.loading || picks.cards.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: shelf.sideInset
+            Layout.rightMargin: shelf.sideInset
+            Layout.preferredHeight: picks.height >= 730 ? 120 : 96
+            Layout.minimumHeight: Layout.preferredHeight
+            Layout.maximumHeight: Layout.preferredHeight
+            radius: T.radius
+            color: app.theme.colors.panel
+            border.color: app.theme.colors.line
+            clip: true
+            readonly property var row: picks.previewEntry
+            // Show only the general title synopsis; spoiler protection applies
+            // to unwatched episode titles, ratings and frames, never used here.
+            readonly property string synopsis: row ? String(row.overview || '').replace(/\s+/g, ' ').trim() : ''
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 5
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 7
+                    UiIcon {
+                        size: 17; glyph: 'info_outline'
+                        color: preview.row ? app.theme.colors.accent : app.theme.colors.muted
+                    }
+                    Text {
+                        objectName: 'pick-preview-title'
+                        Layout.fillWidth: true
+                        text: preview.row ? preview.row.title : picks.tr('Краткое описание')
+                        textFormat: Text.PlainText
+                        font.family: T.family; font.pixelSize: 15; font.bold: true
+                        color: app.theme.colors.ink
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        visible: !!preview.row
+                        text: picks.tr('Краткое описание')
+                        color: app.theme.colors.muted
+                        font.family: T.family; font.pixelSize: 12
+                    }
+                }
+                Text {
+                    objectName: 'pick-preview-description'
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 1240
+                    Layout.alignment: Qt.AlignLeft
+                    Layout.fillHeight: true
+                    text: !preview.row ? picks.tr(picks.loading && !picks.cards.length ? 'Загрузка…' :
+                          'Наведите на карточку или выберите её клавишей Tab.') :
+                          preview.synopsis || picks.tr('Нет описания')
+                    textFormat: Text.PlainText
+                    font.family: T.family; font.pixelSize: 13
+                    color: preview.synopsis ? app.theme.colors.ink2 : app.theme.colors.muted
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    lineHeightMode: Text.FixedHeight
+                    lineHeight: 19
+                    maximumLineCount: Math.max(1, Math.floor(height / lineHeight))
+                    elide: Text.ElideRight
+                    clip: true
                 }
             }
         }

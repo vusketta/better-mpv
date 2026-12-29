@@ -16,6 +16,12 @@ Item {
                                        !!Window.window.bookmarks[entry.key]
     readonly property string cardIdentity: entry ? entry.identity || '' : ''
     readonly property string titleText: entry ? entry.title || '' : ''
+    // Keep card actions and keyboard tab order unchanged. The page consumes
+    // these states, not pointer motion or a network request.
+    readonly property bool previewHovered: available && cardHover.hovered
+    readonly property bool previewFocused: available && (bookmark.activeFocus || primary.activeFocus ||
+                                                          more.activeFocus || menu.opened)
+    property bool previewed: false
     signal openRequested()
     signal addRequested(bool watched, bool bookmark)
     signal dismissRequested()
@@ -34,8 +40,13 @@ Item {
             return tr('По вашей истории: ') + entry.reasonGenre
         return entry.reason === 'popular' ? tr('Популярное в TMDB') : tr('Ещё не смотрели')
     }
+    // All caption rows use fixed heights. The shelf can size the art to
+    // the available viewport height without depending on its own rowHeight.
+    readonly property int captionHeight: 3 * content.spacing + 38 + 17 + 18
     implicitHeight: content.implicitHeight
     opacity: busy && entry ? 0.62 : 1
+
+    HoverHandler { id: cardHover; blocking: false }
 
     Column {
         id: content
@@ -106,6 +117,14 @@ Item {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: card.openRequested()
+            }
+            Rectangle {
+                visible: card.previewed
+                anchors.fill: parent
+                radius: T.radius
+                color: T.transparent
+                border.width: 1
+                border.color: app.theme.colors.accent
             }
             Tag {
                 visible: !!card.entry && !!card.entry.rating

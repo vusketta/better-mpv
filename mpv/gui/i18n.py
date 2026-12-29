@@ -46,6 +46,8 @@ def tr(source: str) -> str:
 
 ENGLISH = {
     "Для вас": "For you",
+    "Краткое описание": "Synopsis",
+    "Наведите на карточку или выберите её клавишей Tab.": "Hover over a card or select it with Tab.",
     "На основе жанров, просмотров и ваших оценок": "Based on genres, viewing and your ratings",
     "Подборка": "Your picks",
     "Действия": "Actions",
