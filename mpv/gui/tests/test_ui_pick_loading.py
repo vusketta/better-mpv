@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from picks import BATCH
+from tmdb import MissingPickToken
 from test_pick_cache import remote
 from ui_fixture import WindowTests, walk
 
@@ -186,3 +187,33 @@ class PickLoadingUiTests(WindowTests):
             self.assertTrue(self.shelf().property('emptyPage'))
             self.assertGreater(self.shelf().property('nextPage'), 0)
             self.assertEqual(len(self.app._picks_engine.seen[(True, 'series')]), BATCH)
+
+    def test_partial_provider_auth_error_retry_retains_accepted_cards(self):
+        calls = []
+        self.app._all_views = []
+        self.app._by_id = {}
+        self.window.setProperty('picksState', {'external': True, 'kind': 'series'})
+
+        def discover(*args, page, **kwargs):
+            calls.append(page)
+            if page == 1:
+                return [remote(i, poster=False) for i in range(1, 4)], 2
+            if calls.count(2) == 1:
+                raise MissingPickToken()
+            return [remote(i, poster=False) for i in range(4, 9)], 0
+
+        with patch.object(self.app.tmdb, 'discover_picks', side_effect=discover):
+            self.app.navigate('picks')
+            self.wait_for(lambda: self.shelf().property('failed'))
+            old = [row['identity'] for row in self.cards()]
+            self.assertEqual(len(old), 3)
+            QTest.qWait(1100)  # Provider cursor has a bounded retry backoff.
+            retry = self.find('objectName', 'picks-retry')
+            retry.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key_Space)
+            self.wait_for(lambda: not self.shelf().property('loading'))
+            ids = [row['identity'] for row in self.cards()]
+            self.assertEqual(len(ids), BATCH)
+            self.assertEqual(ids[:3], old)
+            self.assertEqual(self.app._pick_snapshot.limit, BATCH - 3)
+            self.assertFalse(self.shelf().property('failed'))
