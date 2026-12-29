@@ -17,6 +17,7 @@ SYNTHETIC_PYTHON = r"""
 using System;
 using System.IO;
 using System.Reflection;
+using System.Text;
 public class SyntheticPython {
     public static int Main(string[] args) {
         string directory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
@@ -24,8 +25,11 @@ public class SyntheticPython {
             // Pretend the disposable venv's pip/import checks succeed and
             // answer only the setup program's interpreter discovery queries.
             foreach (string arg in args) {
-                if (arg.Contains("sys.base_prefix"))
-                    Console.WriteLine(Environment.GetEnvironmentVariable("SYNTHETIC_BASE_PREFIX"));
+                if (arg.Contains("sys.base_prefix")) {
+                    string prefix = Environment.GetEnvironmentVariable("SYNTHETIC_BASE_PREFIX") ?? "";
+                    if (arg.Contains("base64.b64encode")) Console.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(prefix)));
+                    else Console.WriteLine(prefix);
+                }
                 if (arg.Contains("sys.version_info")) Console.WriteLine("3.13.14");
             }
             return 0;
@@ -51,7 +55,7 @@ class RuntimeInstallTests(unittest.TestCase):
             stage_files(source)
             target = root / "Profile"
             fake = root / "synthetic-python.exe"
-            base = root / "Base Python"
+            base = root / "Базовый Python"
             scripts = source / ".venv/Scripts"
             scripts.mkdir(parents=True)
             (base / "Lib/site-packages").mkdir(parents=True)
@@ -79,14 +83,14 @@ class RuntimeInstallTests(unittest.TestCase):
             previous = runtime / "previous.txt"
             previous.write_bytes(b"old working runtime")
 
-            def install(*, fail):
+            def install(*, fail, expected_error=None):
                 env["SYNTHETIC_FAIL_RUNTIME"] = "1" if fail else "0"
                 result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                                          source / "install.ps1", "-ConfigDir", target, "-SkipShortcut"],
                                         env=env, cwd=source, capture_output=True, timeout=90)
-                if fail:
+                if fail or expected_error:
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(b"Portable Python failed to load Qt Quick or SQLite", result.stderr)
+                    self.assertIn(expected_error or b"Portable Python failed to load Qt Quick or SQLite", result.stderr)
                 else:
                     self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
                 return result
@@ -107,6 +111,7 @@ class RuntimeInstallTests(unittest.TestCase):
             self.assertEqual(len(old), 1)
             self.assertEqual((old[0] / "previous.txt").read_bytes(), b"old working runtime")
             self.assertEqual((runtime / ".runtime-layout").read_text(encoding="ascii").strip(), "2:3.13.14")
+            self.assertEqual((runtime / ".runtime-source").read_text(encoding="utf-8-sig").strip(), str(base))
             self.assertEqual((runtime / "Lib/sub/module.py").read_bytes(), b"# synthetic nested module")
             self.assertFalse((runtime / "Lib/sub/__pycache__").exists())
             self.assertEqual([p.name for p in (runtime / "Lib/site-packages").iterdir()], ["better-mpv-venv.pth"])
@@ -126,3 +131,32 @@ class RuntimeInstallTests(unittest.TestCase):
             self.assertEqual(marker.read_bytes(), b"keep current runtime")
             self.assertEqual(list(source.glob("python-runtime.old-*")), old)
             self.assertEqual({p.relative_to(target): p.read_bytes() for p in target.rglob("*") if p.is_file()}, before)
+            # Discovery failure must be explicit, not replace the existing
+            # portable launcher with a different executable.
+            candidates = list(source.glob("python-runtime.new-*"))
+            for missing_base in ("", str(root / "missing base")):
+                env["SYNTHETIC_BASE_PREFIX"] = missing_base
+                install(fail=False, expected_error=b"Existing portable runtime kept; profile not updated")
+                self.assertEqual(marker.read_bytes(), b"keep current runtime")
+                self.assertEqual(list(source.glob("python-runtime.old-*")), old)
+                self.assertEqual(list(source.glob("python-runtime.new-*")), candidates)
+                self.assertEqual({p.relative_to(target): p.read_bytes() for p in target.rglob("*") if p.is_file()}, before)
+
+            # A genuinely new source directory without a portable runtime can
+            # retain the old validated-venv fallback when discovery is unavailable.
+            fresh = root / "Fresh Source"
+            fresh.mkdir()
+            stage_files(fresh)
+            fresh_scripts = fresh / ".venv/Scripts"
+            fresh_scripts.mkdir(parents=True)
+            for name in ("python.exe", "pythonw.exe"):
+                shutil.copyfile(fake, fresh_scripts / name)
+            fresh_target = root / "Fresh Profile"
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                     fresh / "install.ps1", "-ConfigDir", fresh_target, "-SkipShortcut"],
+                                    env=env, cwd=fresh, capture_output=True, timeout=90)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertIn(b"using the validated venv launcher", result.stdout)
+            text = (fresh_target / "script-opts/open_gui.conf").read_text(encoding="utf-8-sig")
+            self.assertIn(f"python_exe={fresh_scripts / 'pythonw.exe'}", text.splitlines())
+            self.assertFalse((fresh / "python-runtime").exists())

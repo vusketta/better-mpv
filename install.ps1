@@ -207,8 +207,12 @@ function Copy-RuntimeFiles([string]$base, [string]$candidate, [string]$pyVersion
 if (-not $SkipGuiDeps -and (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
     $basePrefix = $null
     try {
-        $basePrefix = [string](& $venvPython -B -c "import sys; print(sys.base_prefix)" 2>$null | Select-Object -First 1)
-        $basePrefix = $basePrefix.Trim()
+        # Windows PowerShell's native stdout code page can otherwise make a
+        # Cyrillic/other non-ASCII installation path impossible to discover.
+        $encodedPrefix = [string](& $venvPython -B -c "import base64,sys; print(base64.b64encode(sys.base_prefix.encode('utf-8')).decode('ascii'))" 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $encodedPrefix) {
+            $basePrefix = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encodedPrefix.Trim()))
+        }
     } catch { $basePrefix = $null }
     $fullVersion = [string](& $venvPython -B -c "import sys; print('%d.%d.%d' % sys.version_info[:3])")
     if ($LASTEXITCODE -ne 0 -or $fullVersion -notmatch '^(\d+\.\d+)\.\d+$') { throw 'Cannot detect Python version.' }
@@ -260,6 +264,7 @@ if (-not $SkipGuiDeps -and (Test-Path -LiteralPath $venvPython -PathType Leaf)) 
                     $oldRuntime = Join-Path $PSScriptRoot ('python-runtime.old-' + [guid]::NewGuid().ToString('N'))
                     # Directory.Move refuses an existing destination, unlike
                     # Move-Item which could nest the candidate in that folder.
+                    Write-Host "Backing up current runtime: $oldRuntime"
                     [IO.Directory]::Move($runtimeDir, $oldRuntime)
                 }
                 try {
@@ -281,8 +286,12 @@ if (-not $SkipGuiDeps -and (Test-Path -LiteralPath $venvPython -PathType Leaf)) 
         }
         $pythonExeForConfig = $runtimePythonw
         Write-Host "GUI launcher runtime: $runtimePythonw (portable, own taskbar icon)"
-    } elseif (-not (Test-Path -LiteralPath $venvPythonw -PathType Leaf)) {
-        throw 'Cannot locate base Python or a usable venv launcher.'
+    } else {
+        # Never silently downgrade a profile to a different launcher after a
+        # discovery failure when a prior portable runtime is still present.
+        if (Test-Path -LiteralPath $runtimeDir) { throw 'Cannot locate base Python. Existing portable runtime kept; profile not updated.' }
+        if (-not (Test-Path -LiteralPath $venvPythonw -PathType Leaf)) { throw 'Cannot locate base Python or a usable venv launcher.' }
+        Write-Warning 'Cannot locate base Python; using the validated venv launcher for this installation.'
     }
 }
 
