@@ -267,6 +267,13 @@ ApplicationWindow {
         onActivated: win.setCinema(!win.cinema)
     }
     Shortcut {
+        sequence: 'Ctrl+T'
+        autoRepeat: false
+        enabled: win.live && !!win.videoTarget && !bar.searchFocused && !win.speedMenuOpen &&
+                 !win.pictureOpen && !win.episodesOpen && !win.tracksOpen
+        onActivated: app.videoKey('Ctrl+t')
+    }
+    Shortcut {
         sequence: 'Space'
         autoRepeat: false
         enabled: win.live && !!win.videoTarget && !win.speedMenuOpen && !win.pictureOpen &&

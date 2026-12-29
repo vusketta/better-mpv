@@ -86,7 +86,7 @@ class PlaybackBridge(PersonalBridge):
             return
         if key in {"h-down", "h-up"}:
             self._command("keydown" if key == "h-down" else "keyup", {"key": "h"})
-        elif key in {"b", "F6", "F7", "F8", "ENTER", "ESC", "UP", "DOWN",
+        elif key in {"Ctrl+t", "b", "F6", "F7", "F8", "ENTER", "ESC", "UP", "DOWN",
                                            "LEFT", "RIGHT", "m", "j", "v", "a", "s", "[", "]"}:
             self._command("keypress", {"key": key})
 

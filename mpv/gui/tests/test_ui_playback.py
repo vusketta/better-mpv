@@ -9,6 +9,51 @@ from PySide6.QtTest import QTest
 
 
 class PlaybackTests(WindowTests):
+    def test_finish_time_shortcut(self):
+        def check(enabled):
+            self.commands.clear()
+            QTest.keyClick(self.window, Qt.Key_T, Qt.ControlModifier)
+            self.assertEqual(self.commands, [("keypress", {"key": "Ctrl+t"})] if enabled else [])
+
+        self.raw.update(embedded=True)
+        self.app._sync_player()
+        self.app.navigate("library")
+        self.window.requestActivate()
+        QTest.qWait(70)
+        check(False)
+        self.app.navigate("player")
+        QTest.qWait(70)
+        self.assertTrue(self.window.property("live"))
+        self.assertTrue(self.window.property("videoTarget"))
+        check(True)
+        QTest.keyClick(self.window, Qt.Key_F11)
+        self.wait_for(lambda: self.window.property("cinema"))
+        check(True)
+        QTest.keyClick(self.window, Qt.Key_E, Qt.ControlModifier)
+        self.assertTrue(self.window.property("episodesOpen"))
+        check(False)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        self.wait_for(lambda: not self.window.property("cinema"))
+        self.click(self.find("objectName", "video-mini"))
+        self.assertTrue(self.window.property("miniPlayer"))
+        check(True)
+        self.click(self.find("objectName", "mini-speed"))
+        self.assertTrue(self.window.property("speedMenuOpen"))
+        check(False)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        self.wait_for(lambda: not self.window.property("miniPlayer"))
+        self.app.navigate("library")
+        QTest.qWait(70)
+        check(False)
+        search = self.find("placeholderText", "Поиск по библиотеке")
+        self.click(search)
+        self.assertTrue(search.hasActiveFocus())
+        check(False)
+        self.messages[:] = [msg for msg in self.messages
+                            if msg != "This plugin does not support propagateSizeHints()"]
+
     def test_picture_picker_uses_file_controls_and_closes_in_fullscreen(self):
         self.raw.update(embedded=True, pictureSupported=True, picturePresets=['soft'],
                         picturePreset='off', pictureDeband=False)
