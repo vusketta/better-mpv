@@ -2,6 +2,7 @@
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from unittest.mock import Mock, patch
 
 from player import PipeBusyError, PlayerError, PlayerManager, default_state
@@ -17,6 +18,9 @@ class FakeIpc:
 
     def connect(self, timeout=1.0):
         self.connected = True
+
+    def file_state(self):
+        return "fake:0", True
 
     def close(self):
         self.close_calls += 1
@@ -49,11 +53,37 @@ class ExternalAttachTests(unittest.TestCase):
             return ipc
         return factory
 
+    @contextmanager
+    def _attached(self, factory, state):
+        # The real monitor is free to poll while these IPC mocks are active.
+        # Stop and join it before leaving the mock scope; surface exceptions
+        # from this worker as test failures rather than silent thread warnings.
+        failures = []
+        previous_hook = threading.excepthook
+
+        def worker_failure(args):
+            if args.thread is self.player._monitor:
+                failures.append(args.exc_value)
+            else:
+                previous_hook(args)
+
+        with patch("player.MpvIpc", side_effect=factory), \
+                patch.object(self.player, "_query_state", return_value=state), \
+                patch("threading.excepthook", side_effect=worker_failure):
+            try:
+                yield
+            finally:
+                monitor = self.player._monitor
+                self.player.shutdown()
+                if monitor is not None:
+                    monitor.join(2)
+                    self.assertFalse(monitor.is_alive())
+                self.assertFalse(failures, failures)
+
     def test_attaches_to_external_pipe_when_no_saved_address(self):
         ipcs = {}
         state = dict(default_state(), running=True, connected=True, idle=False, path="clip.mkv", pid=77)
-        with patch("player.MpvIpc", side_effect=self._factory(ipcs)), \
-                patch.object(self.player, "_query_state", return_value=state):
+        with self._attached(self._factory(ipcs), state):
             self.assertTrue(self.player.try_reconnect())
             self.assertEqual(self.player.state()["pid"], 77)
             self.assertEqual(self.player.state()["path"], "clip.mkv")
@@ -69,8 +99,7 @@ class ExternalAttachTests(unittest.TestCase):
             return FakeIpc(pipe)
 
         state = dict(default_state(), running=True, connected=True, pid=12)
-        with patch("player.MpvIpc", side_effect=factory), \
-                patch.object(self.player, "_query_state", return_value=state):
+        with self._attached(factory, state):
             self.assertTrue(self.player.try_reconnect())
             self.assertEqual(tried, ["saved-pipe"])
         self.assertEqual(self.player._read_player_json()["pipe"], "saved-pipe")
@@ -79,11 +108,10 @@ class ExternalAttachTests(unittest.TestCase):
         self.player._write_player_json("saved-pipe", 12)
         ipcs = {}
         state = dict(default_state(), running=True, connected=True, pid=88)
-        with patch("player.MpvIpc", side_effect=self._factory(ipcs, connections={"saved-pipe": PlayerError("gone")})), \
-                patch.object(self.player, "_query_state", return_value=state):
+        with self._attached(self._factory(ipcs, connections={"saved-pipe": PlayerError("gone")}), state):
             self.assertTrue(self.player.try_reconnect())
-        self.assertEqual(self.player.state()["pid"], 88)
-        self.assertEqual(self.player._read_player_json()["pipe"], self.EXTERNAL)
+            self.assertEqual(self.player.state()["pid"], 88)
+            self.assertEqual(self.player._read_player_json()["pipe"], self.EXTERNAL)
 
     def test_external_pipe_busy_is_not_an_error_for_probe(self):
         ipcs = {}
@@ -104,13 +132,11 @@ class ExternalAttachTests(unittest.TestCase):
     def test_launch_attaches_to_external_mpv_instead_of_spawning_second(self):
         ipcs = {}
         state = dict(default_state(), running=True, connected=True, pid=99)
-        with patch("player.MpvIpc", side_effect=self._factory(ipcs)), \
-                patch.object(self.player, "_query_state", return_value=state), \
-                patch("player.subprocess.Popen") as popen:
+        with self._attached(self._factory(ipcs), state), patch("player.subprocess.Popen") as popen:
             self.player.launch()
             popen.assert_not_called()
-        self.assertEqual(self.player.state()["pid"], 99)
-        self.assertEqual(self.player._read_player_json()["pipe"], self.EXTERNAL)
+            self.assertEqual(self.player.state()["pid"], 99)
+            self.assertEqual(self.player._read_player_json()["pipe"], self.EXTERNAL)
 
 
 if __name__ == "__main__":

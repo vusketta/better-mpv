@@ -19,7 +19,7 @@ set "QT_QUICK_BACKEND=software"
 set "QT_SCALE_FACTOR=1"
 if exist "%WINDIR%\Fonts" set "QT_QPA_FONTDIR=%WINDIR%\Fonts"
 pushd "%~dp0mpv\gui" || goto failed
-"%PY%" -B -X utf8 -m unittest discover -s tests -p "test_*.py" -v
+"%PY%" -B -X utf8 tests\suite_check.py
 if errorlevel 1 goto failed
 "%PY%" -B -X utf8 tests\startup_check.py
 if errorlevel 1 goto failed
