@@ -1,5 +1,9 @@
 """Native synopsis interactions are driven by existing, offline card payloads."""
 from unittest.mock import patch
+import json
+import threading
+
+import pick_cache as pc
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtTest import QTest
@@ -96,7 +100,8 @@ class PickPreviewTests(WindowTests):
                    genres=[], yearText='', url='https://www.themoviedb.org/tv/912')
         old = dict(row, displayTitle='Missing synopsis', overview='', url='https://www.themoviedb.org/tv/913')
         self.app._all_views = []
-        with patch.object(self.app.tmdb, 'discover_picks', return_value=([row, old], 0)) as provider:
+        with patch.object(self.app.tmdb, 'discover_picks', return_value=([row, old], 0)) as provider, \
+                patch.object(self.app.tmdb, 'pick_synopsis', return_value=("", "en-US")) as details:
             self.window.setProperty('picksState', {'external': True, 'kind': 'series'})
             self.app.navigate('picks')
             shelf = self.find('objectName', 'recommendation-shelf')
@@ -123,8 +128,9 @@ class PickPreviewTests(WindowTests):
             for i, title in enumerate(self.named('pick-title')):
                 self.move(self.named('pick-art')[i], QPointF(50, 50))
                 expected = row['overview'] if title.property('text') == row['displayTitle'] else 'No description'
-                self.assertEqual(description.property('text'), expected)
+                self.wait_for(lambda: description.property('text') == expected)
             self.assertEqual(provider.call_count, request_count)
+            details.assert_called_once()
 
     def test_removed_card_and_empty_filter_do_not_leave_a_stale_description(self):
         self.prepare()
@@ -144,3 +150,54 @@ class PickPreviewTests(WindowTests):
         self.wait_for(lambda: not self.shelf.property('loading'))
         self.assertFalse(panel.isVisible())
         self.assertFalse(self.named('pick-preview-title'))
+
+    def test_legacy_anime_hover_loads_async_and_reuses_disposable_cache(self):
+        self.app._all_views = []
+        self.app._by_id = {}
+        row = dict(displayTitle='Legacy anime', genres=[], yearText='',
+                   url='https://www.themoviedb.org/tv/912')
+        key = json.dumps(("anime", "ru-RU", 0, (), 1), ensure_ascii=False)
+        pc.write_page(self.app.tmdb, key, [row], 0, self.app.tmdb.cache_epoch)
+        started, release = threading.Event(), threading.Event()
+        def details(*args, **kwargs):
+            started.set()
+            release.wait(3)
+            return "Recovered synopsis.", "en-US"
+        try:
+            with patch.object(self.app.tmdb, 'discover_picks') as provider, \
+                    patch.object(self.app.tmdb, 'pick_synopsis', side_effect=details) as fetch:
+                self.window.setProperty('picksState', {'external': True, 'kind': 'anime'})
+                self.app.navigate('picks')
+                shelf = self.find('objectName', 'recommendation-shelf')
+                self.wait_for(lambda: not shelf.property('loading'))
+                provider.assert_not_called()
+                self.window.resize(1400, 900)
+                QTest.qWait(55)
+                self.find('objectName', 'picks-anime').forceActiveFocus()
+                panel = self.find('objectName', 'pick-preview')
+                self.move(panel)
+                fetch.assert_not_called()
+                art = self.find('objectName', 'pick-art')
+                description = self.find('objectName', 'pick-preview-description')
+                # A pointer passing over an item must never start a request.
+                self.move(art, QPointF(50, 50))
+                self.move(panel)
+                QTest.qWait(300)
+                fetch.assert_not_called()
+                self.move(art, QPointF(50, 50))
+                self.wait_for(started.is_set)
+                self.assertEqual(shelf.property('overviewStatus'), 'loading')
+                self.assertFalse(shelf.property('loading'))
+                release.set()
+                self.wait_for(lambda: description.property('text') == 'Recovered synopsis.')
+                self.move(panel)
+                self.move(art, QPointF(50, 50))
+                self.assertEqual(description.property('text'), 'Recovered synopsis.')
+                fetch.assert_called_once()
+                self.assertEqual(pc.read_page(self.app.tmdb, key)[1][0]['overview'],
+                                 'Recovered synopsis.')
+        finally:
+            release.set()
+            if self.app._picks_engine:
+                self.app._picks_engine.close()
+                self.wait_for(lambda: not self.app._picks_engine.overviews.running)

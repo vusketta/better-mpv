@@ -36,6 +36,38 @@ Item {
     readonly property int columns: shelf.capacity
     function tr(s) { return app.translations[s] || s }
     readonly property var previewEntry: shelf.previewEntry
+    readonly property string overviewIdentity: scopeReady && app.features.online && previewEntry &&
+        !String(previewEntry.overview || '').trim() &&
+        /^tmdb:(movie|tv):[1-9][0-9]{0,15}$/.test(previewEntry.identity || '') ? previewEntry.identity : ''
+    readonly property string overviewKey: overviewIdentity ? app.languageId + '|' + overviewIdentity : ''
+    property int overviewRequest: -1
+    property string overviewText: ''
+    property string overviewLocale: ''
+    property string overviewStatus: ''
+    property var overviewMemo: ({})
+    onOverviewKeyChanged: {
+        overviewTimer.stop()
+        app.cancelPickOverview()
+        overviewRequest = -1
+        overviewText = ''
+        overviewLocale = ''
+        overviewStatus = overviewKey ? 'loading' : ''
+        const known = overviewMemo[overviewKey]
+        if (known) {
+            overviewText = known.text
+            overviewLocale = known.locale
+            overviewStatus = 'ready'
+        } else if (overviewKey) overviewTimer.restart()
+    }
+    Timer {
+        id: overviewTimer
+        interval: 250
+        repeat: false
+        onTriggered: {
+            picks.overviewRequest = app.requestPickOverview(picks.overviewIdentity)
+            if (picks.overviewRequest < 0) picks.overviewStatus = ''
+        }
+    }
 
     function requestBatch(page, replace, replacementLimit) {
         request = -1
@@ -161,7 +193,7 @@ Item {
         kind = saved ? saved.kind : 'series'
         refresh()
     }
-    Component.onDestruction: app.cancelPicks()
+    Component.onDestruction: { app.cancelPickOverview(); app.cancelPicks() }
     Connections {
         target: app
         function showIncoming(number, incoming) {
@@ -242,6 +274,18 @@ Item {
             if (Object.keys(fresh).length >= 128) delete fresh[Object.keys(fresh)[0]]
             fresh[key] = localUrl
             picks.posters = fresh
+        }
+        function onPickOverviewReady(number, identity, synopsis, locale, status) {
+            if (number !== picks.overviewRequest || identity !== picks.overviewIdentity) return
+            picks.overviewText = synopsis
+            picks.overviewLocale = locale
+            picks.overviewStatus = status
+            if (status === 'ready' && synopsis && picks.overviewKey) {
+                const memo = Object.assign({}, picks.overviewMemo)
+                if (Object.keys(memo).length >= 64) delete memo[Object.keys(memo)[0]]
+                memo[picks.overviewKey] = {text: synopsis, locale: locale}
+                picks.overviewMemo = memo
+            }
         }
         function onLanguageChanged() { picks.refresh() }
     }
@@ -627,7 +671,10 @@ Item {
             readonly property var row: picks.previewEntry
             // Show only the general title synopsis; spoiler protection applies
             // to unwatched episode titles, ratings and frames, never used here.
-            readonly property string synopsis: row ? String(row.overview || '').replace(/\s+/g, ' ').trim() : ''
+            readonly property string synopsis: row ?
+                String(row.overview || (picks.overviewIdentity === row.identity ? picks.overviewText : '') || '').replace(/\s+/g, ' ').trim() : ''
+            readonly property string synopsisLocale: row ? (row.overviewLocale ||
+                (picks.overviewIdentity === row.identity ? picks.overviewLocale : '') || '') : ''
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 12
@@ -650,7 +697,8 @@ Item {
                     }
                     Text {
                         visible: !!preview.row
-                        text: picks.tr('Краткое описание')
+                        text: picks.tr('Краткое описание') + (preview.synopsisLocale &&
+                            !preview.synopsisLocale.startsWith(app.languageId) ? ' · ' + preview.synopsisLocale.slice(0, 2).toUpperCase() : '')
                         color: app.theme.colors.muted
                         font.family: T.family; font.pixelSize: 12
                     }
@@ -661,7 +709,8 @@ Item {
                     Layout.fillHeight: true
                     text: !preview.row ? picks.tr(picks.loading && !picks.cards.length ? 'Загрузка…' :
                           'Наведите на карточку или выберите её клавишей Tab.') :
-                          preview.synopsis || picks.tr('Нет описания')
+                          preview.synopsis || picks.tr(picks.overviewStatus === 'loading' ? 'Загружаем описание…' :
+                              picks.overviewStatus === 'error' ? 'Не удалось загрузить описание' : 'Нет описания')
                     textFormat: Text.PlainText
                     font.family: T.family; font.pixelSize: preview.descriptionSize
                     color: preview.synopsis ? app.theme.colors.ink2 : app.theme.colors.muted

@@ -21,6 +21,177 @@ ART_BYTES = 48 * 1024 * 1024
 META_NAME = "pick-pages-v1.sqlite"
 FRESH = 6 * 3600
 STALE = 7 * 86400
+SYNOPSIS_ID = re.compile(r"tmdb:(movie|tv):([1-9][0-9]{0,15})")
+SYNOPSIS_URL = re.compile(r"https://www[.]themoviedb[.]org/(movie|tv)/([1-9][0-9]{0,15})")
+SYNOPSIS_LIMIT = 256
+SYNOPSIS_ERROR_TTL = 60
+
+
+def _synopsis_rows(db, locale):
+    try:
+        rows = db.execute("SELECT identity, stamp, source_locale, text FROM synopses WHERE locale=? "
+                          "ORDER BY stamp DESC LIMIT ?", (locale, SYNOPSIS_LIMIT)).fetchall()
+    except sqlite3.Error:
+        return {}
+    now = time.time()
+    return {identity: (text, source) for identity, stamp, source, text in rows
+            if (isinstance(identity, str) and SYNOPSIS_ID.fullmatch(identity)
+                and isinstance(text, str) and len(text) <= 700
+                and source in ("ru-RU", "en-US")
+                and isinstance(stamp, (int, float))
+                and 0 <= now - stamp <= (STALE if text else FRESH))}
+
+
+def _enrich_cached_rows(db, key, cards):
+    # Old page versions remain valid: an absent overview is not a cache miss
+    # for the other metadata. Overlay any already resolved public synopsis.
+    try:
+        locale = json.loads(key)[1]
+    except (ValueError, TypeError, IndexError, KeyError):
+        return
+    if locale not in ("ru-RU", "en-US") or all(row.get("overview") for row in cards):
+        return
+    synopses = _synopsis_rows(db, locale)
+    for row in cards:
+        url = row.get("url")
+        match = SYNOPSIS_URL.fullmatch(url) if isinstance(url, str) else None
+        if not row.get("overview") and match:
+            resolved = synopses.get(f"tmdb:{match[1]}:{match[2]}")
+            if resolved:
+                row["overview"], row["overviewLocale"] = resolved
+
+
+def read_synopsis(service, identity, locale):
+    try:
+        with service._disk_lock:
+            path = service.cache_dir / META_NAME
+            if not path.is_file():
+                return None
+            with closing(sqlite3.connect(path)) as db:
+                return _synopsis_rows(db, locale).get(identity)
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+def write_synopsis(service, identity, locale, text, source, epoch):
+    try:
+        with service._disk_lock:
+            if service.cache_epoch != epoch:
+                return
+            service.cache_dir.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(service.cache_dir / META_NAME)) as db, db:
+                db.execute("CREATE TABLE IF NOT EXISTS synopses (identity TEXT, locale TEXT, stamp REAL, "
+                           "source_locale TEXT, text TEXT, PRIMARY KEY(identity, locale))")
+                db.execute("INSERT OR REPLACE INTO synopses VALUES (?,?,?,?,?)",
+                           (identity, locale, time.time(), source, text))
+                if text and source != locale:
+                    db.execute("INSERT OR REPLACE INTO synopses VALUES (?,?,?,?,?)",
+                               (identity, source, time.time(), source, text))
+                db.execute("DELETE FROM synopses WHERE rowid IN (SELECT rowid FROM synopses "
+                           "ORDER BY stamp DESC LIMIT -1 OFFSET ?)", (SYNOPSIS_LIMIT,))
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        pass
+
+
+class OverviewQueue:
+    """One lazy hover worker, one newest pending card, no shelf-wide requests."""
+    def __init__(self, service, publish):
+        self.service = service
+        self.publish = publish
+        self.lock = threading.RLock()
+        self.latest = None
+        self.pending = None
+        self.running = False
+        self.closed = False
+        self.memory = OrderedDict()
+
+    def request(self, number, identity, locale):
+        if not SYNOPSIS_ID.fullmatch(identity) or locale not in ("ru-RU", "en-US"):
+            return False
+        with self.lock:
+            if self.closed:
+                return False
+            self.latest = self.pending = (number, self.service.cache_epoch, identity, locale)
+            if not self.running:
+                self.running = True
+                threading.Thread(target=self._run, name="pick-overview", daemon=True).start()
+        return True
+
+    def cancel(self, *, clear=False):
+        with self.lock:
+            self.latest = self.pending = None
+            if clear:
+                self.memory.clear()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.cancel(clear=True)
+
+    def wanted(self, job):
+        with self.lock:
+            return (not self.closed and self.latest is not None
+                    and self.latest[1:] == job[1:] and self.service.cache_epoch == job[1])
+
+    def _lookup(self, job):
+        _, epoch, identity, locale = job
+        key = job[1:]
+        with self.lock:
+            saved = self.memory.get(key)
+            if saved and saved[0] > time.monotonic():
+                self.memory.move_to_end(key)
+                return saved[1]
+        stored = read_synopsis(self.service, identity, locale)
+        if stored is not None:
+            result = (*stored, "ready")
+        elif not self.wanted(job):
+            return None
+        else:
+            match = SYNOPSIS_ID.fullmatch(identity)
+            try:
+                synopsis = self.service.pick_synopsis(match[1], int(match[2]), locale,
+                                                      lambda: self.wanted(job))
+            except Exception:
+                # The UI never exposes provider errors, payloads or credentials.
+                result = ("", locale, "error")
+            else:
+                if synopsis is None:
+                    return None
+                text, source = synopsis
+                if not self.closed:
+                    write_synopsis(self.service, identity, locale, text, source, epoch)
+                result = (text, source, "ready")
+        with self.lock:
+            if not self.closed and self.service.cache_epoch == epoch:
+                ttl = SYNOPSIS_ERROR_TTL if result[2] == "error" else (STALE if result[0] else FRESH)
+                self.memory[key] = (time.monotonic() + ttl, result)
+                self.memory.move_to_end(key)
+                while len(self.memory) > SYNOPSIS_LIMIT:
+                    self.memory.popitem(last=False)
+        return result
+
+    def _run(self):
+        while True:
+            with self.lock:
+                if self.closed or self.pending is None:
+                    self.running = False
+                    return
+                job, self.pending = self.pending, None
+            try:
+                result = self._lookup(job)
+            except Exception:
+                result = ("", job[3], "error")
+            with self.lock:
+                if result is None or not self.wanted(job):
+                    continue
+                # A quick re-hover of the same identity joins the running job.
+                number, epoch, identity, _ = self.latest
+                self.pending = None
+            try:
+                self.publish(number, epoch, identity, *result)
+            except RuntimeError:
+                pass
+
 
 
 def read_page(service, key):
@@ -33,10 +204,11 @@ def read_page(service, key):
                 return None
             with closing(sqlite3.connect(path)) as db:
                 row = db.execute("SELECT stamp, data FROM pages WHERE key = ?", (key,)).fetchone()
-        if row and 0 <= time.time() - row[0] <= STALE and len(row[1]) <= 128000:
-            cards, nxt = json.loads(row[1])
-            if isinstance(cards, list) and all(isinstance(r, dict) for r in cards) and type(nxt) is int:
-                return time.time() - row[0] < FRESH, cards, nxt
+                if row and 0 <= time.time() - row[0] <= STALE and len(row[1]) <= 128000:
+                    cards, nxt = json.loads(row[1])
+                    if isinstance(cards, list) and all(isinstance(r, dict) for r in cards) and type(nxt) is int:
+                        _enrich_cached_rows(db, key, cards)
+                        return time.time() - row[0] < FRESH, cards, nxt
     except (OSError, sqlite3.Error, ValueError, TypeError):
         pass
     return None

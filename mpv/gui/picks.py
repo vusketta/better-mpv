@@ -188,6 +188,7 @@ def make_card(item):
     return dict(identity=key, key=row.get("id", ""), linkedKey=row.get("linkedId", ""),
                 title=row.get("displayTitle", ""),
                 overview=pick_overview(row.get("overview")),
+                overviewLocale=row.get("overviewLocale", ""),
                 kind=row.get("kind", ""), year=row.get("yearText", ""),
                 genres=" · ".join(row.get("genres") or ()), url=row.get("url", ""),
                 poster=row.get("posterUrl", ""), rating=f"{rating:.1f}" if 0 < rating <= 10 else "",
@@ -336,11 +337,12 @@ class Deck:
 
 class Engine:
     """Bounded latest-wins workers with a per-source cursor and a warm candidate pool."""
-    def __init__(self, service, publish, poster_publish=None, *, progress_publish=None):
+    def __init__(self, service, publish, poster_publish=None, *, progress_publish=None, overview_publish=None):
         self.service = service
         self.publish = publish
         self.progress_publish = progress_publish
         self.art = pick_cache.PosterQueue(service, poster_publish) if poster_publish else None
+        self.overviews = pick_cache.OverviewQueue(service, overview_publish) if overview_publish else None
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.latest = 0
@@ -377,8 +379,12 @@ class Engine:
             self.changed.notify_all()
         if self.art:
             self.art.close()
+        if self.overviews:
+            self.overviews.close()
 
     def forget_cache(self):
+        if self.overviews:
+            self.overviews.cancel(clear=True)
         with self.lock:
             self.decks.clear()
             if self.impressions:

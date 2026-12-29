@@ -703,6 +703,56 @@ class MetadataService:
         next_page = page + 1 if page < min(500, parse_int(data.get("total_pages"), 1)) else 0
         return cards, next_page
 
+    def _cached_pick_synopsis(self, category, number, locale):
+        # Reuse an existing localized catalog snapshot only by the exact
+        # typed TMDB identity. No title matching, paths or additional images.
+        with self._lock:
+            for key, entry in self._meta["shows"].items():
+                if (("en-US" if key.startswith("en:") else "ru-RU") != locale
+                        or not isinstance(entry, dict)
+                        or parse_int(entry.get("tmdb_id"), 0) != number
+                        or entry.get("media_type") != category):
+                    continue
+                synopsis = pick_overview(entry.get("overview"))
+                if synopsis:
+                    return synopsis
+        return ""
+
+    def pick_synopsis(self, category, number, locale, should_continue):
+        """One targeted details lookup, plus other locale only when truly empty."""
+        if (category not in ("movie", "tv") or type(number) is not int
+                or not 0 < number < 10**16 or locale not in ("ru-RU", "en-US")):
+            raise ValueError("Invalid recommendation identity")
+        for language in (locale, "en-US" if locale == "ru-RU" else "ru-RU"):
+            if not should_continue():
+                return None
+            synopsis = self._cached_pick_synopsis(category, number, language)
+            if synopsis:
+                return synopsis, language
+            # The worker may already have looked up this requested locale,
+            # but a fallback may be present from an earlier language session.
+            if language != locale:
+                saved = pick_cache.read_synopsis(self, f"tmdb:{category}:{number}", language)
+                if saved and saved[0] and saved[1] == language:
+                    return saved
+            token = self._token()
+            if not token:
+                raise MissingPickToken("Missing recommendation token")
+            # Deliberately do not use full metadata hydration or request
+            # artwork/episode data. A failed request is not an empty synopsis.
+            data = http_json(f"{TMDB_BASE}/{category}/{number}?language={language}",
+                             {"Authorization": "Bearer " + token},
+                             timeout=min(4., self.timeout))
+            if (not isinstance(data, dict) or type(data.get("id")) is not int
+                    or data["id"] != number or data.get("media_type", category) != category):
+                raise ProviderError("Invalid recommendation details")
+            if data.get("adult"):
+                return "", locale
+            synopsis = pick_overview(data.get("overview"))
+            if synopsis:
+                return synopsis, language
+        return "", locale
+
     def search_titles(self, query: str, kind: str = "series", *, should_continue=None) -> list[dict[str, Any]]:
         query = str(query or "").strip()
         if not query:

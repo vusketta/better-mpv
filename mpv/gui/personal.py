@@ -39,6 +39,8 @@ class PersonalBridge(QObject):
     _picksProgress = Signal(int, object)
     pickPosterReady = Signal(str, str, str)
     _pickArtResult = Signal(int, str, str, str)
+    pickOverviewReady = Signal(int, str, str, str, str)
+    _pickOverviewResult = Signal(int, int, str, str, str, str)
 
     @Property("QVariantMap", notify=optionsChanged)
     def myRatings(self):
@@ -262,6 +264,28 @@ class PersonalBridge(QObject):
         if not self._closing and self.features["online"] and epoch == self.tmdb.cache_epoch:
             self.pickPosterReady.emit(key, source, url)
 
+    @Slot()
+    def cancelPickOverview(self):
+        self._pick_overview_request += 1
+        if self._picks_engine and self._picks_engine.overviews:
+            self._picks_engine.overviews.cancel()
+
+    @Slot(str, result=int)
+    def requestPickOverview(self, identity):
+        self.cancelPickOverview()
+        number = self._pick_overview_request
+        if (self._closing or not self.features["online"] or not self._picks_engine
+                or not self._picks_engine.overviews):
+            return -1
+        return (number if self._picks_engine.overviews.request(number, identity, self.tmdb.locale)
+                else -1)
+
+    @Slot(int, int, str, str, str, str)
+    def _finish_pick_overview(self, number, epoch, identity, synopsis, locale, status):
+        if (not self._closing and self.features["online"] and number == self._pick_overview_request
+                and epoch == self.tmdb.cache_epoch):
+            self.pickOverviewReady.emit(number, identity, synopsis, locale, status)
+
     @Slot(bool, str, result=int)
     @Slot(bool, str, int, result=int)
     @Slot(bool, str, int, int, result=int)
@@ -272,7 +296,8 @@ class PersonalBridge(QObject):
             return number
         if self._picks_engine is None:
             self._picks_engine = picks.Engine(self.tmdb, self._picksResult.emit, self._pickArtResult.emit,
-                                              progress_publish=self._picksProgress.emit)
+                                              progress_publish=self._picksProgress.emit,
+                                              overview_publish=self._pickOverviewResult.emit)
         # _publish_views replaces whole snapshots. No SQLite or full list
         # traversal in this UI slot (including when TMDB is unavailable).
         now = time.monotonic()
@@ -327,6 +352,7 @@ class PersonalBridge(QObject):
 
     def _init_personal(self):
         self._pick_request = 0
+        self._pick_overview_request = 0
         self._pick_snapshot = None
         self._pick_delivered = set()
         self._pick_added = {}
@@ -334,6 +360,7 @@ class PersonalBridge(QObject):
         self._picksResult.connect(self._finish_picks, Qt.QueuedConnection)
         self._picksProgress.connect(self._finish_pick_progress, Qt.QueuedConnection)
         self._pickArtResult.connect(self._finish_pick_art, Qt.QueuedConnection)
+        self._pickOverviewResult.connect(self._finish_pick_overview, Qt.QueuedConnection)
         self.journal = Journal(self.settings["control_dir"], self.settings.get("watch_time_file"))
         self.library.journal = self.journal
         self.settings["language"] = i18n.read_preference(self.settings["control_dir"])

@@ -45,6 +45,8 @@ def tr(source: str) -> str:
 
 
 ENGLISH = {
+    "Загружаем описание…": "Loading synopsis…",
+    "Не удалось загрузить описание": "Could not load synopsis",
     "Для вас": "For you",
     "Краткое описание": "Synopsis",
     "Наведите на карточку или выберите её клавишей Tab.": "Hover over a card or select it with Tab.",
