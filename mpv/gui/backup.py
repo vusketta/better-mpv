@@ -15,6 +15,7 @@ from journal_values import SESSION_ID, epoch_seconds, finite_number, parse_day
 from media import normalize_key
 from picture import preferences as picture_preferences
 import card_links
+import pick_feedback as feedback
 import backlog
 import backup_progress as bp
 from release_calendar import valid_link
@@ -23,7 +24,7 @@ MAX_RECORDS = 50000
 BACKUP_LIMIT = 25 * 1024 * 1024
 _BACKUP_OPTIONS = {"theme", "features", "sub_style", "rewind", "autoplay", "collections", "player_volume", "watchlist",
                    card_links.PREFERENCES, card_links.SOURCE_OPTION, backlog.OPTION, backlog.ORDER,
-                   "myRatings", "favoriteGenres", "hiddenPicks", "release_tracking", "anime_links"}
+                   "myRatings", "favoriteGenres", "hiddenPicks", "release_tracking", "anime_links", feedback.SKIP_OPTION}
 
 
 def _backup_json(value, limit: int = 32768):
@@ -87,6 +88,8 @@ def _backup_options(raw: dict) -> dict:
                             if isinstance(k, str) and 0 < len(k) <= 64 and type(v) is int and 1 <= v <= 10}
         elif name in ("favoriteGenres", "hiddenPicks") and isinstance(value, list) and len(value) <= MAX_RECORDS:
             result[name] = list(dict.fromkeys(g for g in value if isinstance(g, str) and 0 < len(g) <= 160))
+        elif name == feedback.SKIP_OPTION:
+            result[name] = feedback.clean_skips(value)
         elif name == "collections":
             if isinstance(value, dict):
                 clean = {}

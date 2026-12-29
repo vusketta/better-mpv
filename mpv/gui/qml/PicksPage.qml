@@ -10,6 +10,7 @@ Item {
     property var history: []
     property var forward: []
     property var suppressed: new Set()
+    property var softSuppressed: new Set()
     property var posters: ({})
     property int request: -1
     property string kind: 'series'
@@ -42,6 +43,10 @@ Item {
         request = app.requestPicks(external, kind, page)
     }
     function refresh() { requestBatch(1, true) }
+    function skipAndRefresh() {
+        if (scopeReady && !loading && !failed && cards.length) app.skipPicks(cards)
+        refresh()
+    }
     function switchSource(online, type) {
         autoSource = false
         if (external === online && kind === type) return
@@ -53,13 +58,17 @@ Item {
     }
     function restart() {
         app.restartPicks(external, kind)
+        softSuppressed = new Set()
         history = []
         forward = []
         // Keep the shelf readable while the explicit replay is being prepared.
         shownScope = ''
         refresh()
     }
-    function visibleRows(rows) { return rows.filter(row => !suppressed.has(row.identity)) }
+    function visibleRows(rows) {
+        return app.visiblePickRows(rows.filter(row => !suppressed.has(row.identity) &&
+                                               !softSuppressed.has(row.identity)))
+    }
     function showRemembered(rows) {
         cards = visibleRows(rows)
         app.warmPickPosters(cards)
@@ -67,13 +76,16 @@ Item {
         errorText = ''
         emptyPage = false
     }
-    function next() {
+    function next(explicitSkip) {
         if (loading || !scopeReady) return
         if (forward.length) {
             history = history.concat([cards]).slice(-12)
             showRemembered(forward[0])
             forward = forward.slice(1)
-        } else if (nextPage) requestBatch(nextPage, false)
+        } else if (nextPage) {
+            if (explicitSkip && cards.length && !failed) app.skipPicks(cards)
+            requestBatch(nextPage, false)
+        }
     }
     function back() {
         if (loading || !scopeReady || !history.length) return
@@ -81,9 +93,10 @@ Item {
         showRemembered(history[history.length - 1])
         history = history.slice(0, -1)
     }
-    function remove(row) {
+    function remove(row, soft) {
         if (!row || !scopeReady) return
-        suppressed.add(row.identity)
+        if (soft) softSuppressed.add(row.identity)
+        else suppressed.add(row.identity)
         cards = visibleRows(cards)
         history = history.map(visibleRows).filter(batch => batch.length)
         forward = forward.map(visibleRows).filter(batch => batch.length)
@@ -303,7 +316,7 @@ Item {
                 glyph: 'refresh'; flatStyle: true
                 hint: picks.tr('Новая подборка')
                 enabled: !picks.loading && (!picks.scopeReady || !picks.exhausted || picks.failed)
-                onClicked: picks.refresh()
+                onClicked: picks.skipAndRefresh()
             }
             IconButton {
                 objectName: 'picks-back'
@@ -321,7 +334,7 @@ Item {
                 glyph: 'arrow_forward'
                 text: picks.tr('Показать ещё')
                 enabled: !picks.loading && picks.scopeReady && (picks.forward.length > 0 || picks.nextPage > 0)
-                onClicked: picks.next()
+                onClicked: picks.next(true)
             }
             UiButton {
                 objectName: 'picks-restart'
@@ -440,7 +453,8 @@ Item {
                                 else app.openShow(entry.key)
                             }
                             onAddRequested: (watched, bookmark) => picks.add(entry, watched, bookmark)
-                            onDismissRequested: if (available && app.hidePick(entry.url || entry.key)) picks.remove(entry)
+                            onSkipRequested: if (available && app.skipPicks([entry], true)) picks.remove(entry, true)
+                            onDismissRequested: if (available && app.dismissPick(entry)) picks.remove(entry)
                         }
                     }
                 }

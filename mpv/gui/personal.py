@@ -8,6 +8,7 @@ from i18n import tr
 import re
 import sqlite3
 import picks
+import pick_feedback as feedback
 from tmdb import genre_key
 import time
 from datetime import date
@@ -138,11 +139,65 @@ class PersonalBridge(QObject):
         self.toast.emit(tr("Добавлено в отложенное") if bookmark else tr("Добавлено в библиотеку"), "success")
         return key
 
+    def _hide_pick_keys(self, keys):
+        hidden = list(self.journal.options.get("hiddenPicks", []))
+        extra = sorted(set(keys) - picks.canonical_hidden(hidden))
+        return bool(keys) and (not extra or self._save("hiddenPicks", hidden + extra))
+
     @Slot(str, result=bool)
     def hidePick(self, key):
-        hidden = self.journal.options.get("hiddenPicks", [])
-        key = self._by_id.get(key, {}).get("linkedId") or key
-        return bool(key and len(key) <= 160) and (key in hidden or self._save("hiddenPicks", hidden + [key]))
+        row = self._by_id.get(key, {})
+        return self._hide_pick_keys(feedback.aliases((key,)) | picks.feedback_keys(row))
+
+    @Slot("QVariantMap", result=bool)
+    def dismissPick(self, card):
+        return self._hide_pick_keys(picks.feedback_keys(card))
+
+    @Slot("QVariantList", result=bool)
+    @Slot("QVariantList", bool, result=bool)
+    def skipPicks(self, cards, explicit=False):
+        # Called only by explicit UI actions on a delivered batch, never
+        # automatic navigation, filtering, retries or speculative candidates.
+        keys = set()
+        bookmarks = set(self.watchlist)
+        for card in cards:
+            if isinstance(card, dict) and (explicit or not bookmarks.intersection(
+                    (card.get("key"), card.get("linkedKey")))):
+                keys.update(picks.feedback_keys(card))
+        if not keys:
+            return True
+        old = self.journal.options.get(feedback.SKIP_OPTION, {})
+        return self._save(feedback.SKIP_OPTION, feedback.record_skips(old, keys))
+
+    @Slot("QVariantList", result="QVariantList")
+    def visiblePickRows(self, cards):
+        return self._visible_pick_cards(cards)
+
+    def _visible_pick_cards(self, cards):
+        hidden = picks.canonical_hidden(self.journal.options.get("hiddenPicks", []))
+        return ([card for card in cards if not hidden.intersection(picks.feedback_keys(card))]
+                if hidden else cards)
+
+    def _persist_pick_feedback(self, request):
+        hidden, skips = self._picks_engine.learned_feedback(request)
+        old_hidden = list(self.journal.options.get("hiddenPicks", []))
+        extra = sorted(set(hidden) - picks.canonical_hidden(old_hidden))
+        old_skips = feedback.valid_skips(self.journal.options.get(feedback.SKIP_OPTION, {}))
+        # Never erase feedback given since this request began.
+        merged = feedback.clean_skips({key: max(skips.get(key, 0), old_skips.get(key, 0))
+                                       for key in skips.keys() | old_skips.keys()})
+        changes = {}
+        if extra:
+            changes["hiddenPicks"] = old_hidden + extra
+        if merged != old_skips:
+            changes[feedback.SKIP_OPTION] = merged
+        if changes:
+            try:
+                self.journal.save_options(changes)
+            except sqlite3.Error:
+                # The original preference is still intact; retry alias learning
+                # on the next catalogue request rather than losing the cards.
+                pass
 
     @Slot()
     def cancelPicks(self):
@@ -190,7 +245,8 @@ class PersonalBridge(QObject):
         request = picks.Request(number, external, kind, self.tmdb.locale, self.features["online"],
                                 self._all_views, self.journal.options.get("myRatings", {}),
                                 tuple(self.favoriteGenres), tuple(self.journal.options.get("hiddenPicks", [])),
-                                frozenset(self._pick_added), max(1, page), self.tmdb.cache_epoch)
+                                frozenset(self._pick_added), max(1, page), self.tmdb.cache_epoch,
+                                skipped=self.journal.options.get(feedback.SKIP_OPTION, {}))
         self._pick_snapshot = request
         self._pick_delivered = set()
         self._picks_engine.submit(request)
@@ -210,6 +266,8 @@ class PersonalBridge(QObject):
         if (self._closing or request is None or number != self._pick_request
                 or not self._picks_engine.current(request)):
             return
+        self._persist_pick_feedback(request)
+        cards = self._visible_pick_cards(cards)
         self._accept_pick_delta(request, cards)
         self.picksProgress.emit(number, cards)
         if request.external and number == self._pick_request:
@@ -221,6 +279,8 @@ class PersonalBridge(QObject):
         if (self._closing or request is None or number != self._pick_request
                 or not self._picks_engine.current(request)):
             return
+        self._persist_pick_feedback(request)
+        cards = self._visible_pick_cards(cards)
         if not error:
             self._accept_pick_delta(request, cards)
         self.picksReady.emit(number, cards, tr(error) if error else "", next_page)

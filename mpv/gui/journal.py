@@ -422,11 +422,7 @@ class Journal:
             removed_rating = ratings.pop(entry_id, None) is not None
             if removed_rating:
                 db.execute("INSERT OR REPLACE INTO options VALUES ('myRatings',?)", (json.dumps(ratings),))
-            hidden = self.options.get("hiddenPicks", [])
-            remaining_hidden = [key for key in hidden if key != entry_id]
-            if remaining_hidden != hidden:
-                db.execute("INSERT OR REPLACE INTO options VALUES ('hiddenPicks',?)",
-                           (json.dumps(remaining_hidden),))
+            # Recommendation dislikes survive removing/re-adding a manual title.
             downloads = card_links.saved_links(self.options)
             removed_download = entry_id in downloads
             if removed_download:
@@ -435,8 +431,6 @@ class Journal:
                            (card_links.PREFERENCES, json.dumps(downloads)))
         if removed_rating:
             self.options["myRatings"] = ratings
-        if remaining_hidden != hidden:
-            self.options["hiddenPicks"] = remaining_hidden
         if removed_download:
             self.options[card_links.PREFERENCES] = downloads
         if changed:

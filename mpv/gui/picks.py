@@ -3,6 +3,7 @@ from collections import Counter, OrderedDict, defaultdict, deque
 from dataclasses import dataclass, field, replace
 import json
 import pick_cache
+import pick_feedback as feedback
 import random
 import re
 import threading
@@ -47,7 +48,91 @@ def signals(row, key=None):
 
 
 def canonical_hidden(items):
-    return {provider_key(k) or k for k in items if isinstance(k, str)}
+    return feedback.aliases(items)
+
+
+def feedback_keys(row):
+    # The bridge's cards contain identity/key/linkedKey, the source views
+    # contain id/linkedId. Never infer identity from a name or download URL.
+    stable = row.get("identity") or identity(row)
+    return feedback.aliases((stable, row.get("key") or row.get("id"),
+                             row.get("linkedKey") or row.get("linkedId"),
+                             provider_key(row.get("url")), provider_key(row.get("manualUrl"))))
+
+
+def expand_feedback(rows, hidden, skips):
+    """Link permanent/soft feedback through known aliases, before eligibility filters."""
+    hidden = set(hidden)
+    skips = dict(skips)
+    if not hidden and not skips:
+        return hidden, skips
+    by_alias = defaultdict(list)
+    seeds = {}
+    for row in rows:
+        keys = feedback_keys(row)
+        for key in keys:
+            by_alias[key].append(keys)
+            if skips:
+                stamp = skips.get(feedback.fingerprint(key), 0)
+                if stamp:
+                    seeds[key] = stamp
+    todo = deque(key for key in hidden if key in by_alias)
+    expanded = set()
+    while todo:
+        key = todo.popleft()
+        if key in expanded:
+            continue
+        expanded.add(key)
+        for keys in by_alias.get(key, ()):
+            for key in keys - hidden:
+                hidden.add(key)
+                todo.append(key)
+    if skips:
+        # Keep a skip attached when a local ID later receives TMDB metadata.
+        # Only hashed aliases are serialized, and the original timestamp is
+        # retained: metadata refresh must not prolong the user's cooldown.
+        propagated = set()
+        for start, stamp in sorted(seeds.items(), key=lambda pair: pair[1], reverse=True):
+            todo = deque([start])
+            while todo:
+                key = todo.popleft()
+                if key in propagated:
+                    continue
+                propagated.add(key)
+                digest = feedback.fingerprint(key)
+                skips[digest] = max(stamp, skips.get(digest, 0))
+                for keys in by_alias.get(key, ()):
+                    todo.extend(keys - propagated)
+        # Keep all learned aliases in this request, then bound the persisted
+        # map on write. Evicting a canonical identity here could undo a skip.
+    return hidden, skips
+
+
+def is_skipped(row, skips):
+    return bool(skips and skips.get(feedback.fingerprint(identity(row))))
+
+
+def choose_available(available, favorite, learned, recent, carry, skips, seed,
+                     *, limit=BATCH, allow_skipped=True):
+    """New titles first, ordinary impressions second, explicit skips last."""
+    fresh, familiar, deferred = [], [], []
+    for row in available:
+        stamp = skips.get(feedback.fingerprint(identity(row)), 0) if skips else 0
+        if stamp:
+            deferred.append((stamp, row))
+        elif carry and pick_cache.Impressions.fingerprint(identity(row)) in carry:
+            familiar.append(row)
+        else:
+            fresh.append(row)
+    cards = choose(fresh, favorite, learned, recent, set(), seed, limit)
+    if len(cards) < limit and familiar:
+        cards += choose(familiar, favorite, learned, recent, set(), seed, limit - len(cards))
+    if not cards and allow_skipped and deferred:
+        # A finite collection is still browseable after alternatives run out.
+        # Oldest skips return first; newer explicit skips keep their priority.
+        oldest = sorted(deferred, key=lambda pair: pair[0])[:limit]
+        cards = choose([r for _, r in oldest], favorite, learned, recent, set(), seed, limit)
+    return cards
 
 
 def profile(views, kind, ratings, favorites):
@@ -213,6 +298,7 @@ class Request:
     pending: frozenset
     page: int
     cache_epoch: int | None = None
+    skipped: dict = field(default_factory=dict)
 
 
 def seed_titles(req, salt):
@@ -263,6 +349,7 @@ class Engine:
         self.recent = defaultdict(lambda: deque(maxlen=RECENT))
         self.seen = defaultdict(set)
         self.decks = OrderedDict()
+        self.feedback_snapshot = (0, (), {})
         self.epoch = random.SystemRandom().getrandbits(64)
         self.impressions = pick_cache.Impressions(service) if hasattr(service, 'cache_dir') else None
 
@@ -475,9 +562,23 @@ class Engine:
             self.changed.notify_all()
         return True
 
+    def hidden_for(self, req):
+        hidden, skips = expand_feedback(req.views, canonical_hidden(req.hidden),
+                                       feedback.valid_skips(req.skipped))
+        with self.lock:
+            if self.current(req):
+                self.feedback_snapshot = req.number, tuple(sorted(hidden)), skips
+        return hidden, skips
+
+    def learned_feedback(self, req):
+        with self.lock:
+            number, hidden, skips = self.feedback_snapshot
+            return (hidden, skips) if number == req.number else ((), {})
+
     def _build(self, req, *, warm=False, anticipated=()):
         favorite, learned = profile(req.views, req.kind, req.ratings, req.favorites)
-        hidden = canonical_hidden(req.hidden) | set(req.pending)
+        hidden, skips = self.hidden_for(req)
+        hidden |= set(req.pending)
         group = (req.external, req.kind)
         with self.lock:
             seen, recent = set(self.seen[group]), tuple(self.recent[group])
@@ -487,7 +588,8 @@ class Engine:
             seen.update(ids)
         carry = self.impressions.snapshot(group) if self.impressions else ()
         def not_recent(row):
-            return not carry or pick_cache.Impressions.fingerprint(identity(row)) not in carry
+            return (not is_skipped(row, skips)
+                    and (not carry or pick_cache.Impressions.fingerprint(identity(row)) not in carry))
 
         more = False
         selected = []
@@ -499,15 +601,10 @@ class Engine:
             seed = self.epoch ^ len(seen)
             selected_ids = {c['identity'] for c in selected}
             candidates = [r for r in available if identity(r) not in selected_ids]
-            fresh = [r for r in candidates if not_recent(r)]
-            selected.extend(choose(fresh, favorite, learned, recent, selected_ids, seed,
-                                   limit=remaining))
-            # Previous launches are a soft preference, not a reason to leave
-            # otherwise usable slots empty once foreground refill is finished.
-            if not fresh_only and len(selected) < BATCH:
-                selected_ids.update(c['identity'] for c in selected)
-                selected.extend(choose(candidates, favorite, learned, recent, selected_ids, seed,
-                                       limit=BATCH - len(selected)))
+            if fresh_only:
+                candidates = [r for r in candidates if not_recent(r)]
+            selected.extend(choose_available(candidates, favorite, learned, recent, carry, skips, seed,
+                                             limit=remaining, allow_skipped=not more and not fresh_only and not selected))
 
         if not req.external:
             local = [r for r in req.views if r.get("kind") == req.kind]

@@ -19,6 +19,7 @@ Item {
     signal openRequested()
     signal addRequested(bool watched, bool bookmark)
     signal dismissRequested()
+    signal skipRequested()
     signal revealRequested(var item)
     onAvailableChanged: if (!available && menu.opened) menu.close()
     onCardIdentityChanged: if (menu.opened) menu.close()
@@ -211,6 +212,13 @@ Item {
                             flatStyle: true; alignStart: true
                             glyph: 'visibility'; text: card.tr('Уже смотрел')
                             onClicked: { menu.close(); if (card.available) card.addRequested(true, false) }
+                        }
+                        UiButton {
+                            objectName: 'pick-skip'
+                            Layout.fillWidth: true
+                            flatStyle: true; alignStart: true
+                            glyph: 'skip_next'; text: card.tr('Пропустить')
+                            onClicked: { menu.close(); if (card.available) card.skipRequested() }
                         }
                         UiButton {
                             objectName: 'pick-hidden'
