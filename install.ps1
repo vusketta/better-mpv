@@ -21,40 +21,54 @@ if ([string]::IsNullOrWhiteSpace($ConfigDir)) {
 
 $sourceRoot = Join-Path $PSScriptRoot 'mpv'
 
-# Отдельные файлы. Конфиги (mpv.conf, script-opts\*.conf, mappings.json)
-# по умолчанию не перезаписываются, чтобы сохранить настройки пользователя.
-# thumbfast.lua + thumbfast.conf — превью кадров над таймлайном uosc (MPL-2.0).
-$items = @(
-    'mpv.conf',
-    'scripts\censor_blur.lua',
-    'scripts\resume_last.lua',
-    'scripts\comfort.lua',
-    'scripts\intro_skip.lua',
-    'scripts\better_ui.lua',
-    'scripts\open_gui.lua',
-    'scripts\watch_time.lua',
-    'scripts\thumbfast.lua',
-    'scripts\thumbfast.LICENSE',
-    'script-opts\censor_blur.conf',
-    'script-opts\resume_last.conf',
-    'script-opts\comfort.conf',
-    'script-opts\intro_skip.conf',
-    'script-opts\uosc.conf',
-    'script-opts\open_gui.conf',
-    'script-opts\watch_time.conf',
-    'script-opts\thumbfast.conf',
-    'intro_skip\intro_skip_helper.py',
-    'intro_skip\mappings.json',
-    'fonts\uosc_icons.otf',
-    'fonts\uosc_textures.ttf'
-)
+# The release allowlist is also the install allowlist. Do not copy entire
+# checkout directories: local tests, state, caches and plugins may be present.
+$manifestFile = Join-Path $PSScriptRoot 'tools\distribution.txt'
+if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) {
+    throw 'Missing installation file: tools\distribution.txt'
+}
+$seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+$items = New-Object 'System.Collections.Generic.List[string]'
+foreach ($line in (Get-Content -LiteralPath $manifestFile -Encoding UTF8)) {
+    # Distribution paths are ASCII relative paths, including on Windows.
+    # No hidden files, aliases, traversal or trailing dots/device names.
+    if ($line -cnotmatch '^([A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)(?: [0-9a-f]{64})?$') {
+        throw 'Invalid installation manifest entry.'
+    }
+    $name = $Matches[1]
+    if (-not $seen.Add($name)) { throw "Duplicate installation file: $name" }
+    foreach ($part in $name.Split('/')) {
+        if ($part.EndsWith('.') -or $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)' -or
+            $part -in @('cache', 'tests', '__pycache__', 'mpv.local')) {
+            throw "Unsafe installation manifest path: $name"
+        }
+    }
+    $extension = [IO.Path]::GetExtension($name)
+    if ($extension -in @('.sqlite3', '.log', '.db', '.jsonl', '.mkv', '.mp4', '.pyc')) {
+        throw "Unsafe installation manifest path: $name"
+    }
+    if ($extension -eq '.conf' -or [IO.Path]::GetFileName($name) -eq 'mappings.json') {
+        if (-not $line.Contains(' ')) { throw "Expected reviewed template checksum: $name" }
+    } elseif ($extension -eq '.json' -and -not $name.StartsWith('mpv/scripts/uosc/', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Unexpected JSON in installation manifest: $name"
+    }
+    if ($name.StartsWith('mpv/', [StringComparison]::OrdinalIgnoreCase)) {
+        $items.Add($name.Substring(4).Replace('/', '\'))
+    }
+}
+foreach ($name in @('mpv/mpv.conf', 'mpv/gui/main.py', 'mpv/gui/qml/Main.qml', 'mpv/gui/requirements.txt',
+                    'mpv/scripts/uosc/main.lua', 'mpv/scripts/open_gui.lua', 'mpv/script-opts/open_gui.conf')) {
+    if (-not $seen.Contains($name)) { throw "Missing installation file in manifest: $name" }
+}
 
 $ConfigDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigDir)
 if ($ConfigDir.TrimEnd('\') -eq $sourceRoot.TrimEnd('\')) {
     throw 'Install outside the source mpv directory.'
 }
-# Verify the distribution before touching the destination.
-foreach ($file in ($items + @('gui\main.py', 'gui\qml\Main.qml', 'gui\requirements.txt', 'scripts\uosc\main.lua'))) {
+# Validate every file to be installed before touching dependencies or the
+# destination. A partial extraction should never turn a working GUI into a
+# mixture of old and new modules (or leave a clean install missing an import).
+foreach ($file in $items) {
     if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot $file) -PathType Leaf)) {
         throw "Missing installation file: $file"
     }
@@ -188,49 +202,23 @@ if (-not $SkipGuiDeps -and (Test-Path -LiteralPath $venvPython -PathType Leaf)) 
 # existing interpreter during scripts-only upgrades.
 $keepLauncher = $SkipGuiDeps -and -not $OverwriteConfig -and
     (Test-Path -LiteralPath (Join-Path $ConfigDir 'script-opts\open_gui.conf') -PathType Leaf)
+$installedCount = 0
 foreach ($relative in $items) {
     $source = Join-Path $sourceRoot $relative
     $destination = Join-Path $ConfigDir $relative
-    $destinationDir = Split-Path -Parent $destination
-    if (-not (Test-Path -LiteralPath $destinationDir -PathType Container)) {
-        New-Item -ItemType Directory -Path $destinationDir -Force | Out-Null
-    }
-
     $isConfig = ($relative -like 'script-opts\*.conf') -or ($relative -eq 'intro_skip\mappings.json') -or ($relative -eq 'mpv.conf')
     if ($isConfig -and (Test-Path -LiteralPath $destination -PathType Leaf) -and -not $OverwriteConfig) {
         Write-Host "Existing config kept: $destination (use -OverwriteConfig to replace it)"
         continue
     }
-
+    $destinationDir = Split-Path -Parent $destination
+    if (-not (Test-Path -LiteralPath $destinationDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $destinationDir -Force | Out-Null
+    }
     Copy-Item -LiteralPath $source -Destination $destination -Force
-    Write-Host "Installed: $destination"
+    $installedCount++
 }
-
-# Update shipped files in place. Preserve local files alongside them.
-$directories = @('scripts\uosc', 'gui')
-foreach ($relativeDir in $directories) {
-    $sourceDir = Join-Path $sourceRoot $relativeDir
-    if (-not (Test-Path -LiteralPath $sourceDir -PathType Container)) {
-        throw "Source directory not found: $sourceDir"
-    }
-    $destinationDir = Join-Path $ConfigDir $relativeDir
-    New-Item -ItemType Directory -Path $destinationDir -Force | Out-Null
-
-    $files = Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Force | Where-Object {
-        $_.Name -notlike '.env*' -and $_.Extension -notin @('.sqlite3', '.log') -and
-        $_.FullName -notmatch '\\__pycache__\\' -and $_.Extension -ne '.pyc'
-    }
-    foreach ($file in $files) {
-        $subPath = $file.FullName.Substring($sourceDir.Length).TrimStart('\')
-        $target = Join-Path $destinationDir $subPath
-        $targetParent = Split-Path -Parent $target
-        if (-not (Test-Path -LiteralPath $targetParent -PathType Container)) {
-            New-Item -ItemType Directory -Path $targetParent -Force | Out-Null
-        }
-        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
-    }
-    Write-Host "Installed directory: $destinationDir ($($files.Count) files)"
-}
+Write-Host "Installed $installedCount distribution files: $ConfigDir"
 
 # Secret TMDB token for intro_skip_helper.py and the control center (kept
 # outside mpv's scripts dir and never copied into the GUI folder).

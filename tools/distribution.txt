@@ -189,3 +189,4 @@ mpv/scripts/uosc/main.lua
 mpv/scripts/watch_time.lua
 setup.bat
 start.bat
+tools/distribution.txt
