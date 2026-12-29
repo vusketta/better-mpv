@@ -981,4 +981,5 @@ ENGLISH = {
     'На этой неделе нет релизов. Откройте список для просмотра других дат.': 'No releases this week. Open the list to see other dates.',
     'Нет подтверждённых связанных релизов.': 'No confirmed related releases.',
     'Отметьте интересующие тайтлы, добавьте их в отложенное или начните просмотр.': 'Follow titles, add them to your watchlist or start watching.',
+    'Внешний IPC mpv для отдельного профиля (необязательно)': 'External mpv IPC for a separate profile (optional)',
 }

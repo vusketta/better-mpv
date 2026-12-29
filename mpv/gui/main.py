@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import os
 import sys
 import time
@@ -42,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle  # noqa: E402
 
 import i18n
 from i18n import tr
-from config import default_state_dir
+from config import default_config_dir, default_state_dir
 from bridge import ControlBridge  # noqa: E402
 from backup import BackupRecoveryError  # noqa: E402
 from player import EXTERNAL_IPC_PIPE  # noqa: E402
@@ -92,12 +93,37 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--state-dir", default=None, help="папка состояния mpv (по умолчанию %%LOCALAPPDATA%%\\mpv)")
     parser.add_argument("--mpv-exe", default=None, help="путь к mpv.exe")
     parser.add_argument("--mpv-arg", action="append", default=[], help="дополнительный аргумент запуска mpv (можно несколько)")
+    parser.add_argument("--external-pipe", default=None, metavar="PIPE",
+                        help=tr("Внешний IPC mpv для отдельного профиля (необязательно)"))
     return parser.parse_args(argv)
 
 
-def activate_existing() -> bool:
+def _profile_path(value) -> str:
+    return os.path.normcase(str(Path(value).expanduser().resolve()))
+
+
+def profile_launch_context(args: argparse.Namespace) -> tuple[str, str | None]:
+    # One center per state database; custom profiles never probe the default player.
+    default_state = _profile_path(default_state_dir())
+    default_config = _profile_path(default_config_dir())
+    state = _profile_path(args.state_dir or default_state)
+    config = _profile_path(args.config_dir or default_config)
+    name = SERVER_NAME
+    if state != default_state:
+        digest = hashlib.sha256(state.encode("utf-8", errors="surrogatepass")).hexdigest()[:24]
+        name = f"{SERVER_NAME}-{digest}"
+    # The ordinary F9/desktop launcher keeps its historical pipe and server.
+    # An explicitly supplied alternate profile may attach only to a pipe the
+    # caller explicitly chose, or its own saved/owned instance.
+    external = args.external_pipe
+    if external is None and state == default_state and config == default_config:
+        external = EXTERNAL_IPC_PIPE
+    return name, external or None
+
+
+def activate_existing(name: str | None = None) -> bool:
     socket = QLocalSocket()
-    socket.connectToServer(SERVER_NAME)
+    socket.connectToServer(name or SERVER_NAME)
     if not socket.waitForConnected(350):
         return False
     try:
@@ -110,12 +136,12 @@ def activate_existing() -> bool:
     return True
 
 
-def activate_existing_for(timeout_s: float = 3.0) -> bool:
+def activate_existing_for(timeout_s: float = 3.0, name: str | None = None) -> bool:
     """Несколько попыток активации: главный экземпляр мог ещё не успеть
     поднять QLocalServer, пока сам запускается."""
     deadline = time.monotonic() + max(0.0, timeout_s)
     while True:
-        if activate_existing():
+        if activate_existing(name):
             return True
         if time.monotonic() >= deadline:
             return False
@@ -179,7 +205,8 @@ class InstanceGuard:
         self.primary = False
 
 
-def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QLocalServer) -> int:
+def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QLocalServer,
+                external_pipe: str | None) -> int:
     if os.path.isdir(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         translator = QTranslator(app)
         if translator.load("qtbase_ru", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
@@ -191,7 +218,7 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
             state_dir=args.state_dir,
             mpv_exe=args.mpv_exe,
             extra_args=args.mpv_arg,
-            external_pipe=EXTERNAL_IPC_PIPE,
+            external_pipe=external_pipe,
         )
     except BackupRecoveryError:
         QMessageBox.critical(None, APP_NAME, tr(
@@ -322,10 +349,13 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
 
 
 def main(argv: list[str] | None = None) -> int:
-    i18n.set_language(i18n.read_preference(default_state_dir() / "control_center"))
     args = parse_args(argv)
+    if args.config_dir:
+        args.config_dir = str(Path(args.config_dir).expanduser().resolve())
     if args.state_dir:
-        i18n.set_language(i18n.read_preference(Path(args.state_dir) / "control_center"))
+        args.state_dir = str(Path(args.state_dir).expanduser().resolve())
+    i18n.set_language(i18n.read_preference(Path(args.state_dir or default_state_dir()) / "control_center"))
+    server_name, external_pipe = profile_launch_context(args)
     _set_windows_app_user_model_id()
     # Все элементы управления стилизуются вручную, поэтому нужен стиль Basic,
     # а не нативный Windows-стиль (он запрещает кастомизацию background/handle).
@@ -351,23 +381,23 @@ def main(argv: list[str] | None = None) -> int:
     # Право открыть окно есть только у одного процесса. Вторичные запуски
     # (сколько бы раз ни нажали F9) никогда не создают окно: они только
     # активируют уже работающий центр.
-    guard = InstanceGuard(SERVER_NAME)
+    guard = InstanceGuard(server_name)
     if not guard.acquire():
         guard.release()
-        activate_existing_for(3.0)
+        activate_existing_for(3.0, server_name)
         return 0
 
     local_server = QLocalServer(app)
     try:
         # Мы единственный главный процесс и можем безопасно убрать старый
         # named pipe, оставшийся от аварийно завершённого центра.
-        QLocalServer.removeServer(SERVER_NAME)
-        if not local_server.listen(SERVER_NAME):
+        QLocalServer.removeServer(server_name)
+        if not local_server.listen(server_name):
             sys.stderr.write(
-                f"cannot listen on local server {SERVER_NAME}: {local_server.errorString()}\n"
+                f"cannot listen on local server {server_name}: {local_server.errorString()}\n"
             )
             return 1
-        return _run_center(app, args, local_server)
+        return _run_center(app, args, local_server, external_pipe)
     finally:
         try:
             local_server.close()
