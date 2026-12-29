@@ -621,6 +621,9 @@ Item {
             color: app.theme.colors.panel
             border.color: app.theme.colors.line
             clip: true
+            // Make the synopsis use the entire panel at any window width;
+            // scale the type moderately without changing the reserved height.
+            readonly property int descriptionSize: width >= 1600 ? 16 : width >= 1100 ? 15 : 13
             readonly property var row: picks.previewEntry
             // Show only the general title synopsis; spoiler protection applies
             // to unwatched episode titles, ratings and frames, never used here.
@@ -641,7 +644,7 @@ Item {
                         Layout.fillWidth: true
                         text: preview.row ? preview.row.title : picks.tr('Краткое описание')
                         textFormat: Text.PlainText
-                        font.family: T.family; font.pixelSize: 15; font.bold: true
+                        font.family: T.family; font.pixelSize: preview.descriptionSize + 2; font.bold: true
                         color: app.theme.colors.ink
                         elide: Text.ElideRight
                     }
@@ -655,18 +658,17 @@ Item {
                 Text {
                     objectName: 'pick-preview-description'
                     Layout.fillWidth: true
-                    Layout.maximumWidth: 1240
-                    Layout.alignment: Qt.AlignLeft
                     Layout.fillHeight: true
                     text: !preview.row ? picks.tr(picks.loading && !picks.cards.length ? 'Загрузка…' :
                           'Наведите на карточку или выберите её клавишей Tab.') :
                           preview.synopsis || picks.tr('Нет описания')
                     textFormat: Text.PlainText
-                    font.family: T.family; font.pixelSize: 13
+                    font.family: T.family; font.pixelSize: preview.descriptionSize
                     color: preview.synopsis ? app.theme.colors.ink2 : app.theme.colors.muted
+                    horizontalAlignment: Text.AlignLeft
                     wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                     lineHeightMode: Text.FixedHeight
-                    lineHeight: 19
+                    lineHeight: Math.max(19, preview.descriptionSize + 5)
                     maximumLineCount: Math.max(1, Math.floor(height / lineHeight))
                     elide: Text.ElideRight
                     clip: true

@@ -49,7 +49,7 @@ class PickPreviewTests(WindowTests):
         cards = self.named('pick-art')
         titles = [item.property('text') for item in self.named('pick-title')]
         self.assertEqual(len(cards), BATCH)
-        for width, height in ((1020, 700), (1400, 900), (1920, 1080)):
+        for width, height, font_size in ((1020, 700, 13), (1400, 900, 15), (1920, 1080, 16)):
             self.window.resize(width, height)
             self.find('objectName', 'picks-local').forceActiveFocus()
             scroller.setProperty('contentY', 0)
@@ -61,18 +61,25 @@ class PickPreviewTests(WindowTests):
             self.assertLess(scroller.mapToScene(scroller.boundingRect().bottomLeft()).y(), panel_top)
             self.assertLessEqual(panel.mapToScene(panel.boundingRect().bottomLeft()).y(), height)
             self.assertGreater(panel.height(), 80)
+            # At full HD the synopsis must use the same inset and width as
+            # its surrounding panel, not stop at an arbitrary pixel limit.
+            self.assertAlmostEqual(description.mapToItem(panel, QPointF()).x(), 12, delta=1)
+            self.assertAlmostEqual(description.width(), panel.width() - 24, delta=1)
+            self.assertEqual(description.property('font').pixelSize(), font_size)
+            self.assertGreater(description.property('lineHeight'), font_size)
             first_card = cards[0].parentItem().parentItem()
             self.assertLessEqual(first_card.mapToScene(first_card.boundingRect().bottomLeft()).y(), panel_top)
-            before = (scroller.height(), scroller.property('contentHeight'),
+            before = (panel.height(), scroller.height(), scroller.property('contentHeight'),
                       [item.mapToScene(QPointF(0, 0)) for item in cards])
             for i, art in enumerate(cards[:4]):
                 self.move(art, QPointF(art.width() / 2, 55))
                 self.assertEqual(title.property('text'), titles[i])
                 self.assertEqual(description.property('text') == 'Нет описания', not descriptions[titles[i]])
-                self.assertGreaterEqual(description.property('maximumLineCount'), 2)
+                self.assertGreaterEqual(description.property('maximumLineCount'), 2 if width == 1020 else 3)
                 if descriptions[titles[i]] and width < 1920:
                     self.assertTrue(description.property('truncated'))
-                self.assertEqual((scroller.height(), scroller.property('contentHeight'),
+                self.assertAlmostEqual(description.width(), panel.width() - 24, delta=1)
+                self.assertEqual((panel.height(), scroller.height(), scroller.property('contentHeight'),
                                   [item.mapToScene(QPointF(0, 0)) for item in cards]), before)
             self.move(panel)
             # Focus still reveals card controls when the second row is offscreen.
