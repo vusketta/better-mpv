@@ -446,7 +446,9 @@ class ControlBridge(PlaybackBridge):
             return
         seasons = rating_heatmap.season_numbers(raw, self.tmdb.cached(raw))
         offset = max(0, season_offset)
-        self.tmdb.request_episode_ratings(raw, seasons[offset:offset + rating_heatmap.SEASONS_PER_PAGE])
+        visible = seasons[offset:offset + rating_heatmap.SEASONS_PER_PAGE]
+        if visible:
+            self.tmdb.request_episode_ratings(raw, visible)
 
     @Property("QVariantMap", notify=thumbnailPreviewChanged)
     def thumbnailPreview(self) -> dict[str, Any]:

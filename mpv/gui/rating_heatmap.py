@@ -22,7 +22,10 @@ def season_numbers(raw, meta):
     local = {number(row.get("season"), -1) for row in raw.get("seasons") or []
              if isinstance(row, dict)}
     remote = {number(value, -1) for value in (meta or {}).get("season_numbers") or []}
-    return sorted((value for value in (local | remote) if value >= 0), key=lambda value: (value == 0, value))
+    # TMDB season 0 contains specials, not the regular episode run. Exclude
+    # it from the chart's shared projection and request list only; playback
+    # and other episode metadata consumers retain their own season roster.
+    return sorted(value for value in (local | remote) if value > 0)
 
 
 def matrix(raw, view, metadata, season_offset=0, episode_offset=0,

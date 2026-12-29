@@ -52,9 +52,43 @@ class RatingHeatmapTests(unittest.TestCase):
         self.assertEqual(result["seasonAverages"][0]["text"], "9.2")
         self.metadata.episode_season_snapshot.reset_mock()
         result = matrix(self.raw, self.view, self.metadata, season_offset=5)
-        self.assertEqual(result["seasons"], [6, 0])
+        self.assertEqual(result["seasons"], [6])
+        self.assertEqual(result["seasonCount"], 6)
         self.assertEqual(result["rows"], [])
-        self.assertEqual(self.metadata.episode_season_snapshot.call_count, 2)
+        self.metadata.episode_season_snapshot.assert_called_once_with(self.raw, 6)
+
+    def test_specials_do_not_affect_pages_averages_or_rating_visibility(self):
+        raw = {"kind": "anime", "seasons": [{"season": 0}, {"season": 1}]}
+        local_special = {"season": 0, "episode": 99, "path": "fixture/special.mkv", "finished": True}
+        view = {"kind": "anime", "seasons": [{"season": 0, "episodes": [local_special]}]}
+        meta = {"season_numbers": ["0", 1, 2, 3, 4, 5]}
+        facts = {0: {"episodes": {"99": {"rating": 1.0}}},
+                 1: {"episodes": {"1": {"rating": 8.0}}, "roster": {"1": "2020-01-01"}}}
+        before = deepcopy((raw, view, meta, facts))
+        self.metadata.cached.return_value = meta
+        self.metadata.episode_season_snapshot.side_effect = lambda raw, season: facts.get(season, {})
+        report = matrix(raw, view, self.metadata, season_offset=5, episode_offset=96)
+        self.assertEqual(report["seasons"], [1, 2, 3, 4, 5])
+        self.assertEqual(report["seasonCount"], 5)
+        self.assertEqual(report["seasonOffset"], 0)
+        self.assertEqual(report["episodeCount"], 1)
+        self.assertEqual(report["episodeOffset"], 0)
+        self.assertEqual(report["seasonAverages"][0]["text"], "8.0")
+        self.assertEqual(report["seasonAverages"][1:], [{}] * 4)
+        guarded = matrix(raw, view, self.metadata, spoiler_guard=True)
+        self.assertEqual(guarded["rows"][0]["cells"][0], {"state": "hidden"})
+        self.assertEqual(guarded["seasonAverages"], [{}] * 5)
+        self.assertTrue(all(call.args[1] > 0 for call in self.metadata.episode_season_snapshot.call_args_list))
+        self.assertEqual((raw, view, meta, facts), before)
+
+    def test_specials_only_returns_empty_chart_without_requesting_snapshots(self):
+        raw = {"kind": "series", "seasons": [{"season": 0}]}
+        view = {"kind": "series", "seasons": [{"season": 0, "episodes": [{"episode": 5}]}]}
+        self.metadata.cached.return_value = {"season_numbers": [0, "0", False, None, -1]}
+        report = matrix(raw, view, self.metadata, season_offset=5, episode_offset=8)
+        self.assertEqual(report, {"seasons": [], "rows": [], "seasonAverages": [], "seasonCount": 0,
+                                  "seasonOffset": 0, "episodeOffset": 0, "episodeCount": 0})
+        self.metadata.episode_season_snapshot.assert_not_called()
 
     def test_explicit_manual_whole_mark_reveals_remote_aired_scores_only(self):
         raw = dict(kind="series", manual=True, manual_watched=True, seasons=[])

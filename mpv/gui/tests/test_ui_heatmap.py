@@ -21,11 +21,11 @@ class HeatmapWindowTests(WindowTests):
         im.fill(QColor("#b85c2a"))
         self.assertTrue(im.save(str(app.tmdb.image_dir / "synthetic-poster.jpg")))
         app.tmdb._meta["shows"][key] = dict(tmdb_id=123, title="Длинное русское название сериала " * 3,
-                                            poster_file="synthetic-poster.jpg", season_numbers=[1, 2, 3, 4, 5, 6])
+                                            poster_file="synthetic-poster.jpg", season_numbers=[0, 1, 2, 3, 4, 5, 6])
         app.tmdb._meta["episode_ratings"][key] = {"tmdb_id": 123, "media_type": "tv", "seasons": {
             str(season): {"roster": {"1": "2020-01-01", "2": "2099-01-01", "999": "2020-01-03"},
                           "episodes": {"1": {"rating": 9.2, "votes": 31, "source": "IMDb"}}}
-            for season in range(1, 7)}}
+            for season in range(7)}}
         app._rebuild_views_only()
         with patch.object(app.tmdb, "request_episode_ratings") as request:
             self.window.resize(1400, 900)
@@ -47,7 +47,11 @@ class HeatmapWindowTests(WindowTests):
             self.click(self.find("objectName", "heatmap-episode-previous"))
             self.click(self.find("objectName", "heatmap-season-next"))
             self.assertEqual(panel.property("seasonOffset"), 5)
+            self.assertEqual(panel.property("seasonCount"), 6)
+            self.assertEqual(list(panel.property("seasons")), [6])
             self.assertTrue(any(call.args[1] == [6] for call in request.call_args_list))
+            self.assertTrue(all(0 not in call.args[1] for call in request.call_args_list))
+            self.assertEqual(app.tmdb._meta["episode_ratings"][key]["seasons"]["0"]["episodes"]["1"]["rating"], 9.2)
             self.click(self.find("objectName", "heatmap-season-previous"))
             app.setFeature("spoilers", True)
             QTest.qWait(80)
@@ -68,6 +72,35 @@ class HeatmapWindowTests(WindowTests):
             self.window.resize(1400, 900)
             self.wait_for(lambda: bool(panel.property("seasons")))
             self.assertEqual(list(panel.property("seasons")), [1, 2, 3, 4, 5])
+
+    def test_specials_only_chart_is_empty_in_both_languages(self):
+        app = self.app
+        self.addCleanup(i18n.set_language, "ru")
+        app.setFeature("online", True)
+        manual = app.saveManualEntry("", "series", "Synthetic specials only", "", True)
+        raw = app._built_by_id[manual]
+        key = app.tmdb.cache_key(raw)
+        app.tmdb._meta["shows"][key] = dict(tmdb_id=123, season_numbers=[0])
+        facts = {"tmdb_id": 123, "media_type": "tv", "seasons": {
+            "0": {"roster": {"2": "2020-01-01"}, "episodes": {"2": {"rating": 9.5}}}}}
+        app.tmdb._meta["episode_ratings"][key] = facts
+        self.window.resize(1920, 1080)
+        app._rebuild_views_only()
+        for language in ("ru", "en"):
+            app.setLanguage(language)
+            app.openShow(manual)
+            self.wait_for(lambda: app.selectedOverview.get("id") == manual)
+            QTest.qWait(80)
+            panel = self.find("objectName", "episode-heatmap")
+            self.assertEqual(list(panel.property("seasons")), [])
+            self.assertEqual(panel.property("seasonCount"), 0)
+            self.assertEqual(panel.property("episodeCount"), 0)
+            self.assertFalse(panel.property("averagesAvailable"))
+            self.find("objectName", "heatmap-empty")
+            with patch.object(app.tmdb, "request_episode_ratings") as request:
+                app.requestRatingHeatmap(0)
+                request.assert_not_called()
+            self.assertEqual(app.tmdb._meta["episode_ratings"][key], facts)
 
     def test_rating_cells_keep_fixed_geometry(self):
         self.addCleanup(i18n.set_language, "ru")
