@@ -39,6 +39,19 @@ def matrix(raw, view, metadata, season_offset=0, episode_offset=0,
             continue
         local[season] = {number(item.get("episode")): item for item in group.get("episodes") or []
                          if number(item.get("episode")) > 0}
+    # A standalone manual entry has an explicit whole-title watch mark.
+    # A linked entry retains the historical manual mark, but its local
+    # per-episode progress remains independent. Likewise, "completed" for
+    # local files can be true even before the full remote roster is known.
+    whole_manual = bool(raw.get("manual") and raw.get("manual_watched"))
+
+    def reveal_rating(season, index):
+        if not spoiler_guard or whole_manual:
+            return True
+        item = local.get(season, {}).get(index)
+        return bool(item and item.get("path") and
+                    not spoilers.hidden(item, view.get("kind"), True, revealed))
+
     facts = {season: metadata.episode_season_snapshot(raw, season) for season in visible}
     max_episode = max((number(value) for season in visible
                        for value in (set(local.get(season, {}))
@@ -60,9 +73,7 @@ def matrix(raw, view, metadata, season_offset=0, episode_offset=0,
             day = air_date(roster.get(key)) if isinstance(roster, dict) else ""
             if day and day > today:
                 cell = {"state": "future", "date": day}
-            elif spoiler_guard and (known or local_episode) and (
-                    not local_episode or not local_episode.get("path") or
-                    spoilers.hidden(local_episode, view.get("kind"), True, revealed)):
+            elif (known or local_episode) and not reveal_rating(season, index):
                 cell = {"state": "hidden"}
             elif isinstance(entry, dict):
                 score = entry.get("rating")
@@ -79,24 +90,27 @@ def matrix(raw, view, metadata, season_offset=0, episode_offset=0,
                 cell = {"state": "unknown"}
             cells.append(cell)
         rows.append({"episode": index, "cells": cells})
-    # Optional season averages use all *cached* aired ratings in that
-    # season, not just the current episode page. Suppress entirely with the
-    # spoiler guard so unseen scores cannot leak through aggregate values.
+    # Season averages use all cached, valid aired ratings, not merely the
+    # visible page. An aggregate is safe only when every contributing score
+    # passes the same visibility rule as its individual cell.
     averages = []
     for season in visible:
         scores = []
-        if not spoiler_guard:
-            cached = facts[season]
-            roster = cached.get("roster") or {}
-            for key, entry in (cached.get("episodes") or {}).items():
-                if not isinstance(entry, dict):
-                    continue
-                day = air_date(roster.get(key)) if isinstance(roster, dict) else ""
-                score = entry.get("rating")
-                if (day and day > today) or isinstance(score, bool):
-                    continue
-                if isinstance(score, (int, float)) and math.isfinite(score) and 0 < score <= 10:
-                    scores.append(float(score))
+        cached = facts[season]
+        roster = cached.get("roster") or {}
+        for key, entry in (cached.get("episodes") or {}).items():
+            index = number(key)
+            if index <= 0 or not isinstance(entry, dict):
+                continue
+            day = air_date(roster.get(key)) if isinstance(roster, dict) else ""
+            score = entry.get("rating")
+            if (day and day > today) or isinstance(score, bool):
+                continue
+            if isinstance(score, (int, float)) and math.isfinite(score) and 0 < score <= 10:
+                if not reveal_rating(season, index):
+                    scores = []
+                    break
+                scores.append(float(score))
         if scores:
             average = sum(scores) / len(scores)
             averages.append({"rating": average, "text": f"{average:.1f}", "count": len(scores)})

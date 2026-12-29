@@ -1,4 +1,5 @@
 """Offscreen detailed page checks, synthetic poster and rating cache only."""
+from copy import deepcopy
 from unittest.mock import patch
 
 import i18n
@@ -138,3 +139,114 @@ class HeatmapWindowTests(WindowTests):
             cell = self.find("objectName", "heatmap-cell-1-1")
             self.assertEqual(cell.property("modelData")["text"], "8.5")
             self.assertTrue(request.called)
+
+    def test_watched_manual_series_reacts_to_whole_mark_without_changing_ratings(self):
+        app = self.app
+        app.setLanguage("ru")
+        self.addCleanup(i18n.set_language, "ru")
+        app.setFeature("spoilers", True)
+        app.setFeature("online", False)
+        # Reproduce the reported UI: no local file, explicitly watched,
+        # independent personal rating 7/10, cached provider episode ratings.
+        manual = app.saveManualEntry("", "series", "Synthetic watched TV", "", True)
+        self.assertTrue(app.rateTitle(manual, 7))
+        key = app.tmdb.cache_key(app._built_by_id[manual])
+        app.tmdb._meta["shows"][key] = dict(tmdb_id=123, season_numbers=[1, 2])
+        facts = {"tmdb_id": 123, "media_type": "tv", "seasons": {
+            "1": {"roster": {"1": "2020-01-01", "2": "2099-01-01", "3": "2020-01-03",
+                             "9": "2020-01-09"},
+                  "episodes": {"1": {"rating": 8.2, "source": "IMDb", "votes": 45},
+                               "2": {"rating": 9.9, "source": "TMDB", "votes": 20},
+                               "9": {"rating": 9.0, "source": "TMDB", "votes": 30}}},
+            "2": {"roster": {"1": "2020-01-01"},
+                  "episodes": {"1": {"rating": 7.5, "source": "IMDb", "votes": 12}}}}}
+        app.tmdb._meta["episode_ratings"][key] = facts
+        original_facts = deepcopy(facts)
+        app._rebuild_views_only()
+        self.window.resize(1920, 1080)
+        app.openShow(manual)
+        QTest.qWait(100)
+        self.assertTrue(app.selectedOverview["manualWatched"])
+        before = app.journal.backup_data()
+        self.assertEqual(self.find("objectName", "show-my-rating").property("text"), "Моя оценка: 7/10")
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-1").property("modelData")["text"], "8.2")
+        self.assertEqual(self.find("objectName", "heatmap-cell-2-1").property("modelData")["text"], "7.5")
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-2").property("modelData")["state"], "future")
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-3").property("modelData")["state"], "unrated")
+        self.click(self.find("objectName", "heatmap-average-toggle"))
+        self.assertEqual(self.find("objectName", "heatmap-average-1").property("average")["text"], "8.6")
+        self.assertEqual(self.find("objectName", "heatmap-average-2").property("average")["text"], "7.5")
+        # Viewing and expanding the matrix is presentation-only.
+        self.assertEqual(app.journal.backup_data(), before)
+        self.click(self.find("text", "Просмотрено"))
+        self.wait_for(lambda: not app.selectedOverview["manualWatched"])
+        QTest.qWait(80)
+        panel = self.find("objectName", "episode-heatmap")
+        self.assertFalse(panel.property("averagesAvailable"))
+        self.assertEqual(list(panel.property("seasonAverages")), [{}, {}])
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-1").property("modelData"), {"state": "hidden"})
+        self.assertEqual(self.find("objectName", "heatmap-cell-2-1").property("modelData"), {"state": "hidden"})
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-2").property("modelData")["state"], "future")
+        with self.assertRaises(AssertionError):
+            self.find("objectName", "heatmap-average-1")
+        self.click(self.find("text", "Отметить просмотренным"))
+        self.wait_for(lambda: app.selectedOverview["manualWatched"])
+        QTest.qWait(80)
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-1").property("modelData")["text"], "8.2")
+        self.assertTrue(panel.property("averagesAvailable"))
+        # Only the manual watch timestamp changes; no local progress, history,
+        # provider score or personal score is written by the heatmap.
+        after = app.journal.backup_data()
+        self.assertEqual({k: v for k, v in after.items() if k != "manual"},
+                         {k: v for k, v in before.items() if k != "manual"})
+        self.assertEqual(app.tmdb._meta["episode_ratings"][key], original_facts)
+        self.assertEqual(app.myRatings[manual], 7)
+        self.assertTrue(app.features["spoilers"])
+
+    def test_local_and_linked_season_marks_do_not_reveal_unverified_remote_episode(self):
+        app = self.app
+        app.setFeature("spoilers", True)
+        app.setFeature("online", False)
+        local_id = app.latestCard["id"]
+        key = app.tmdb.cache_key(app._built_by_id[local_id])
+        app.tmdb._meta["shows"][key] = dict(tmdb_id=123, season_numbers=[1, 2])
+        facts = {"tmdb_id": 123, "media_type": "tv", "seasons": {
+            "1": {"roster": {"1": "2020-01-01", "2": "2020-01-02"},
+                  "episodes": {"1": {"rating": 8.5}, "2": {"rating": 9.9}}},
+            "2": {"roster": {"1": "2020-01-01"},
+                  "episodes": {"1": {"rating": 7.5}}}}}
+        app.tmdb._meta["episode_ratings"][key] = facts
+        app._rebuild_views_only()
+        self.window.resize(1920, 1080)
+        app.openShow(local_id)
+        QTest.qWait(80)
+        # Mark the two actual local episodes but not the remote-only episode.
+        app.markProgress(local_id, "", 1, True)
+        app.markProgress(local_id, "", 2, True)
+        QTest.qWait(80)
+        self.assertTrue(app.selectedOverview["completed"])  # remote total unknown
+        panel = self.find("objectName", "episode-heatmap")
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-1").property("modelData")["text"], "8.5")
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-2").property("modelData"), {"state": "hidden"})
+        self.assertEqual(panel.property("seasonAverages")[0], {})
+        self.assertEqual(panel.property("seasonAverages")[1]["text"], "7.5")
+        # A complete local season with no unverified rating gets its own mean.
+        facts["seasons"]["1"]["episodes"].pop("2")
+        facts["seasons"]["1"]["roster"].pop("2")
+        app._rebuild_views_only()
+        app.openShow(local_id)
+        QTest.qWait(80)
+        self.assertEqual([x["text"] for x in panel.property("seasonAverages")], ["8.5", "7.5"])
+        # Link an independently watched manual row, then reset local progress.
+        # The historical whole mark must not override local unfinished files.
+        entry = app.saveManualEntry("", "series", "Synthetic linked record", "", True)
+        self.assertTrue(app.linkManual(entry, local_id))
+        self.wait_for(lambda: app.selectedOverview.get("linkedId") == entry)
+        self.assertTrue(app.selectedOverview["manualWatched"])
+        app.markProgress(local_id, "", -1, False)
+        QTest.qWait(80)
+        self.assertFalse(app.selectedOverview["availableWatched"])
+        self.assertTrue(app.selectedOverview["manualWatched"])
+        self.assertEqual(self.find("objectName", "heatmap-cell-1-1").property("modelData"), {"state": "hidden"})
+        self.assertEqual(self.find("objectName", "heatmap-cell-2-1").property("modelData"), {"state": "hidden"})
+        self.assertFalse(panel.property("averagesAvailable"))
