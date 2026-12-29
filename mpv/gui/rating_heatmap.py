@@ -79,6 +79,29 @@ def matrix(raw, view, metadata, season_offset=0, episode_offset=0,
                 cell = {"state": "unknown"}
             cells.append(cell)
         rows.append({"episode": index, "cells": cells})
-    return {"seasons": visible, "rows": rows, "seasonCount": len(seasons),
+    # Optional season averages use all *cached* aired ratings in that
+    # season, not just the current episode page. Suppress entirely with the
+    # spoiler guard so unseen scores cannot leak through aggregate values.
+    averages = []
+    for season in visible:
+        scores = []
+        if not spoiler_guard:
+            cached = facts[season]
+            roster = cached.get("roster") or {}
+            for key, entry in (cached.get("episodes") or {}).items():
+                if not isinstance(entry, dict):
+                    continue
+                day = air_date(roster.get(key)) if isinstance(roster, dict) else ""
+                score = entry.get("rating")
+                if (day and day > today) or isinstance(score, bool):
+                    continue
+                if isinstance(score, (int, float)) and math.isfinite(score) and 0 < score <= 10:
+                    scores.append(float(score))
+        if scores:
+            average = sum(scores) / len(scores)
+            averages.append({"rating": average, "text": f"{average:.1f}", "count": len(scores)})
+        else:
+            averages.append({})
+    return {"seasons": visible, "rows": rows, "seasonAverages": averages, "seasonCount": len(seasons),
             "seasonOffset": season_offset, "episodeOffset": episode_offset,
             "episodeCount": max_episode}

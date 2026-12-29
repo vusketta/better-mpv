@@ -58,6 +58,10 @@ class SpoilerUiTests(WindowTests):
         app._refresh_player_view()
         app.openShow(show_id)
         QTest.qWait(70)
+        # Detail artwork and the rating matrix may fill the initial viewport.
+        # Bring the actual episode delegate on screen before checking/clicking it.
+        self.find("objectName", "detail-page").positionViewAtEnd()
+        QTest.qWait(50)
         first = app.selectedEpisode(0, 0)
         self.assertEqual(first["episodeTitle"], "Первый секрет")
         self.assertTrue(first["stillUrl"])
@@ -80,6 +84,8 @@ class SpoilerUiTests(WindowTests):
         for width, height in ((1020, 700), (1400, 900)):
             self.window.resize(width, height)
             QTest.qWait(80)
+            self.find("objectName", "detail-page").positionViewAtEnd()
+            QTest.qWait(50)
             row = app.selectedEpisode(0, 0)
             self.assertEqual(row["path"], self.first)
             self.assertTrue(row["partial"])
@@ -93,6 +99,8 @@ class SpoilerUiTests(WindowTests):
             self.click(button)
             self.assertEqual(app.selectedEpisode(0, 0)["episodeTitle"], "Первый секрет")
             self.find("text", "Первый секрет")
+            self.find("objectName", "detail-page").positionViewAtEnd()
+            QTest.qWait(50)
             self.click(self.find("objectName", "episode-spoiler-toggle"))
 
         self.assertEqual(app._player_view["current"]["subtitle"], "S01E01")

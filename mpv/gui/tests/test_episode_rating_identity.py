@@ -225,8 +225,12 @@ class RatingIdentityWindowTests(WindowTests):
             # If binding happens on a worker, wait for the UI's update, too.
             self.wait_for(lambda: not app.selectedEpisode(0, 0).get("hasRating"))
             QTest.qWait(80)
-            cell = self.find("objectName", "heatmap-cell-1-1")
-            self.assertEqual(cell.property("modelData")["state"], "unknown")
+            # With no known provider ratings the graph is compacted to a
+            # clear status instead of drawing an empty matrix.
+            panel = self.find("objectName", "episode-heatmap")
+            self.find("objectName", "heatmap-empty")
+            self.assertEqual(panel.property("report")["rows"][0]["cells"][0]["state"], "unknown")
+            self.assertFalse(panel.property("hasKnownCells"))
             app._refresh_player_view()
             self.assertFalse(app._player_view["current"]["hasRating"])
             self.assertNotEqual(app.selectedEpisode(0, 0)["episodeTitle"], "Old episode")

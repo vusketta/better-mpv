@@ -94,7 +94,11 @@ class DetailLayoutTests(WindowTests):
         app.openShow(manual)
         QTest.qWait(80)
         self.assertTrue(self.find("objectName", "manual-link").property("primary"))
-        self.assertIsNone(self._active("open-episode-heatmap"))
+        # Manually added shows can get remote rating rosters even without local files.
+        self.click(self.find("objectName", "open-episode-heatmap"))
+        self.find("objectName", "heatmap-empty")
+        self.find("objectName", "heatmap-empty-action")
+        self.click(self.find("objectName", "close-heatmap"))
         toggle = self.find("objectName", "toggle-release-details")
         viewport = self.find("objectName", "detail-page")
         # At high DPI the initial fixture is only 485 logical pixels tall.

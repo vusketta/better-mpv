@@ -13,7 +13,7 @@ ListView {
     readonly property bool hasShow: !!show.id
     readonly property var seasons: show && show.seasons ? show.seasons : []
     readonly property bool movie: show.kind === "movie"
-    readonly property bool chartAvailable: hasShow && !movie && !show.manual
+    readonly property bool chartAvailable: hasShow && !movie
     readonly property bool chartInline: chartAvailable && width >= 1180
     property int season: -1
     property string syncedShowId: ''
@@ -122,9 +122,8 @@ ListView {
             columnSpacing: 12; rowSpacing: 12
             DetailHero {
                 objectName: 'detail-banner'
-                Layout.fillHeight: page.chartInline
                 Layout.fillWidth: true
-                Layout.preferredWidth: parent.columns === 2 ? page.width * 0.57 : page.width
+                Layout.preferredWidth: parent.columns === 2 ? page.width - heatmap.implicitWidth - parent.columnSpacing : page.width
                 Layout.alignment: Qt.AlignTop
                 show: page.show
                 showRatingChartAction: page.chartAvailable && !page.chartInline
@@ -178,15 +177,13 @@ ListView {
             EpisodeHeatmap {
                 id: heatmap
                 visible: page.chartInline
-                Layout.fillHeight: expanded && rows.length > 0
-                // Keep short seasons compact even alongside a long synopsis.
-                Layout.maximumHeight: implicitHeight + rows.length * (44 - cellHeight)
-                Layout.fillWidth: true
-                Layout.preferredWidth: parent.columns === 2 ? page.width * 0.43 : page.width
+                Layout.preferredWidth: implicitWidth
+                Layout.maximumWidth: implicitWidth
                 Layout.alignment: Qt.AlignTop
                 showId: page.show.id || ''
                 overview: page.show
                 spoilerRevision: app.spoilerRevision
+                onMetadataRequested: meta.openFor()
             }
         }
 
@@ -195,7 +192,7 @@ ListView {
             objectName: 'episode-heatmap-popup'
             parent: Overlay.overlay
             anchors.centerIn: parent
-            width: Math.min(640, parent.width - 44)
+            width: Math.min(compactHeatmap.implicitWidth + 16, parent.width - 44)
             height: Math.min(parent.height - 44, compactHeatmap.implicitHeight + 16)
             padding: 8
             modal: true
@@ -213,10 +210,28 @@ ListView {
                     visible: heatmapPopup.opened
                     modalChart: true
                     onCloseRequested: heatmapPopup.close()
+                    onMetadataRequested: {
+                        heatmapPopup.close()
+                        openHeatmapMetadata.showKey = page.show.id || ''
+                        openHeatmapMetadata.restart()
+                    }
                     showId: page.show.id || ''
                     overview: page.show
                     spoilerRevision: app.spoilerRevision
                 }
+            }
+        }
+
+        // The timer is owned by this page; a pending dialog handoff cannot
+        // outlive it or open metadata for another selected title.
+        Timer {
+            id: openHeatmapMetadata
+            property string showKey: ''
+            interval: 0
+            repeat: false
+            onTriggered: {
+                if (app.page === 'show' && showKey && page.show.id === showKey)
+                    meta.openFor()
             }
         }
 
