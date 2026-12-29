@@ -477,6 +477,8 @@ class Engine:
         with self.lock:
             self.seen.pop(group, None)
             self.filter_scopes.pop(group, None)
+            if filters or age:
+                self.recent.pop(group, None)
             # Durable impressions remain soft and shared between filters.
             # Only an unfiltered replay resets the original impression scope.
             if self.impressions and not filters and not age:

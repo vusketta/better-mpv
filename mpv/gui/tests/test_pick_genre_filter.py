@@ -134,3 +134,19 @@ class PickGenreFilterTests(unittest.TestCase):
         self.assertNotIn("horror", tv)
         self.assertEqual(anime, film | tv)
         self.assertEqual(canonical_pick_genres((" Drama ", "drama", "COMEDY")), ("comedy", "drama"))
+
+    def test_many_filter_scopes_and_explicit_replays_remain_bounded(self):
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+        self.addCleanup(engine.close)
+        for number in range(1, picks.MAX_FILTER_SCOPES * 3):
+            genre = f"synthetic-{number}"
+            req = request(number, (genre,), external=False, views=[
+                view("A", kind="movie", genres=(genre,))
+            ])
+            engine.latest = number
+            cards, _, _ = engine._build(req)
+            engine.accepted(req, cards)
+            if number % 2:
+                engine.restart(False, "movie", [genre])
+        self.assertLessEqual(len(engine.seen), picks.MAX_FILTER_SCOPES)
+        self.assertLessEqual(len(engine.recent), picks.MAX_FILTER_SCOPES)
