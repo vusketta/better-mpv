@@ -173,8 +173,11 @@ def validate_backup(payload):
         if not isinstance(item.get("path"), str) or not item["path"].strip():
             raise ValueError("Повреждённый путь прогресса")
         path = normalize_key(item["path"])
-        if not path or len(path) > 4096 or path in seen_paths:
+        if not path or "\x00" in path or len(path) > 4096 or path in seen_paths:
             raise ValueError("Повреждённый путь прогресса")
+        digest = item.get("file_digest")
+        if digest is not None and (not isinstance(digest, str) or not bp.DIGEST.fullmatch(digest)):
+            raise ValueError("Повреждённая запись прогресса")
         updated = epoch_seconds(item.get("updated"), None)
         if updated is None:
             raise ValueError("Повреждённое время прогресса")
@@ -508,9 +511,11 @@ class BackupStore:
         folder = self._recovery_folder(txid)
         if guard_data is not None and guard_data != txid.encode("ascii"):
             raise ValueError("Resume restore marker belongs to another transaction")
-        before = bp.read_regular(folder / "resume-before.bin") if marker.get("before") is not None else None
+        # Only an explicit null AND an absent safety file authorize rollback by deletion.
+        before = bp.read_regular(folder / "resume-before.bin")
         after = bp.read_regular(folder / "resume-after.bin")
-        if after is None or self._hash(before) != marker.get("before") or self._hash(after) != marker.get("after"):
+        if ("before" not in marker or self._hash(before) != marker["before"]
+                or after is None or self._hash(after) != marker.get("after")):
             raise ValueError("Invalid pending restore safety files")
         desired, other = (after, before) if self._committed(txid) else (before, after)
         current = bp.read_regular(target)

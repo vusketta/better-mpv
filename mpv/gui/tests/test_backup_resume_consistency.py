@@ -201,12 +201,63 @@ class ResumeBackupTests(unittest.TestCase):
         self.assertEqual(self.primary.read_bytes(), unrelated)
         self.assertTrue(self.store.pending_path.exists())
 
+    def test_damaged_marker_cannot_turn_rollback_into_deletion(self):
+        self.state(self.item(self.p, 31))
+        old = self.primary.read_bytes()
+        new = bp.lua_snapshot([self.item(self.p, 82)])
+        txid = "a"*32
+        self.store._stage(txid, (old, None), new)
+        self.primary.write_bytes(new)
+        pending = self.store.pending_path
+        marker = json.loads(pending.read_bytes())
+        for damage in ("missing", "null"):
+            with self.subTest(damage=damage):
+                damaged = dict(marker, before=None)
+                if damage == "missing":
+                    del damaged["before"]
+                pending.write_text(json.dumps(damaged), encoding="utf-8")
+                with patch("backup_progress.mpv_running", return_value=False):
+                    with self.assertRaises(BackupRecoveryError):
+                        BackupStore(self.journal, self.settings)
+                self.assertEqual(self.primary.read_bytes(), new)
+                self.assertTrue(pending.exists())
+                self.assertEqual(self.store._resume_guard().read_bytes(), txid.encode("ascii"))
+        pending.write_text(json.dumps(marker), encoding="utf-8")
+        self.store.recover_pending()
+        self.assertEqual(self.primary.read_bytes(), old)
+
+    def test_damaged_progress_rejected_before_preview_or_restore(self):
+        self.state(self.item(self.p, 31))
+        self.store.export(self.target)
+        original = self.target.read_bytes()
+        self.state(self.item(self.q, 58))
+        before = self.primary.read_bytes()
+        for damage in ({"path": self.a + "\x00.mkv"}, {"file_digest": "truncated"}):
+            payload = json.loads(original)
+            payload["progress"][0].update(damage)
+            self.target.write_text(json.dumps(payload), encoding="utf-8")
+            for action in (self.store.preview, self.store.restore):
+                with self.subTest(field=next(iter(damage)), action=action.__name__):
+                    with self.assertRaises(ValueError):
+                        action(self.target)
+                    self.assertEqual(self.primary.read_bytes(), before)
+                    self.assertFalse((self.journal.path.parent / "backups").exists())
+
     def test_missing_primary_crash_rollback_removes_only_new_state(self):
         self.legacy.write_text(json.dumps(self.item(self.q, 19)), encoding="utf-8")
         before_legacy = self.legacy.read_bytes()
         new = bp.lua_snapshot([self.item(self.p, 82)])
         self.store._stage("d"*32, (None, before_legacy), new)
         self.primary.write_bytes(new)
+        pending = self.store.pending_path
+        valid = pending.read_bytes()
+        damaged = json.loads(valid)
+        del damaged["before"]
+        pending.write_text(json.dumps(damaged), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.store.recover_pending()
+        self.assertEqual(self.primary.read_bytes(), new)
+        pending.write_bytes(valid)
         self.store.recover_pending()
         self.assertFalse(self.primary.exists())
         self.assertEqual(self.legacy.read_bytes(), before_legacy)
@@ -370,6 +421,14 @@ class ResumeBackupBridgeTests(unittest.TestCase):
                     self.assertEqual(app._resume_target(str(video))[0],31)
                     backup = root / "copy.json"
                     self.assertTrue(app.exportBackup(str(backup)))
+                    damaged = root / "damaged.json"
+                    payload = json.loads(backup.read_bytes())
+                    payload["progress"][0]["file_digest"] = "truncated"
+                    damaged.write_text(json.dumps(payload), encoding="utf-8")
+                    self.assertFalse(app.previewBackup(str(damaged)))
+                    with self.assertLogs("test-backup-resume", level="ERROR"):
+                        self.assertFalse(app.importBackup(str(damaged)))
+                    self.assertEqual(app._resume_target(str(video))[0], 31)
                     # An event from final playback has not yet been consumed by
                     # the GUI timer. The safety copy must retain it before restore.
                     import datetime
