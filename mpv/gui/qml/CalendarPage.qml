@@ -277,6 +277,9 @@ ColumnLayout {
                         Layout.fillWidth: true
                         Text {
                             Layout.fillWidth: true; Layout.minimumWidth: 0
+                            objectName: 'calendar-title'
+                            wrapMode: Text.Wrap
+                            maximumLineCount: releaseReason.visible ? 1 : 2
                             text: row.r.title; textFormat: Text.PlainText
                             elide: Text.ElideRight; font.family: T.family; font.pixelSize: 18; font.bold: true
                             color: app.theme.colors.ink
@@ -294,6 +297,7 @@ ColumnLayout {
                             color: row.r.path && !row.r.finished ? app.theme.colors.accent : app.theme.colors.ink2
                         }
                         Text {
+                            id: releaseReason
                             visible: !!row.r.related || (!!row.r.day && (row.r.localSeason !== row.r.season ||
                                                      row.r.localEpisode !== row.r.episode))
                             Layout.fillWidth: true

@@ -138,6 +138,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.maximumWidth: root.detail ? root.detailInfoWidth : Math.min(root.width * 0.53, 740)
                 Layout.topMargin: 10
+                objectName: 'show-title'
                 text: root.title
                 color: app.theme.colors.ink
                 font.family: T.family
@@ -146,8 +147,14 @@ Rectangle {
                 font.letterSpacing: -1.0
                 lineHeight: 0.98
                 wrapMode: Text.Wrap
-                maximumLineCount: 2
+                verticalAlignment: Text.AlignVCenter
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 28
+                maximumLineCount: root.detail ? 3 : 2
                 elide: Text.ElideRight
+                HoverHandler { id: titleHover }
+                ToolTip.visible: titleHover.hovered && truncated
+                ToolTip.text: text
             }
 
             Flow {

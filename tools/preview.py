@@ -178,7 +178,7 @@ def seed_demo(folder: Path, config: Path, state: Path, journal) -> None:
                          "tmdb_id": 990000001 + index, "season_numbers": [1, 2] if index == 0 else [1]}
         if index == 0:
             metadata[key].update(ongoing=True, status="Returning Series", schedule={"2": {"7": release_day}})
-            ratings[key] = {"seasons": {
+            ratings[key] = {"tmdb_id": metadata[key]["tmdb_id"], "seasons": {
                 str(season): {"updated": now, "source": "tmdb",
                               "roster": {str(e): "2025-01-01" for e in range(1, 7)}
                                         | ({"7": release_day} if season == 2 else {}),
