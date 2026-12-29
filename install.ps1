@@ -123,78 +123,133 @@ $runtimePythonw = Join-Path $runtimeDir 'pythonw.exe'
 $runtimePython = Join-Path $runtimeDir 'python.exe'
 # Relative to python-runtime\Lib\site-packages. Avoid lossy ASCII conversion of user paths.
 $venvSite = '..\..\..\.venv\Lib\site-packages'
+
+function Test-RuntimeFiles([string]$directory, [string]$versionDll) {
+    foreach ($relative in @('python.exe', 'pythonw.exe', $versionDll, 'Lib\os.py')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $directory $relative) -PathType Leaf)) { return $false }
+    }
+    return $true
+}
+
+function Copy-RuntimeTree([string]$source, [string]$destination, [string[]]$exclude = @()) {
+    New-Item -ItemType Directory -Path $destination | Out-Null
+    foreach ($entry in (Get-ChildItem -LiteralPath $source -Force)) {
+        if ($entry.Name -eq '__pycache__' -or $exclude -contains $entry.Name) { continue }
+        $target = Join-Path $destination $entry.Name
+        if ($entry.PSIsContainer) {
+            # Do not follow linked directory trees when assembling a runtime.
+            if ($entry.LinkType -in @('Junction', 'SymbolicLink')) { throw "Unexpected linked Python directory: $($entry.Name)" }
+            Copy-RuntimeTree $entry.FullName $target
+        } else {
+            Copy-Item -LiteralPath $entry.FullName -Destination $target -Force
+        }
+    }
+}
+
+function Copy-RuntimeFiles([string]$base, [string]$candidate, [string]$pyVersion, [string]$versionDll) {
+    New-Item -ItemType Directory -Path $candidate | Out-Null
+    foreach ($binary in @('pythonw', 'python')) {
+        $src = Join-Path $base "$binary$pyVersion.exe"
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { $src = Join-Path $base "$binary.exe" }
+        if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $candidate "$binary.exe") -Force }
+    }
+    foreach ($name in @($versionDll, 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+        $src = Join-Path $base $name
+        if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $candidate $name) -Force }
+    }
+    $dllsSrc = Join-Path $base 'DLLs'
+    if (Test-Path -LiteralPath $dllsSrc -PathType Container) {
+        Copy-RuntimeTree $dllsSrc (Join-Path $candidate 'DLLs')
+    }
+    $libSrc = Join-Path $base 'Lib'
+    $libDst = Join-Path $candidate 'Lib'
+    if (Test-Path -LiteralPath $libSrc -PathType Container) {
+        # Third-party packages belong to the pinned venv, not the base Python.
+        # Copying the base site-packages can shadow that venv via import order.
+        $excludeLib = @('__pycache__', 'test', 'tests', 'idlelib', 'tkinter', 'turtledemo', 'ensurepip', 'venv', 'site-packages')
+        Copy-RuntimeTree $libSrc $libDst $excludeLib
+    }
+}
+
 if (-not $SkipGuiDeps -and (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
     $basePrefix = $null
     try {
         $basePrefix = [string](& $venvPython -B -c "import sys; print(sys.base_prefix)" 2>$null | Select-Object -First 1)
         $basePrefix = $basePrefix.Trim()
     } catch { $basePrefix = $null }
-    $pyVersion = & $venvPython -B -c "import sys; print('%d.%d' % sys.version_info[:2])"
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot detect Python version.' }
+    $fullVersion = [string](& $venvPython -B -c "import sys; print('%d.%d.%d' % sys.version_info[:3])")
+    if ($LASTEXITCODE -ne 0 -or $fullVersion -notmatch '^(\d+\.\d+)\.\d+$') { throw 'Cannot detect Python version.' }
+    $pyVersion = $Matches[1]
     $versionDll = 'python' + $pyVersion.Replace('.', '') + '.dll'
-    $runtimeMarker = Join-Path $runtimeDir '.runtime-source'
-    $runtimeReady = (Test-Path -LiteralPath (Join-Path $runtimeDir $versionDll) -PathType Leaf) -and
-                    (Test-Path -LiteralPath $runtimePythonw -PathType Leaf) -and
-                    (Test-Path -LiteralPath $runtimePython -PathType Leaf) -and
-                    (Test-Path -LiteralPath (Join-Path $runtimeDir 'Lib\os.py') -PathType Leaf) -and
-                    (Test-Path -LiteralPath $runtimeMarker -PathType Leaf)
-    if ($runtimeReady -and $basePrefix) {
-        $oldSource = ''
-        try {
-            $oldSource = ((Get-Content -LiteralPath $runtimeMarker -Raw -ErrorAction SilentlyContinue) -replace "^\uFEFF", "").Trim()
-        } catch { $oldSource = '' }
-        if ($oldSource -ne $basePrefix) { $runtimeReady = $false }
-    }
-    if ($basePrefix -and (Test-Path -LiteralPath $basePrefix -PathType Container) -and -not $runtimeReady) {
-        Write-Host "Creating portable Python runtime: $runtimeDir"
-        if (Test-Path -LiteralPath $runtimeDir) {
-            # Never recursively delete an unknown folder or a user's runtime additions.
-            $oldRuntime = Join-Path $PSScriptRoot ('python-runtime.old-' + [guid]::NewGuid().ToString('N'))
-            Move-Item -LiteralPath $runtimeDir -Destination $oldRuntime
-            Write-Host "Previous runtime saved: $oldRuntime"
+    # The layout marker changes when the staged runtime policy changes and also
+    # invalidates a copied interpreter after a patch update at the same path.
+    $runtimeLayout = "2:$fullVersion"
+    $sourceMarker = Join-Path $runtimeDir '.runtime-source'
+    $layoutMarker = Join-Path $runtimeDir '.runtime-layout'
+    $siteLink = Join-Path $runtimeDir 'Lib\site-packages\better-mpv-venv.pth'
+
+    if ($basePrefix -and (Test-Path -LiteralPath $basePrefix -PathType Container)) {
+        $runtimeReady = (Test-RuntimeFiles $runtimeDir $versionDll) -and
+                        (Test-Path -LiteralPath $sourceMarker -PathType Leaf) -and
+                        (Test-Path -LiteralPath $layoutMarker -PathType Leaf) -and
+                        (Test-Path -LiteralPath $siteLink -PathType Leaf)
+        if ($runtimeReady) {
+            try {
+                $runtimeReady = ((Get-Content -LiteralPath $sourceMarker -Raw -Encoding UTF8).Trim() -eq $basePrefix) -and
+                                ((Get-Content -LiteralPath $layoutMarker -Raw -Encoding UTF8).Trim() -eq $runtimeLayout) -and
+                                ((Get-Content -LiteralPath $siteLink -Raw -Encoding ASCII).Trim() -eq $venvSite)
+            } catch { $runtimeReady = $false }
         }
-        New-Item -ItemType Directory -Path $runtimeDir -Force | Out-Null
-        $runtimeSourcew = Join-Path $basePrefix "pythonw$pyVersion.exe"
-        if (-not (Test-Path -LiteralPath $runtimeSourcew -PathType Leaf)) { $runtimeSourcew = Join-Path $basePrefix 'pythonw.exe' }
-        $runtimeSource = Join-Path $basePrefix "python$pyVersion.exe"
-        if (-not (Test-Path -LiteralPath $runtimeSource -PathType Leaf)) { $runtimeSource = Join-Path $basePrefix 'python.exe' }
-        if (Test-Path -LiteralPath $runtimeSourcew -PathType Leaf) { Copy-Item -LiteralPath $runtimeSourcew -Destination $runtimePythonw -Force }
-        if (Test-Path -LiteralPath $runtimeSource -PathType Leaf) { Copy-Item -LiteralPath $runtimeSource -Destination $runtimePython -Force }
-        foreach ($name in @($versionDll, 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
-            $src = Join-Path $basePrefix $name
-            if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $runtimeDir $name) -Force }
+        if ($runtimeReady) {
+            & $runtimePython -I -B -c $checkQt
+            $runtimeReady = ($LASTEXITCODE -eq 0)
         }
-        $dllsSrc = Join-Path $basePrefix 'DLLs'
-        if (Test-Path -LiteralPath $dllsSrc -PathType Container) {
-            Copy-Item -LiteralPath $dllsSrc -Destination (Join-Path $runtimeDir 'DLLs') -Recurse -Force
-            Get-ChildItem -LiteralPath (Join-Path $runtimeDir 'DLLs') -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
-                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        $libSrc = Join-Path $basePrefix 'Lib'
-        $libDst = Join-Path $runtimeDir 'Lib'
-        if (Test-Path -LiteralPath $libSrc -PathType Container) {
-            $excludeLib = @('__pycache__', 'test', 'tests', 'idlelib', 'tkinter', 'turtledemo', 'ensurepip', 'venv')
-            New-Item -ItemType Directory -Path $libDst -Force | Out-Null
-            Get-ChildItem -LiteralPath $libSrc -Force | Where-Object { $excludeLib -notcontains $_.Name } | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination $libDst -Recurse -Force
+        if (-not $runtimeReady) {
+            # Prepare and validate the replacement at the same depth as the
+            # final directory (so the relative .pth works). Never move the
+            # existing runtime out of the launch path until this succeeds.
+            $candidate = Join-Path $PSScriptRoot ('python-runtime.new-' + [guid]::NewGuid().ToString('N'))
+            $oldRuntime = $null
+            try {
+                Write-Host "Creating portable Python runtime: $candidate"
+                Copy-RuntimeFiles $basePrefix $candidate $pyVersion $versionDll
+                if (-not (Test-RuntimeFiles $candidate $versionDll)) { throw 'Portable Python runtime is incomplete.' }
+                $siteDir = Join-Path $candidate 'Lib\site-packages'
+                New-Item -ItemType Directory -Path $siteDir | Out-Null
+                Set-Content -LiteralPath (Join-Path $siteDir 'better-mpv-venv.pth') -Value $venvSite -Encoding ASCII
+                & (Join-Path $candidate 'python.exe') -I -B -c $checkQt
+                if ($LASTEXITCODE -ne 0) { throw 'Portable Python failed to load Qt Quick or SQLite.' }
+                Set-Content -LiteralPath (Join-Path $candidate '.runtime-source') -Value $basePrefix -Encoding UTF8
+                Set-Content -LiteralPath (Join-Path $candidate '.runtime-layout') -Value $runtimeLayout -Encoding ASCII
+
+                if (Test-Path -LiteralPath $runtimeDir) {
+                    if (-not (Test-Path -LiteralPath $runtimeDir -PathType Container)) { throw 'Portable Python destination is not a directory.' }
+                    $oldRuntime = Join-Path $PSScriptRoot ('python-runtime.old-' + [guid]::NewGuid().ToString('N'))
+                    # Directory.Move refuses an existing destination, unlike
+                    # Move-Item which could nest the candidate in that folder.
+                    [IO.Directory]::Move($runtimeDir, $oldRuntime)
+                }
+                try {
+                    [IO.Directory]::Move($candidate, $runtimeDir)
+                } catch {
+                    $failure = $_
+                    if ($oldRuntime -and -not (Test-Path -LiteralPath $runtimeDir)) {
+                        try { [IO.Directory]::Move($oldRuntime, $runtimeDir) }
+                        catch { Write-Warning "Previous runtime remains saved at: $oldRuntime" }
+                    }
+                    throw $failure
+                }
+                if ($oldRuntime) { Write-Host "Previous runtime saved: $oldRuntime" }
+                Write-Host "Portable Python runtime ready: $runtimeDir"
+            } catch {
+                if (Test-Path -LiteralPath $candidate) { Write-Warning "Uninstalled runtime candidate saved: $candidate" }
+                throw
             }
-            Get-ChildItem -LiteralPath $libDst -Recurse -Directory -Filter '__pycache__' -ErrorAction SilentlyContinue |
-                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         }
-        $siteDir = Join-Path $libDst 'site-packages'
-        if (-not (Test-Path -LiteralPath $siteDir -PathType Container)) { New-Item -ItemType Directory -Path $siteDir -Force | Out-Null }
-        Write-Host "Portable Python runtime ready: $runtimeDir"
-    }
-    $siteDir = Join-Path $runtimeDir 'Lib\site-packages'
-    if (Test-Path -LiteralPath $siteDir -PathType Container) {
-        Set-Content -LiteralPath (Join-Path $siteDir 'better-mpv-venv.pth') -Value $venvSite -Encoding ASCII
-    }
-    if (Test-Path -LiteralPath $runtimePythonw -PathType Leaf) {
-        & $runtimePython -B -c $checkQt
-        if ($LASTEXITCODE -ne 0) { throw 'Portable Python failed to load Qt Quick or SQLite.' }
-        if ($basePrefix) { Set-Content -LiteralPath $runtimeMarker -Value $basePrefix -Encoding UTF8 }
         $pythonExeForConfig = $runtimePythonw
         Write-Host "GUI launcher runtime: $runtimePythonw (portable, own taskbar icon)"
+    } elseif (-not (Test-Path -LiteralPath $venvPythonw -PathType Leaf)) {
+        throw 'Cannot locate base Python or a usable venv launcher.'
     }
 }
 

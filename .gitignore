@@ -26,6 +26,7 @@ Thumbs.db
 venv/
 python-runtime/
 python-runtime.old-*/
+python-runtime.new-*/
 better-mpv-release-*/
 
 # Локальные архивы и материалы агентов
