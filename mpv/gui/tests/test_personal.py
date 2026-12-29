@@ -269,6 +269,52 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual([v["key"] for v in rows[-1]], ["b"])
         self.assertEqual(self.app.myRatings, {})
 
+    def test_hidden_pick_learns_late_metadata_without_opening_recommendations(self):
+        import picks
+        from journal import Journal
+        app = self.app
+        key = self.key
+        self.assertEqual(app._by_id[key]["tmdbId"], 0)
+        self.assertTrue(app.hidePick(key))
+        self.assertEqual(app.journal.options["hiddenPicks"], [key])
+
+        # Simulate the confirmed provider metadata arriving after the dislike
+        # on an ordinary library rebuild, while the recommender is not running.
+        app.tmdb.cached = lambda show: dict(tmdb_id=512, media_type="tv", title="Test")
+        app._rebuild_views_only()
+        self.assertIsNone(app._picks_engine)
+        self.assertEqual(app._by_id[key]["tmdbId"], 512)
+        self.assertCountEqual(app.journal.options["hiddenPicks"], [key, "tmdb:tv:512"])
+        with patch.object(app.journal, "save", wraps=app.journal.save) as save:
+            app._rebuild_views_only()
+            save.assert_not_called()
+
+        # The local files can disappear before the recommendation screen has
+        # ever run. A separate journal reader still has the typed provider key.
+        for path in self.paths:
+            Path(path).unlink()
+        app._reload_library(True)
+        restored = Journal(app.journal.path.parent)
+        hidden = picks.canonical_hidden(restored.options["hiddenPicks"])
+        self.assertIn("tmdb:tv:512", hidden)
+        self.assertNotIn("tmdb:movie:512", hidden)
+        remote = [{"url": "https://www.themoviedb.org/tv/512", "displayTitle": "Same"},
+                  {"url": "https://www.themoviedb.org/movie/512", "displayTitle": "Same"},
+                  {"url": "https://www.themoviedb.org/tv/513", "displayTitle": "Same"}]
+        self.assertEqual(picks.unique_candidates(remote, hidden), remote[1:])
+
+    def test_stale_dismissal_learns_current_linked_provider_identity(self):
+        app = self.app
+        key = self.key
+        linked = "manual:synthetic-late"
+        # This is what a previously delivered recommendation card would have
+        # contained before the linked entry was assigned provider metadata.
+        stale = {"identity": linked, "linkedKey": linked, "title": "Synthetic"}
+        view = dict(app._by_id[key], linkedId=linked, tmdbId=619, tmdbType="movie")
+        app._publish_views([view])
+        self.assertTrue(app.dismissPick(stale))
+        self.assertCountEqual(app.journal.options["hiddenPicks"], [key, linked, "tmdb:movie:619"])
+
     def test_recommendation_genres_use_canonical_identity(self):
         self.assertEqual(self.app.pickGenreChoices(
             ["Драма", "драма", "Drama", "  фантастика ", "Science Fiction", "Comedy", "комедия", "Mystery", ""]),

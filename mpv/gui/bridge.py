@@ -953,10 +953,13 @@ class ControlBridge(PlaybackBridge):
             self.filtersChanged.emit()
         previous_selected = self._by_id.get(self._selected_id)
         self._by_id = {view["id"]: view for view in views}
+        aliases = {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
+        # Learn stable aliases before an updated catalogue row can disappear,
+        # even when the Recommendations screen has never been opened.
+        self._learn_hidden_pick_aliases(aliases)
         if self.journal.options.get("anime_links"):
             self._check_anime()
         self.calendarChanged.emit()
-        aliases = {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
         if aliases != getattr(self, "_linked_ids", {}):
             self._linked_ids = aliases
             self.optionsChanged.emit()

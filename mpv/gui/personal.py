@@ -139,9 +139,45 @@ class PersonalBridge(QObject):
         self.toast.emit(tr("Добавлено в отложенное") if bookmark else tr("Добавлено в библиотеку"), "success")
         return key
 
+    def _indexed_pick_aliases(self, keys, linked_ids=None):
+        """Learn aliases from the current stable-id indexes, not a title search."""
+        linked_ids = getattr(self, "_linked_ids", {}) if linked_ids is None else linked_ids
+        known, visited = set(), set()
+        pending = [key for key in keys if isinstance(key, str)
+                   and (key in self._by_id or key in linked_ids)]
+        while pending:
+            key = pending.pop()
+            if key in visited:
+                continue
+            visited.add(key)
+            row = self._by_id.get(key) or self._by_id.get(linked_ids.get(key))
+            if row:
+                extra = picks.feedback_keys(row) - known
+                known.update(extra)
+                pending.extend(alias for alias in extra
+                               if alias in self._by_id or alias in linked_ids)
+        return known
+
+    def _learn_hidden_pick_aliases(self, linked_ids):
+        """Persist a late verified association before its local row can vanish.
+
+        Catalogue publication already has both indexes. Work is proportional
+        to saved hidden IDs, not the size of the library, and SQLite is only
+        written when an actual new alias is learned.
+        """
+        hidden = self.journal.options.get("hiddenPicks", [])
+        learned = self._indexed_pick_aliases(hidden, linked_ids)
+        extra = sorted(learned - picks.canonical_hidden(hidden)) if learned else []
+        if extra:
+            try:
+                self.journal.save("hiddenPicks", list(hidden) + extra)
+            except sqlite3.Error:
+                # The original preference survives; retry on the next snapshot.
+                self.logger.warning("Could not save recommendation identity aliases")
+
     def _hide_pick_keys(self, keys):
         hidden = list(self.journal.options.get("hiddenPicks", []))
-        extra = sorted(set(keys) - picks.canonical_hidden(hidden))
+        extra = sorted((set(keys) | self._indexed_pick_aliases(keys)) - picks.canonical_hidden(hidden))
         return bool(keys) and (not extra or self._save("hiddenPicks", hidden + extra))
 
     @Slot(str, result=bool)
