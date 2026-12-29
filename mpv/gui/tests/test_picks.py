@@ -141,6 +141,42 @@ class RotationTests(unittest.TestCase):
         engine.restart(False, "series")
         self.assertTrue(engine._build(req)[0])
 
+    def test_local_rotation_survives_metadata_arrival_and_rebinding(self):
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+        first_req = self.req(1, external=False, views=[view("scanned")])
+        engine.latest = 1
+        cards, _, _ = engine._build(first_req)
+        self.assertEqual([r["key"] for r in cards], ["scanned"])
+        engine.accepted(first_req, cards)
+        for number, tmdb_id in ((2, 11), (3, 22)):
+            # An updated catalog snapshot has assigned a TMDB ID to the same
+            # local title, but it is not actually a fresh recommendation.
+            request = self.req(number, external=False,
+                               views=[view("second-copy", tmdbId=tmdb_id), view("scanned", tmdbId=tmdb_id),
+                                      view("candidate-" + str(number))])
+            engine.latest = number
+            cards, _, nxt = engine._build(request)
+            self.assertEqual([r["key"] for r in cards], ["candidate-" + str(number)])
+            self.assertEqual(nxt, 0)
+            engine.accepted(request, cards)
+
+    def test_local_rotation_survives_cache_clear_and_linked_manual_id(self):
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+        first = self.req(1, external=False, views=[view("scanned", linkedId="manual:stable", tmdbId=11)])
+        engine.latest = 1
+        cards, _, _ = engine._build(first)
+        self.assertEqual([r["identity"] for r in cards], ["tmdb:tv:11"])
+        engine.accepted(first, cards)
+        for number, row in ((2, view("scanned")), (3, view("manual:stable")),
+                            (4, view("scanned-new", linkedId="manual:stable", tmdbId=22))):
+            request = self.req(number, external=False, views=[row])
+            engine.latest = number
+            cards, _, _ = engine._build(request)
+            self.assertFalse(cards)
+        engine.restart(False, "series")
+        cards, _, _ = engine._build(request)
+        self.assertEqual([r["key"] for r in cards], ["scanned-new"])
+
     def test_long_run_of_duplicate_provider_pages_advances_once_to_end(self):
         pages = []
         def discover(*args, page, **kwargs):

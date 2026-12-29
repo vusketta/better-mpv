@@ -99,7 +99,8 @@ def score_card(row, favorite, learned, key):
 
 def make_card(item):
     _, _, key, row, rating, reason, genre = item
-    return dict(identity=key, key=row.get("id", ""), title=row.get("displayTitle", ""),
+    return dict(identity=key, key=row.get("id", ""), linkedKey=row.get("linkedId", ""),
+                title=row.get("displayTitle", ""),
                 kind=row.get("kind", ""), year=row.get("yearText", ""),
                 genres=" · ".join(row.get("genres") or ()), url=row.get("url", ""),
                 poster=row.get("posterUrl", ""), rating=f"{rating:.1f}" if 0 < rating <= 10 else "",
@@ -108,12 +109,24 @@ def make_card(item):
 
 def unique_candidates(rows, hidden, excluded=()):
     seen = set(excluded)
+    if seen:
+        # Metadata can arrive after a local recommendation has already been
+        # shown. Expand the stable IDs to their current provider identity before
+        # checking rows, so even another copy with that ID is still excluded.
+        for row in rows:
+            if row.get("id") in seen or row.get("linkedId") in seen:
+                key = identity(row)
+                if key:
+                    seen.add(key)
     result = []
     for row in rows:
         key = identity(row)
-        if not key or key in seen or (hidden and signals(row, key) & hidden):
+        aliases = (row.get("id"), row.get("linkedId"))
+        if (not key or key in seen or any(alias and alias in seen for alias in aliases)
+                or (hidden and signals(row, key) & hidden)):
             continue
         seen.add(key)
+        seen.update(alias for alias in aliases if alias)
         result.append(row)
     return result
 
@@ -496,6 +509,11 @@ class Engine:
                 return
             ids = [row["identity"] for row in cards]
             self.seen[group].update(ids)
+            if not request.external:
+                # Keep stable local/manual aliases even as an automatic match
+                # is learned, reset or rebound. These never enter the page cache.
+                self.seen[group].update(alias for row in cards
+                                        for alias in (row.get("key"), row.get("linkedKey")) if alias)
             self.recent[group].extend(ids)
             if self.impressions and ids:
                 self.impressions.record(group, ids)
