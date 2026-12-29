@@ -1,4 +1,6 @@
 """Recommendation filters are independent of saved taste and use actual results."""
+from unittest.mock import patch
+
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
@@ -110,6 +112,15 @@ class PickFilterTests(WindowTests):
         self.wait_for(lambda: not self.shelf.property('loading'))
         self.assertTrue(self.find('objectName', 'picks-genre-filter').property('checked'))
         self.assertTrue(self.find('objectName', 'picks-age-filter').property('checked'))
+        # Online is another scope; the isolated fixture has no provider token.
+        self.click(self.find('objectName', 'picks-online'))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertFalse(self.find('objectName', 'picks-genre-filter').property('checked'))
+        self.assertFalse(self.find('objectName', 'picks-age-filter').property('checked'))
+        self.click(self.find('objectName', 'picks-local'))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertTrue(self.find('objectName', 'picks-genre-filter').property('checked'))
+        self.assertTrue(self.find('objectName', 'picks-age-filter').property('checked'))
         self.app.navigate('library')
         QTest.qWait(25)
         self.app.navigate('picks')
@@ -127,11 +138,16 @@ class PickFilterTests(WindowTests):
                 self.assertGreaterEqual(choice.mapToScene(choice.boundingRect().topLeft()).x(), 0)
                 self.assertLessEqual(choice.mapToScene(choice.boundingRect().bottomRight()).x(), width)
             self.click(self.find('objectName', 'pick-genre-cancel'))
-        self.app.setLanguage('en')
-        self.wait_for(lambda: not self.shelf.property('loading'))
+        # Do not let a real rescan replace this intentionally synthetic DTO.
+        # The real language/locale signals and genre options still update.
+        with patch.object(self.app, '_language_changed'):
+            self.app.setLanguage('en')
+            self.wait_for(lambda: not self.shelf.property('loading'))
         self.assertTrue(self.find('objectName', 'picks-age-filter').property('text').startswith('Age:'))
+        self.assertEqual(self.find('objectName', 'picks-genre-filter').property('text'), 'Genres: Drama')
         self.genres()
-        self.assertTrue(self.find('objectName', 'pick-genre-apply').property('text') == 'Apply')
+        self.assertTrue(self.option('drama').property('checked'))
+        self.assertEqual(self.find('objectName', 'pick-genre-apply').property('text'), 'Apply')
         self.click(self.find('objectName', 'pick-genre-cancel'))
 
     def test_long_genre_menu_reveals_keyboard_focus_above_footer(self):

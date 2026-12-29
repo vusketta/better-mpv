@@ -28,7 +28,7 @@ class DistributionTests(unittest.TestCase):
                      "mpv/gui/qml/media/tmdb-blue-short.svg",
                      "mpv/gui/progress_view.py", "mpv/gui/picture.py", "mpv/gui/qml/PicturePicker.qml",
                      "mpv/gui/qml/PicksPage.qml", "mpv/gui/qml/RatingDialog.qml",
-                     "mpv/gui/picks.py", "mpv/gui/qml/PickCard.qml"):
+                     "mpv/gui/picks.py", "mpv/gui/qml/PickCard.qml", "mpv/gui/qml/PickFilters.qml"):
             self.assertIn(name, files)
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
