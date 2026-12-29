@@ -222,14 +222,16 @@ class MetadataService:
         self._overrides: dict[str, dict[str, Any]] = self._load_overrides()
         self._override_versions: dict[str, int] = {}
         self._worker: threading.Thread | None = None
-        self._fetching: set[tuple[int, str]] = set()
+        self._fetching: set[tuple[int, str, int]] = set()
         self._failed: dict[str, float] = {}
         self._rating_queue: OrderedDict[tuple[str, int], dict[str, Any]] = OrderedDict()
         self._rating_worker: threading.Thread | None = None
         self._rating_fetching: dict[tuple[str, int], dict[str, Any]] = {}
         self._rating_failed: dict[tuple[str, int], tuple[int, float]] = {}
         self._rating_pending: dict[str, dict[str, Any]] = {}
-        self._rating_revisions: dict[str, int] = {}
+        # A provider bind/reset fences ordinary metadata and episode workers,
+        # including a reset followed by a bind to the same numeric ID.
+        self._binding_revisions: dict[str, int] = {}
         self.last_error: str | None = None
         self.generation = 0  # растёт после каждого успешного обновления метаданных
 
@@ -298,16 +300,36 @@ class MetadataService:
             return {}
 
     def _save_overrides(self, *, strict=False) -> None:
+        tmp = self.overrides_path.with_suffix(".json.tmp")
         try:
             self.control_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self.overrides_path.with_suffix(".json.tmp")
             with open(tmp, "w", encoding="utf-8") as handle:
                 json.dump({"version": 1, "shows": self._overrides}, handle,
                           ensure_ascii=False, separators=(",", ":"))
             os.replace(tmp, self.overrides_path)
         except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
             if strict:
                 raise
+
+    def _write_override_locked(self, key, value):
+        """Keep the live binding identical to the last durable override."""
+        previous = self._overrides.get(key)
+        if value is None:
+            self._overrides.pop(key, None)
+        else:
+            self._overrides[key] = value
+        try:
+            self._save_overrides(strict=True)
+        except OSError:
+            if previous is None:
+                self._overrides.pop(key, None)
+            else:
+                self._overrides[key] = previous
+            raise
 
     def _token(self) -> str:
         return read_token_file(self.token_file)
@@ -444,14 +466,17 @@ class MetadataService:
         return (self._tv_identity(self._rating_entry_locked(key))
                 or self._tv_identity(self._rating_entry_locked(other)))
 
-    def _rating_revision_locked(self, key: str) -> int:
-        return self._rating_revisions.get(key.removeprefix("en:"), 0)
+    def _binding_revision_locked(self, key: str) -> int:
+        return self._binding_revisions.get(key.removeprefix("en:"), 0)
 
-    def _invalidate_show_ratings_locked(self, key: str, *, keep_pending=False, keep_id=0) -> bool:
-        """Invalidate only this show's two locales, never unrelated workers."""
+    def _invalidate_binding_locked(self, key: str, *, keep_pending=False, keep_id=0) -> bool:
+        """Fence this show's provider jobs and invalidate its episode facts."""
         base = key.removeprefix("en:")
-        self._rating_revisions[base] = self._rating_revision_locked(key) + 1
+        self._binding_revisions[base] = self._binding_revision_locked(key) + 1
         keys = {base, self._other_language_key(base)}
+        for cache_key in keys:
+            # An old identity's failure must not block an explicit reset/refetch.
+            self._failed.pop(cache_key, None)
         ratings = self._meta["episode_ratings"]
         changed = False
         for cache_key in keys:
@@ -467,7 +492,7 @@ class MetadataService:
         return changed
 
     def _rating_request_current_locked(self, key: str, meta: dict[str, Any], epoch: int) -> bool:
-        if epoch != self._epoch or meta["revision"] != self._rating_revision_locked(key):
+        if epoch != self._epoch or meta["revision"] != self._binding_revision_locked(key):
             return False
         identity = self._rating_identity_locked(key, meta.get("show"))
         return identity == meta["tmdb_id"] or (not identity and meta.get("mapping_only", False))
@@ -759,19 +784,10 @@ class MetadataService:
                 if (epoch != self._epoch or self._override_versions.get(base, 0) != prepared.revision
                         or (authorize is not None and not authorize())):
                     raise ProviderError(tr('Не удалось применить привязку TMDB'))
-                previous = self._overrides.get(base)
-                self._overrides[base] = candidate
-                try:
-                    self._save_overrides(strict=True)
-                except OSError:
-                    if previous is None:
-                        self._overrides.pop(base, None)
-                    else:
-                        self._overrides[base] = previous
-                    raise
+                self._write_override_locked(base, candidate)
                 self._override_versions[base] = prepared.revision + 1
                 self._meta["shows"][key] = result
-                self._invalidate_show_ratings_locked(key, keep_pending=True, keep_id=candidate["tmdb_id"])
+                self._invalidate_binding_locked(key, keep_pending=True, keep_id=candidate["tmdb_id"])
                 self.generation += 1
                 self._revisions[key] = self.generation
                 self._pending_writes += 1
@@ -794,12 +810,9 @@ class MetadataService:
         with self._lock:
             current = self._overrides.get(override_key) or {}
             tmdb_id = max(0, parse_int(current.get("tmdb_id"), 0))
-            if tmdb_id > 0 or title:
-                self._overrides[override_key] = {"tmdb_id": tmdb_id, "title": title}
-            else:
-                self._overrides.pop(override_key, None)
+            candidate = {"tmdb_id": tmdb_id, "title": title} if tmdb_id > 0 or title else None
+            self._write_override_locked(override_key, candidate)
             self._override_versions[override_key] = self._override_versions.get(override_key, 0) + 1
-            self._save_overrides()
             self.generation += 1
             self._revisions[key] = self.generation
         return self.override_info(show)
@@ -810,7 +823,11 @@ class MetadataService:
         removed = False
         with self._lock:
             base = self._base_key(show)
-            removed = self._overrides.pop(base, None) is not None
+            removed = base in self._overrides
+            # Persist the reset before altering cached facts, retry state or
+            # generations. On failure everything remains exactly as it was.
+            if removed:
+                self._write_override_locked(base, None)
             # Even a reset with no existing pin invalidates in-flight candidates.
             self._override_versions[base] = self._override_versions.get(base, 0) + 1
             changed = removed
@@ -818,8 +835,7 @@ class MetadataService:
                 if cache_key in self._meta["shows"]:
                     self._meta["shows"].pop(cache_key, None)
                     changed = True
-            changed = self._invalidate_show_ratings_locked(key) or changed
-            self._save_overrides()
+            changed = self._invalidate_binding_locked(key) or changed
             if not changed:
                 return False
             self.generation += 1
@@ -865,7 +881,8 @@ class MetadataService:
             if expected_epoch is not None and expected_epoch != epoch:
                 return False
             pending = {key: show for show in shows if (key := self.cache_key(show))
-                       and (epoch, key) not in self._fetching and (force or not self._recently_failed(key, now))}
+                       and (epoch, key, self._binding_revision_locked(key)) not in self._fetching
+                       and (force or not self._recently_failed(key, now))}
             entries = self._meta["shows"].copy()
         # Bound the scan even when the directory contains many episode stills.
         images = None
@@ -1119,7 +1136,7 @@ class MetadataService:
     ) -> bool:
         queued = False
         local_map = local_map or {}
-        revision = self._rating_revision_locked(key)
+        revision = self._binding_revision_locked(key)
         mapping_only = not self._rating_identity_locked(key, show)
         for raw_season in seasons:
             season = int(raw_season)
@@ -1547,8 +1564,15 @@ class MetadataService:
 
     def _fetch_metadata(self, show: dict[str, Any], epoch: int, explicit_override=None,
                         should_continue=None) -> dict[str, Any] | None:
+        base = self._base_key(show)
+        with self._lock:
+            revision = self._binding_revision_locked(base)
+
         def current():
-            return epoch == self._epoch and (should_continue is None or should_continue())
+            with self._lock:
+                valid = (epoch == self._epoch and
+                         (explicit_override is not None or revision == self._binding_revision_locked(base)))
+            return valid and (should_continue is None or should_continue())
         if not current():
             return None
         token = self._token()
@@ -1560,11 +1584,10 @@ class MetadataService:
         category = "movie" if movie else "tv"
         with self._lock:
             manual = dict(explicit_override if explicit_override is not None else
-                          self._overrides.get(self._base_key(show)) or {})
+                          self._overrides.get(base) or {})
         tmdb_id = max(0, parse_int(manual.get("tmdb_id"), 0))
         if not tmdb_id:
             tmdb_id = card_links.pick_identity(show)
-        base = self._base_key(show)
         if not tmdb_id and base.startswith("catalog-tv:"):
             tmdb_id = parse_int(base.split(":")[-1], 0)
         if tmdb_id > 0:
@@ -1585,6 +1608,8 @@ class MetadataService:
 
         if tmdb_id <= 0:
             tmdb_id = self._search_show(show.get("folder") or "", token, category) or 0
+        if not current():
+            return None
         if tmdb_id <= 0:
             self.last_error = "no_match"
             return None
@@ -1594,10 +1619,10 @@ class MetadataService:
         anime = show.get("kind") == "anime"
         details = (self._fetch_details(tmdb_id, token, category, translations=True) if anime else
                    self._fetch_details(tmdb_id, token, category))
+        if not current():
+            return None
         if details is None:
             self.last_error = "details_failed"
-            return None
-        if not current():
             return None
 
         self.image_dir.mkdir(parents=True, exist_ok=True)
@@ -1663,7 +1688,7 @@ class MetadataService:
                 if not complete:
                     result["search_titles_retry_at"] = int(time.time()) + 86400
             if series_status.ongoing(result) or series_status.ongoing(old):
-                result["schedule"] = self._schedule(result, old, token, epoch, should_continue)
+                result["schedule"] = self._schedule(result, old, token, epoch, current)
         return result if current() else None
 
     def _schedule(self, meta, old, token, epoch, should_continue=None):
@@ -1706,24 +1731,28 @@ class MetadataService:
             epoch = self._epoch
             existing = self._meta["shows"].get(key)
             before = self._pinned_id_locked(show)
+            revision = self._binding_revision_locked(key)
+            job = epoch, key, revision
             existing_copy = (dict(existing) if isinstance(existing, dict)
                              and (not before or self._matches_pin(show, existing, before)) else None)
             if not force and isinstance(existing, dict) and not self._needs_show_refresh(show, key, existing, now):
                 return existing_copy
-            if (epoch, key) in self._fetching:
+            if job in self._fetching:
                 return existing_copy
-            self._fetching.add((epoch, key))
+            self._fetching.add(job)
 
         try:
             result = self._fetch_metadata(show, epoch)
         except Exception as exc:  # noqa: BLE001
-            self.last_error = type(exc).__name__
+            with self._lock:
+                if epoch == self._epoch and revision == self._binding_revision_locked(key):
+                    self.last_error = type(exc).__name__
             result = None
 
         with self._disk_lock:
             with self._lock:
-                self._fetching.discard((epoch, key))
-                if self._epoch != epoch:
+                self._fetching.discard(job)
+                if self._epoch != epoch or revision != self._binding_revision_locked(key):
                     return None
                 pin = self._pinned_id_locked(show)
                 if before != pin:
@@ -1761,7 +1790,7 @@ class MetadataService:
         self._rating_fetching.clear()
         self._rating_failed.clear()
         self._rating_pending.clear()
-        self._rating_revisions.clear()
+        self._binding_revisions.clear()
 
     def clear_cache(self) -> None:
         with self._disk_lock:

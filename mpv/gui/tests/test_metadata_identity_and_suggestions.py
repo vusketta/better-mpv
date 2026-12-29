@@ -120,6 +120,91 @@ class MetadataIdentityTests(unittest.TestCase):
         self.assertNotIn(key, svc._failed)
         self.assertEqual(svc.cached(show)["tmdb_id"], 2)
 
+    def test_unpinned_reset_requeues_while_old_prefetch_is_in_flight(self):
+        svc = self.service
+        show = dict(folder="Unpinned title", kind="series")
+        key = svc.cache_key(show)
+        started, release = threading.Event(), threading.Event()
+        second_started, second_release = threading.Event(), threading.Event()
+        calls = []
+
+        def fetch(*_):
+            calls.append(None)
+            if len(calls) == 1:
+                started.set()
+                release.wait(5)
+                return dict(tmdb_id=1, media_type="tv", title="Late candidate")
+            second_started.set()
+            second_release.wait(5)
+            return dict(tmdb_id=2, media_type="tv", title="New candidate")
+
+        with patch.object(svc, "_fetch_metadata", side_effect=fetch):
+            self.assertTrue(svc.prefetch([show]))
+            self.assertTrue(started.wait(1))
+            try:
+                # Reset is meaningful even without any explicit override.
+                svc.clear_override(show)
+                svc.prefetch([show])
+                release.set()
+                self.assertTrue(second_started.wait(2))
+                self.assertIsNone(svc.cached(show))
+                self.assertNotIn(key, svc._failed)
+            finally:
+                release.set()
+                second_release.set()
+                until(lambda: not svc.is_fetching())
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(svc.cached(show)["tmdb_id"], 2)
+
+    def test_same_id_rebind_rejects_late_ordinary_success_and_failure(self):
+        svc = self.service
+        show = dict(folder="Rebound title", kind="series")
+        key = svc.cache_key(show)
+        initial = dict(tmdb_id=11, media_type="tv", title="Original")
+        with patch.object(svc, "_fetch_metadata", return_value=initial):
+            svc.bind_override(show, 11)
+        new = dict(initial, title="Fresh provider details")
+        for late in (initial, None):
+            with self.subTest(late=late):
+                def fetch(*_):
+                    svc.clear_override(show)
+                    with patch.object(svc, "_fetch_metadata", return_value=new):
+                        svc.bind_override(show, 11)
+                    return late
+                with patch.object(svc, "_fetch_metadata", side_effect=fetch):
+                    self.assertIsNone(svc.ensure_show(show, force=True))
+                self.assertEqual(svc.cached(show)["title"], "Fresh provider details")
+                self.assertNotIn(key, svc._failed)
+
+    def test_reset_clears_previous_retry_backoff(self):
+        svc = self.service
+        show = dict(folder="Previous failure", kind="series")
+        key = svc.cache_key(show)
+        svc._failed[key] = time.time()
+        svc._failed[svc._other_language_key(key)] = time.time()
+        self.assertFalse(svc.prefetch([show]))
+        svc.clear_override(show)
+        with patch.object(svc, "_fetch_metadata", return_value={
+                "tmdb_id": 21, "media_type": "tv", "title": "New match"}):
+            self.assertTrue(svc.prefetch([show]))
+            until(lambda: not svc.is_fetching())
+        self.assertEqual(svc.cached(show)["tmdb_id"], 21)
+        self.assertFalse(svc._failed)
+
+    def test_title_only_edit_preserves_inflight_provider_match(self):
+        svc = self.service
+        show = dict(folder="Custom label", kind="series")
+        provider = dict(tmdb_id=11, media_type="tv", title="Provider title")
+
+        def fetch(*_):
+            svc.set_override_title(show, "My label")
+            return provider
+
+        with patch.object(svc, "_fetch_metadata", side_effect=fetch):
+            self.assertEqual(svc.ensure_show(show, force=True), provider)
+        self.assertEqual(svc.cached(show)["title"], "My label")
+        self.assertEqual(svc.override_info(show)["baseTitle"], "Provider title")
+
     def test_clear_cache_and_reset_during_manual_bind_fence_late_commit(self):
         svc = self.service
         show = dict(folder="Synthetic bind", kind="series")

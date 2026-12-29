@@ -58,6 +58,31 @@ class MetadataTransactionTests(unittest.TestCase):
         self.assertFalse(svc.override_info(show)["hasOverride"])
         self.assertIsNone(svc.cached(show))
 
+    def test_failed_title_or_reset_write_never_reports_an_unpersisted_change(self):
+        svc, show = self.service, self.show
+        key = svc.cache_key(show)
+        with patch("tmdb.http_json", return_value=details(11)):
+            svc.bind_override(show, 11, "Saved label")
+        saved_bytes = svc.overrides_path.read_bytes()
+        saved_meta = svc.cached(show)
+        saved_generation = svc.generation
+        saved_revision = svc._binding_revision_locked(key)
+        for action in (lambda: svc.set_override_title(show, "Unsaved label"),
+                       lambda: svc.clear_override(show)):
+            with self.subTest(action=action), patch("tmdb.os.replace", side_effect=OSError("disk busy")):
+                with self.assertRaises(OSError):
+                    action()
+                self.assertEqual(svc.overrides_path.read_bytes(), saved_bytes)
+                self.assertEqual(svc.cached(show), saved_meta)
+                self.assertEqual(svc.generation, saved_generation)
+                self.assertEqual(svc._binding_revision_locked(key), saved_revision)
+                self.assertEqual(svc.override_info(show)["title"], "Saved label")
+                self.assertFalse(svc.overrides_path.with_suffix(".json.tmp").exists())
+        reloaded = MetadataService({"control_dir": str(svc.control_dir)})
+        self.assertEqual(reloaded.override_info(show)["title"], "Saved label")
+        self.assertTrue(svc.clear_override(show))
+        self.assertFalse(svc.override_info(show)["hasOverride"])
+
     def test_failed_override_write_keeps_previous_pin_and_metadata(self):
         svc, show = self.service, self.show
         key = svc.cache_key(show)
@@ -168,6 +193,57 @@ class AsyncMetadataWindowTests(WindowTests):
             first_release.set()
             bind_release.set()
             self.wait_for(lambda: not app._metadata_job_running)
+
+    def test_reset_in_editor_cancels_stale_automatic_match_and_refetches(self):
+        app = self.app
+        service = app.tmdb
+        show_id = app.latestCard["id"]
+        raw = app._built_by_id[show_id]
+        service.request_episode_ratings = lambda *a, **k: None
+        self.assertTrue(app.saveMetadataTitle(show_id, "Local label only"))
+        service._token = lambda: "synthetic"
+        searches, received = [], []
+        first_started, first_release = threading.Event(), threading.Event()
+        new_started, new_release = threading.Event(), threading.Event()
+
+        def search(folder, token, category):
+            searches.append(folder)
+            return 101 if len(searches) == 1 else 202
+
+        def fetch(media_id, *_):
+            received.append(media_id)
+            gate, release = ((first_started, first_release) if media_id == 101 else
+                             (new_started, new_release))
+            gate.set()
+            release.wait(5)
+            data = details(media_id)
+            if media_id == 101:
+                data["poster_path"] = "/old.jpg"
+            return data
+
+        with (patch.object(service, "_search_show", side_effect=search),
+              patch.object(service, "_fetch_details", side_effect=fetch),
+              patch.object(service, "_download_image") as art):
+            try:
+                self.assertTrue(service.prefetch([raw], force=True))
+                self.assertTrue(first_started.wait(1))
+                self.open_metadata()
+                self.click(self.find("text", "\u0421\u0431\u0440\u043e\u0441\u0438\u0442\u044c \u043f\u0440\u0438\u0432\u044f\u0437\u043a\u0443"))
+                self.assertFalse(app.metadataInfo(show_id)["hasOverride"])
+                first_release.set()
+                self.wait_for(new_started.is_set)
+                self.assertIsNone(service.cached(raw))
+                art.assert_not_called()
+            finally:
+                first_release.set()
+                new_release.set()
+                self.wait_for(lambda: not service.is_fetching())
+            service._token = lambda: ""
+            app._tick()
+            QTest.qWait(70)
+            self.assertEqual(service.cached(raw)["tmdb_id"], 202)
+            self.assertEqual(app.selectedOverview["displayTitle"], "Bound 202")
+            self.assertEqual(received, [101, 202])
 
     def test_two_blocked_search_slots_keep_only_latest_pending_and_skip_fallback(self):
         app = self.app
