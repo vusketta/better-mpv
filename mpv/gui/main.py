@@ -102,23 +102,23 @@ def _profile_path(value) -> str:
     return os.path.normcase(str(Path(value).expanduser().resolve()))
 
 
-def profile_launch_context(args: argparse.Namespace) -> tuple[str, str | None]:
+def profile_launch_context(args: argparse.Namespace) -> tuple[str, str | None, bool]:
     # One center per state database; custom profiles never probe the default player.
     default_state = _profile_path(default_state_dir())
     default_config = _profile_path(default_config_dir())
     state = _profile_path(args.state_dir or default_state)
     config = _profile_path(args.config_dir or default_config)
-    name = SERVER_NAME
-    if state != default_state:
-        digest = hashlib.sha256(state.encode("utf-8", errors="surrogatepass")).hexdigest()[:24]
-        name = f"{SERVER_NAME}-{digest}"
-    # The ordinary F9/desktop launcher keeps its historical pipe and server.
+    digest = hashlib.sha256(state.encode("utf-8", errors="surrogatepass")).hexdigest()[:24]
+    name = f"{SERVER_NAME}-{digest}"
+    # The canonical name depends only on the actual state path, even if a
+    # caller changed LOCALAPPDATA to make that path the process's default.
+    # The ordinary F9/desktop launcher additionally retains the old alias.
     # An explicitly supplied alternate profile may attach only to a pipe the
     # caller explicitly chose, or its own saved/owned instance.
     external = args.external_pipe
     if external is None and state == default_state and config == default_config:
         external = EXTERNAL_IPC_PIPE
-    return name, external or None
+    return name, external or None, state == default_state
 
 
 def activate_existing(name: str | None = None) -> bool:
@@ -205,7 +205,7 @@ class InstanceGuard:
         self.primary = False
 
 
-def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QLocalServer,
+def _run_center(app: QGuiApplication, args: argparse.Namespace, local_servers: list[QLocalServer],
                 external_pipe: str | None) -> int:
     if os.path.isdir(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         translator = QTranslator(app)
@@ -317,7 +317,7 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
     bridge.initialize()
 
     # Локальный сервер для повторного F9: поднимает уже открытое окно.
-    def on_new_connection() -> None:
+    def on_new_connection(local_server: QLocalServer) -> None:
         while local_server.hasPendingConnections():
             conn = local_server.nextPendingConnection()
             # Для активации достаточно самого соединения.
@@ -329,9 +329,10 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
             pass
         QTimer.singleShot(1700, bridge.clearMpvOsd)
 
-    local_server.newConnection.connect(on_new_connection)
-    if local_server.hasPendingConnections():
-        QTimer.singleShot(0, on_new_connection)
+    for local_server in local_servers:
+        local_server.newConnection.connect(lambda server=local_server: on_new_connection(server))
+        if local_server.hasPendingConnections():
+            QTimer.singleShot(0, lambda server=local_server: on_new_connection(server))
     # Первый запуск тоже мог быть из mpv со старым open_gui.lua (долгое OSD).
     QTimer.singleShot(1700, bridge.clearMpvOsd)
 
@@ -355,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.state_dir:
         args.state_dir = str(Path(args.state_dir).expanduser().resolve())
     i18n.set_language(i18n.read_preference(Path(args.state_dir or default_state_dir()) / "control_center"))
-    server_name, external_pipe = profile_launch_context(args)
+    server_name, external_pipe, legacy_alias = profile_launch_context(args)
     _set_windows_app_user_model_id()
     # Все элементы управления стилизуются вручную, поэтому нужен стиль Basic,
     # а не нативный Windows-стиль (он запрещает кастомизацию background/handle).
@@ -387,22 +388,36 @@ def main(argv: list[str] | None = None) -> int:
         activate_existing_for(3.0, server_name)
         return 0
 
-    local_server = QLocalServer(app)
+    legacy_guard = None
+    local_servers = []
     try:
-        # Мы единственный главный процесс и можем безопасно убрать старый
-        # named pipe, оставшийся от аварийно завершённого центра.
-        QLocalServer.removeServer(server_name)
-        if not local_server.listen(server_name):
-            sys.stderr.write(
-                f"cannot listen on local server {server_name}: {local_server.errorString()}\n"
-            )
-            return 1
-        return _run_center(app, args, local_server, external_pipe)
+        # Older BetterMPV versions used the unscoped guard for the normal
+        # profile. Hold that guard too, so old F9/desktop launches remain
+        # compatible while the normal profile changes to a canonical lock.
+        if legacy_alias:
+            legacy_guard = InstanceGuard(SERVER_NAME)
+            if not legacy_guard.acquire():
+                activate_existing_for(3.0, SERVER_NAME)
+                return 0
+        names = (server_name, SERVER_NAME) if legacy_alias else (server_name,)
+        for name in names:
+            local_server = QLocalServer(app)
+            local_servers.append(local_server)
+            # The corresponding guard is held, so only this process may
+            # remove a stale local server of the same name.
+            QLocalServer.removeServer(name)
+            if not local_server.listen(name):
+                sys.stderr.write(f"cannot listen on local server {name}: {local_server.errorString()}\n")
+                return 1
+        return _run_center(app, args, local_servers, external_pipe)
     finally:
-        try:
-            local_server.close()
-        except Exception:  # noqa: BLE001
-            pass
+        for local_server in local_servers:
+            try:
+                local_server.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if legacy_guard is not None:
+            legacy_guard.release()
         guard.release()
 
 
