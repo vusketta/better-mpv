@@ -10,9 +10,11 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import math
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -100,15 +102,51 @@ def read_json_file(path: str):
 
 
 def save_json_file(path: str, data) -> None:
+    if not path:
+        return
+    tmp = None
     try:
         directory = os.path.dirname(os.path.abspath(path))
         os.makedirs(directory, exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
+        # Multiple helper processes must not truncate each other's temporary
+        # files. Publication stays atomic and a failed replace leaves the
+        # previous cache intact.
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix=os.path.basename(path) + ".",
+            suffix=".tmp", dir=directory, delete=False,
+        ) as handle:
+            tmp = handle.name
             json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, path)
-    except OSError as exc:
+        tmp = None
+    except (OSError, ValueError, TypeError) as exc:
         log(f"cannot write cache ({type(exc).__name__})")
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def cache_section(cache: dict, key: str) -> dict:
+    section = cache.get(key)
+    if not isinstance(section, dict):
+        if key in cache:
+            cache["dirty"] = True
+        section = {}
+        cache[key] = section
+    return section
+
+
+def cache_timestamp(entry) -> float:
+    if not isinstance(entry, dict):
+        return 0.0
+    try:
+        value = float(entry.get("updated") or 0)
+        return value if math.isfinite(value) else 0.0
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
 
 
 def read_token(path: str) -> str:
@@ -280,19 +318,22 @@ def resolve_mapping(kind: str, title: str, show_dir: str, mappings: dict, cache:
         if override.get("mal_id"):
             return {"source": "aniskip", "mal_id": int(override["mal_id"])}, "override"
 
-    cache_map = cache.setdefault("mappings", {})
+    cache_map = cache_section(cache, "mappings")
     now = time.time()
 
     def cached(kind_key: str):
         if refresh:
             return None
         entry = cache_map.get(kind_key)
-        if isinstance(entry, dict) and now - float(entry.get("updated") or 0) < MAPPING_TTL:
+        if isinstance(entry, dict) and now - cache_timestamp(entry) < MAPPING_TTL:
             source = entry.get("source")
-            if source == "theintrodb" and entry.get("tmdb_id"):
-                return {"source": "theintrodb", "tmdb_id": int(entry["tmdb_id"])}
-            if source == "aniskip" and entry.get("mal_id"):
-                return {"source": "aniskip", "mal_id": int(entry["mal_id"])}
+            try:
+                if source == "theintrodb" and entry.get("tmdb_id"):
+                    return {"source": "theintrodb", "tmdb_id": int(entry["tmdb_id"])}
+                if source == "aniskip" and entry.get("mal_id"):
+                    return {"source": "aniskip", "mal_id": int(entry["mal_id"])}
+            except (TypeError, ValueError, OverflowError):
+                return None
         return None
 
     kinds = [kind] if kind in ("series", "anime") else ["series", "anime"]
@@ -321,14 +362,20 @@ def resolve_mapping(kind: str, title: str, show_dir: str, mappings: dict, cache:
 
 def normalize_intervals(items, duration: float, default_kind: str | None = None):
     out = []
-    for item in items or []:
+    if not isinstance(items, (list, tuple)):
+        return out
+    if not math.isfinite(duration):
+        duration = 0.0
+    for item in items:
         if not isinstance(item, dict):
             continue
         kind = default_kind or item.get("kind") or ""
         try:
             start = float(item.get("start"))
             end = float(item.get("end"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(start) or not math.isfinite(end) or not isinstance(kind, str):
             continue
         if duration > 0:
             end = min(end, duration + 0.5)
@@ -370,18 +417,23 @@ def fetch_theintrodb(tmdb_id: int, season: int, episode: int, duration: float):
         raw_items = data.get(source_key) or []
         if isinstance(raw_items, dict):
             raw_items = [raw_items]
+        if not isinstance(raw_items, list):
+            continue
         for item in raw_items:
             if not isinstance(item, dict):
                 continue
             start_ms = item.get("start_ms")
             end_ms = item.get("end_ms")
-            start = 0.0 if start_ms is None else float(start_ms) / 1000.0
-            if end_ms is None:
-                if duration <= 0:
-                    continue
-                end = float(duration)
-            else:
-                end = float(end_ms) / 1000.0
+            try:
+                start = 0.0 if start_ms is None else float(start_ms) / 1000.0
+                if end_ms is None:
+                    if duration <= 0:
+                        continue
+                    end = float(duration)
+                else:
+                    end = float(end_ms) / 1000.0
+            except (TypeError, ValueError, OverflowError):
+                continue
             intervals.append({"kind": kind, "start": start, "end": end})
     return normalize_intervals(intervals, duration), False, "ok"
 
@@ -414,7 +466,7 @@ def fetch_aniskip(mal_id: int, episode: int, duration: float):
     if not results:
         data = call(["op", "ed", "mixed-op", "mixed-ed", "recap"])
         results = data.get("results") if data.get("found") else []
-    if not results:
+    if not isinstance(results, list) or not results:
         return [], True, "not_found"
 
     intervals = []
@@ -423,7 +475,7 @@ def fetch_aniskip(mal_id: int, episode: int, duration: float):
             continue
         kind = kind_map.get(str(result.get("skipType") or ""))
         interval = result.get("interval") or {}
-        if not kind:
+        if not kind or not isinstance(interval, dict):
             continue
         try:
             start = float(interval.get("startTime"))
@@ -457,7 +509,8 @@ def main() -> int:
     try:
         show_title = (args.title or "").strip()
         episode = int(args.episode or 0)
-        duration = max(0.0, float(args.duration or 0.0))
+        duration = float(args.duration or 0.0)
+        duration = max(0.0, duration) if math.isfinite(duration) else 0.0
         season = int(args.season or 0)
 
         if not show_title or episode <= 0:
@@ -489,25 +542,29 @@ def main() -> int:
                 season = 1
             cache_key = f"theintrodb:{resolved['tmdb_id']}:s{season}:e{episode}:d{int(round(duration / 5.0)) * 5}"
         else:
-            cache_key = f"aniskip:{resolved['mal_id']}:e{episode}"
+            # AniSkip chooses ranges according to episodeLength, which is an
+            # integer number of seconds in the actual request. A cached range
+            # for a different cut/length must not skip content in this one.
+            length = str(int(round(duration))) if duration > 0 else "unknown"
+            cache_key = f"aniskip:{resolved['mal_id']}:e{episode}:d{length}"
 
-        episodes = cache.setdefault("episodes", {})
+        episodes = cache_section(cache, "episodes")
         now = time.time()
         cached = None if args.refresh else episodes.get(cache_key)
         if isinstance(cached, dict):
-            age = now - float(cached.get("updated") or 0)
-            if cached.get("empty"):
-                if age < EMPTY_TTL:
-                    cached = cached
-                else:
-                    cached = None
-            elif age < EPISODE_TTL:
-                cached = cached
-            else:
+            age = now - cache_timestamp(cached)
+            ttl = EMPTY_TTL if cached.get("empty") else EPISODE_TTL
+            raw_intervals = cached.get("intervals")
+            if age >= ttl or not isinstance(raw_intervals, list):
                 cached = None
+            else:
+                intervals = normalize_intervals(raw_intervals, duration)
+                if raw_intervals and not intervals:
+                    cached = None
+        else:
+            cached = None
 
         if cached is not None:
-            intervals = cached.get("intervals") or []
             empty = bool(cached.get("empty"))
             status = str(cached.get("status") or ("empty" if empty else "ok"))
             from_cache = True
@@ -527,7 +584,7 @@ def main() -> int:
 
         # Keep cache bounded.
         if len(episodes) > 1500:
-            for key in sorted(episodes, key=lambda k: float((episodes[k] or {}).get("updated") or 0))[:300]:
+            for key in sorted(episodes, key=lambda k: cache_timestamp(episodes[k]))[:300]:
                 episodes.pop(key, None)
 
         if cache.get("dirty"):

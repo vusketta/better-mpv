@@ -80,10 +80,10 @@ local function toggle_night_mode()
         local _, err = mp.command_native({ "af", "remove", "@" .. FILTER_LABEL })
         if err then
             mp.msg.error("Failed to remove night filter")
-            show_osd(tr(tr("Ночной режим: ошибка", "Night mode: error"), "Night mode: error"))
+            show_osd(tr("Ночной режим: ошибка", "Night mode: error"))
             return
         end
-        show_osd(tr(tr("Ночной режим: выкл", "Night mode: off"), "Night mode: off"))
+        show_osd(tr("Ночной режим: выкл", "Night mode: off"))
         return
     end
 
@@ -94,10 +94,10 @@ local function toggle_night_mode()
     local _, err = mp.command_native({ "af", "add", "@" .. FILTER_LABEL .. ":" .. filter })
     if err then
         mp.msg.error("Failed to add night filter")
-        show_osd(tr(tr("Ночной режим: ошибка", "Night mode: error"), "Night mode: error"))
+        show_osd(tr("Ночной режим: ошибка", "Night mode: error"))
         return
     end
-    show_osd(tr(tr("Ночной режим: вкл", "Night mode: on"), "Night mode: on"))
+    show_osd(tr("Ночной режим: вкл", "Night mode: on"))
 end
 
 -- ============================================================
@@ -108,7 +108,7 @@ local function parse_presets()
     local list = {}
     for item in tostring(options.sleep_presets or ""):gmatch("[^,;%s]+") do
         local minutes = tonumber(item)
-        if minutes and minutes > 0 then
+        if minutes and minutes > 0 and minutes < math.huge then
             list[#list + 1] = minutes
         end
     end
@@ -122,10 +122,16 @@ local SLEEP_PRESETS = parse_presets()
 
 local sleep = {
     active = false,
+    preset_index = nil,
     deadline = nil,
     fading = false,
     saved_volume = nil,
     generation = 0,
+}
+local sleep_timer
+local auto_pause = {
+    paused_by_us = false,
+    was_playing = false,
 }
 
 -- Публикуем состояние таймера для интерфейса uosc и центра управления.
@@ -149,36 +155,44 @@ end
 
 local function format_minutes(minutes)
     if math.abs(minutes - math.floor(minutes + 0.5)) < 0.001 then
-        return string.format(tr(tr("%d мин", "%d min"), "%d min"), math.floor(minutes + 0.5))
+        return string.format(tr("%d мин", "%d min"), math.floor(minutes + 0.5))
     end
-    return string.format(tr(tr("%.1f мин", "%.1f min"), "%.1f min"), minutes)
+    return string.format(tr("%.1f мин", "%.1f min"), minutes)
 end
 
 local function cancel_sleep(show_message)
     sleep.generation = sleep.generation + 1
+    if sleep_timer then
+        sleep_timer:kill()
+    end
     if sleep.fading and sleep.saved_volume ~= nil then
         mp.set_property_number("volume", sleep.saved_volume)
     end
     sleep.active = false
+    sleep.preset_index = nil
     sleep.deadline = nil
     sleep.fading = false
     sleep.saved_volume = nil
     publish_sleep(false)
     if show_message then
-        show_osd(tr(tr("Сон-таймер: выкл", "Sleep timer: off"), "Sleep timer: off"))
+        show_osd(tr("Сон-таймер: выкл", "Sleep timer: off"))
     end
 end
 
-local function arm_sleep(seconds, minutes)
+local function arm_sleep(index)
+    local minutes = SLEEP_PRESETS[index]
+    local seconds = minutes * 60
     cancel_sleep(false)
     sleep.generation = sleep.generation + 1
     sleep.active = true
+    sleep.preset_index = index
     sleep.deadline = mp.get_time() + seconds
     sleep.fading = false
     sleep.saved_volume = nil
     publish_sleep(true)
-    local suffix = options.sleep_action == "quit" and tr(tr(", затем выход", ", then quit"), ", then quit") or ""
-    show_osd(tr(tr("Сон-таймер: ", "Sleep timer: "), "Sleep timer: ") .. format_minutes(minutes) .. suffix)
+    sleep_timer:resume()
+    local suffix = options.sleep_action == "quit" and tr(", затем выход", ", then quit") or ""
+    show_osd(tr("Сон-таймер: ", "Sleep timer: ") .. format_minutes(minutes) .. suffix)
 end
 
 local function finish_sleep(generation)
@@ -186,43 +200,42 @@ local function finish_sleep(generation)
         return
     end
     local saved = sleep.saved_volume
+    sleep_timer:kill()
+    -- A sleep pause takes ownership from minimize auto-pause; restoring the
+    -- window must not undo the timer. Pause before restoring faded volume.
+    auto_pause.paused_by_us = false
+    auto_pause.was_playing = false
+    mp.set_property_bool("pause", true)
     sleep.active = false
+    sleep.preset_index = nil
     sleep.deadline = nil
     sleep.fading = false
     sleep.saved_volume = nil
-    publish_sleep(true)
     if saved ~= nil then
         mp.set_property_number("volume", saved)
     end
+    publish_sleep(true)
 
     if tostring(options.sleep_action):lower() == "quit" then
         mp.msg.info("Sleep timer fired: quitting")
         mp.commandv("quit")
     else
-        mp.set_property_bool("pause", true)
         mp.msg.info("Sleep timer fired: paused")
-        show_osd(tr(tr("Сон-таймер: пауза", "Sleep timer: paused"), "Sleep timer: paused"))
+        show_osd(tr("Сон-таймер: пауза", "Sleep timer: paused"))
     end
 end
 
 local function cycle_sleep_timer()
-    local now = mp.get_time()
-
-    if sleep.active and sleep.deadline then
-        local remaining = math.max(0, sleep.deadline - now)
-        local threshold = remaining + 5
-        for _, minutes in ipairs(SLEEP_PRESETS) do
-            if minutes * 60 > threshold then
-                arm_sleep(minutes * 60, minutes)
-                return
-            end
+    if sleep.active then
+        local next_index = (sleep.preset_index or 0) + 1
+        if next_index <= #SLEEP_PRESETS then
+            arm_sleep(next_index)
+        else
+            cancel_sleep(true)
         end
-        cancel_sleep(true)
         return
     end
-
-    local first = SLEEP_PRESETS[1]
-    arm_sleep(first * 60, first)
+    arm_sleep(1)
 end
 
 local function sleep_tick()
@@ -258,11 +271,6 @@ end
 -- Опциональная авто-пауза при сворачивании окна
 -- ============================================================
 
-local auto_pause = {
-    paused_by_us = false,
-    was_playing = false,
-}
-
 local function set_auto_pause_from_minimize(minimized)
     if not options.pause_on_minimize then
         return
@@ -287,17 +295,18 @@ local function set_auto_pause_from_minimize(minimized)
     end
 end
 
-mp.observe_property("window-minimized", "native", function(_, value)
-    set_auto_pause_from_minimize(value == true)
-end)
-
-mp.observe_property("pause", "native", function(_, value)
-    -- Если пользователь сам снял паузу, не возвращаем её при разворачивании.
-    if value == false and auto_pause.paused_by_us then
-        auto_pause.paused_by_us = false
-        auto_pause.was_playing = false
-    end
-end)
+if options.pause_on_minimize then
+    mp.observe_property("window-minimized", "native", function(_, value)
+        set_auto_pause_from_minimize(value == true)
+    end)
+    mp.observe_property("pause", "native", function(_, value)
+        -- Если пользователь сам снял паузу, не возвращаем её при разворачивании.
+        if value == false and auto_pause.paused_by_us then
+            auto_pause.paused_by_us = false
+            auto_pause.was_playing = false
+        end
+    end)
+end
 
 -- ============================================================
 -- Клавиши и таймер
@@ -310,4 +319,5 @@ local sleep_key = trim(options.sleep_key)
 mp.add_key_binding(sleep_key ~= "" and sleep_key or nil, "comfort-sleep-timer", cycle_sleep_timer)
 
 publish_sleep(true)
-mp.add_periodic_timer(0.25, sleep_tick)
+sleep_timer = mp.add_periodic_timer(0.25, sleep_tick)
+sleep_timer:kill()
