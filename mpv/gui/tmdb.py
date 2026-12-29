@@ -27,6 +27,7 @@ import series_status
 import pick_cache
 import anime_titles
 import card_links
+import age_ratings
 from episode_metadata import clean_title as _clean_title, merge_ratings, omdb_rows
 from i18n import tr
 from config import parse_float, parse_int
@@ -306,6 +307,11 @@ class MetadataService:
         self._binding_revisions: dict[str, int] = {}
         self.last_error: str | None = None
         self.generation = 0  # растёт после каждого успешного обновления метаданных
+        # Lazy, typed public certificate lookups; construction never opens
+        # the cache DB or contacts TMDB. A lambda preserves the existing
+        # shared HTTP validation and test injection point.
+        self.age_ratings = age_ratings.AgeRatings(
+            self, lambda url, headers, timeout: http_json(url, headers, timeout=timeout))
 
     # ---------- кэш на диске ----------
 
@@ -1684,7 +1690,12 @@ class MetadataService:
 
     def _fetch_details(self, tmdb_id: int, token: str, category="tv", *, translations=False) -> dict[str, Any] | None:
         headers = {"Authorization": "Bearer " + token}
-        extra = "&append_to_response=translations" if translations else ""
+        # Certs can be captured from the existing title-details HTTP call,
+        # without an additional release_dates/content_ratings request for
+        # every scanned library item.
+        expansions = ["translations"] if translations else []
+        expansions.append("release_dates" if category == "movie" else "content_ratings")
+        extra = "&append_to_response=" + ",".join(expansions)
         for language in (["en-US"] if self.language == "en" else ["ru-RU", "en-US"]):
             url = f"{TMDB_BASE}/{category}/{tmdb_id}?language={language}"
             try:
@@ -1816,6 +1827,7 @@ class MetadataService:
             "tmdb_id": tmdb_id,
             "media_type": category,
             "japanese_animation": japanese_animation(genre_ids, details),
+            **age_ratings.details_fields(category, tmdb_id, details),
             "title": str(details.get("name") or details.get("original_name") or show.get("folder") or ""),
             "original_title": str(details.get("original_name") or ""),
             "overview": str(details.get("overview") or ""),
@@ -1835,10 +1847,15 @@ class MetadataService:
             "updated": int(time.time()),
             "source": source,
         }
+        old = self.cached(show) or {}
+        if old.get("tmdb_id") != tmdb_id:
+            old = {}
+        if "age_rating" not in result:
+            previous_age = age_ratings.metadata_record(old, category, tmdb_id)
+            if previous_age:
+                result.update(age_rating=previous_age[0], age_rating_region="RU",
+                              age_rating_checked_at=previous_age[1])
         if not movie:
-            old = self.cached(show) or {}
-            if old.get("tmdb_id") != tmdb_id:
-                old = {}
             if anime:
                 aliases, complete = anime_titles.translations(details, category, tmdb_id)
                 # A partial response should not erase a verified title. Retry
@@ -1959,6 +1976,7 @@ class MetadataService:
                 self._invalidate_requests()
                 self._pending_writes = 0
                 self._meta = {"version": 1, "shows": {}, "episode_ratings": {}}
+                self.age_ratings.clear()
             try:
                 shutil.rmtree(self.image_dir)
             except FileNotFoundError:

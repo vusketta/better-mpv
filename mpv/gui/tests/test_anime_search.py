@@ -80,7 +80,7 @@ class AnimeTitleTests(unittest.TestCase):
                 self.assertEqual(http.call_count, 1)
                 url = urlsplit(http.call_args.args[0])
                 self.assertEqual(url.path, "/3/tv/45")
-                self.assertEqual(parse_qs(url.query)["append_to_response"], ["translations"])
+                self.assertEqual(parse_qs(url.query)["append_to_response"], ["translations,content_ratings"])
             service = MetadataService({"control_dir": tmp})
             with patch("tmdb.http_json", side_effect=AssertionError("unexpected network")):
                 for ui in ("ru", "en"):

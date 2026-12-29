@@ -13,6 +13,7 @@ from config import APP_NAME, APP_VERSION, INTRO_DEFAULTS, parse_int
 from i18n import language, tr
 from progress_view import build_progress_model, fmt_human, fmt_time
 import card_links
+import age_ratings
 import series_status
 import spoilers
 from media import (
@@ -317,6 +318,16 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         japanese_animation = None
     anime_film = movie and japanese_animation is True
     catalog_kind = "anime" if anime_film else (show.get("kind") or "series")
+    provider_type = "movie" if movie else "tv"
+    provider_id = max(0, parse_int(meta.get("tmdb_id"), 0)) or card_links.pick_identity(show)
+    # GUI publication remains a cache-only read; never request individual
+    # age certificates, or open the recommendation DB, during library build.
+    age_cache = getattr(tmdb, "age_ratings", None)
+    if isinstance(age_cache, age_ratings.AgeRatings):
+        age_rating = age_cache.peek(provider_type, provider_id, meta)
+    else:
+        fact = age_ratings.metadata_record(meta, provider_type, provider_id)
+        age_rating = fact[0] if fact else None
     if movie:
         primary_label = tr('Смотреть')
         if progress:
@@ -383,6 +394,7 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "kind": show.get("kind") or "series",
         "catalogKind": catalog_kind,
         "japaneseAnimation": japanese_animation,
+        "ageRating": age_rating,
         "missing": missing,
         "offline": bool(show.get("offline")),
         "kindLabel": tr('Аниме-фильм') if anime_film else
