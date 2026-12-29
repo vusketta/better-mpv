@@ -100,6 +100,13 @@ def installed(profile, phase):
                     app.journal.sample(default_state(), None, "", now=now+9)
                     app.journal.flush()
                     app.markProgress(card["id"], str(first.with_name("S01E02.mkv")), 2, True)
+                    # Marking an episode starts an asynchronous library refresh.
+                    # Backup export is intentionally blocked until it finishes.
+                    from PySide6.QtTest import QTest
+                    deadline = time.monotonic() + 5
+                    while app.scanActive and time.monotonic() < deadline:
+                        QTest.qWait(20)
+                    assert not app.scanActive and not app.libraryError
                     assert app.exportBackup(str(profile / "original.json"))
                 data = app.journal.backup_data()
                 data.pop("created_at")
