@@ -111,4 +111,3 @@ class DetailLayoutTests(WindowTests):
         self.click(self.find("objectName", "open-episode-heatmap"))
         self.find("objectName", "episode-heatmap")
         self.click(self.find("objectName", "close-heatmap"))
-

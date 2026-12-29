@@ -314,4 +314,3 @@ Rectangle {
 
     ManualLinkDialog { id: picker }
 }
-
