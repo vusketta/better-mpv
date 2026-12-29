@@ -43,6 +43,7 @@ def make_bridge(tmp):
     app = ControlBridge(tmp, tmp, logger=logging.getLogger("offline"))
     app.settings["library_roots"] = []
     app.tmdb._token = lambda: ""
+    app.tmdb._omdb_key = lambda: ""
     app.tmdb.prefetch = lambda shows: False
     app.player_manager.try_reconnect = lambda: False
     return app
@@ -143,6 +144,11 @@ def large_test(tmp):
     import random
     app = make_bridge(tmp)
     try:
+        # Backup export must not consume ledger events before a catalog is
+        # installed. Initialize the real empty temporary catalog outside the
+        # timed operations; do not mock away the production safety check.
+        app._reload_library(True, True)
+        assert not app.scanActive and app._built is not None
         views = [dict(id=str(n), displayTitle=f"Show {n:05}", folder=f"Series {n:05}",
                       originalTitle=f"Original {n:05}", kind="series", kindLabel="Series",
                       added=n) for n in range(20000)]
