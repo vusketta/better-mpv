@@ -181,9 +181,14 @@ def read_art_bytes(source):
                 if len(data) > _ART_LIMIT:
                     _close_connection()
                 return data
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException) as exc:
             _close_connection()
-            if attempt or not reused:
+            # Retrying a real CDN timeout may double a stalled job's latency.
+            # Only recover a dropped, previously reusable connection.
+            if (attempt or not reused or not isinstance(exc, (
+                    BrokenPipeError, ConnectionResetError, ConnectionAbortedError,
+                    http.client.RemoteDisconnected, http.client.CannotSendRequest,
+                    http.client.NotConnected))):
                 return b""
     return b""
 
@@ -235,10 +240,13 @@ class PosterQueue:
         self.lock = threading.RLock()
         self.pending = OrderedDict()
         self.active = set()
+        self.primary_jobs = set()
+        self.finished = set()
         self.listeners = defaultdict(set)
         self.primary = []
         self.spec = []
         self.workers = 0
+        self.generation = 0
         self.closed = False
 
     def resolve(self, cards):
@@ -251,12 +259,15 @@ class PosterQueue:
                 continue
             card["posterSource"] = source
             path = self.service.image_dir / ("pick-w342-" + match[1])
-            card["poster"] = path.as_uri() if path.is_file() else ""
+            try:
+                card["poster"] = path.as_uri() if path.is_file() else ""
+            except (OSError, ValueError):
+                card["poster"] = ""
 
-    def schedule(self, cards, *, speculative=False):
+    def schedule(self, cards, *, speculative=False, generation=None):
         epoch = self.service.cache_epoch
         with self.lock:
-            if self.closed:
+            if self.closed or (generation is not None and generation != self.generation):
                 return
             if speculative:
                 self.spec = list(cards[:4])
@@ -267,7 +278,8 @@ class PosterQueue:
     def _schedule_locked(self, epoch):
         queue = OrderedDict()
         listeners = defaultdict(set)
-        for card in self.primary + self.spec:
+        primary_jobs = set()
+        for index, card in enumerate(self.primary + (self.spec if self.primary else [])):
             if not isinstance(card, dict) or card.get("poster"):
                 continue
             source = card.get("posterSource", "")
@@ -275,19 +287,30 @@ class PosterQueue:
                 continue
             job = epoch, source
             queue[job] = None
+            if index < len(self.primary):
+                primary_jobs.add(job)
             listeners[job].add(str(card.get("identity", "")))
         with self.lock:
             if self.closed:
                 return
-            self.pending = OrderedDict((j, None) for j in queue if j not in self.active)
+            self.primary_jobs = primary_jobs
+            # A progress update or speculative schedule must not re-download
+            # a failed thumbnail repeatedly during the same UI request.
+            self.finished.intersection_update(queue)
+            self.pending = OrderedDict((j, None) for j in queue
+                                       if j not in self.active and j not in self.finished)
             self.listeners = listeners
             for _ in range(min(len(self.pending), 3 - self.workers)):
                 self.workers += 1
                 threading.Thread(target=self._run, name="pick-art", daemon=True).start()
 
-    def cancel(self):
+    def cancel(self, generation=None):
         with self.lock:
+            if generation is not None:
+                self.generation = generation
             self.pending.clear()
+            self.primary_jobs.clear()
+            self.finished.clear()
             self.primary.clear()
             self.spec.clear()
             self.listeners.clear()
@@ -300,12 +323,19 @@ class PosterQueue:
     def _run(self):
         while True:
             with self.lock:
-                if not self.pending or self.closed:
+                # Speculation is never allowed to occupy all CDN workers.
+                # Reserve two slots so a newly requested shelf can render art
+                # even if a predictive thumbnail is slow or unreachable.
+                job = next((j for j in self.pending if j in self.primary_jobs), None)
+                if job is None and not (self.active - self.primary_jobs):
+                    job = next(iter(self.pending), None)
+                if job is None or self.closed:
                     self.workers -= 1
                     _close_connection()
                     return
-                (epoch, source), _ = self.pending.popitem(last=False)
-                self.active.add((epoch, source))
+                del self.pending[job]
+                epoch, source = job
+                self.active.add(job)
             try:
                 filename = "pick-w342-" + ART.fullmatch(source)[1]
                 path = self.service.image_dir / filename
@@ -321,6 +351,8 @@ class PosterQueue:
                 with self.lock:
                     self.active.discard((epoch, source))
                     targets = self.listeners.pop((epoch, source), ()) if not self.closed else ()
+                    if targets:
+                        self.finished.add((epoch, source))
             if ok and self.service.cache_epoch == epoch:
                 for key in targets:
                     try:

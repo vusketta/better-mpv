@@ -16,6 +16,7 @@ RECENT = 24
 MAX_DECKS = 9
 RESERVOIR = 160
 MAX_FETCH = 2
+CURSOR_WAIT = 4.2
 _PROVIDER = re.compile(r"https://www[.]themoviedb[.]org/(movie|tv)/([1-9][0-9]{0,15})")
 
 
@@ -248,9 +249,10 @@ class Deck:
 
 class Engine:
     """Bounded latest-wins workers with a per-source cursor and a warm candidate pool."""
-    def __init__(self, service, publish, poster_publish=None):
+    def __init__(self, service, publish, poster_publish=None, *, progress_publish=None):
         self.service = service
         self.publish = publish
+        self.progress_publish = progress_publish
         self.art = pick_cache.PosterQueue(service, poster_publish) if poster_publish else None
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
@@ -278,7 +280,7 @@ class Engine:
             self.pending.clear()
             self.changed.notify_all()
         if self.art:
-            self.art.cancel()
+            self.art.cancel(number)
 
     def close(self):
         with self.changed:
@@ -314,6 +316,8 @@ class Engine:
             if self.closed:
                 return
             self.latest = request.number
+            if self.art:
+                self.art.cancel(request.number)
             self.pending.clear()
             self.pending[lane] = request
             self.changed.notify_all()
@@ -352,7 +356,7 @@ class Engine:
                             preview, _, _ = self._build(request, warm=True, anticipated=cards)
                             if self.art and self.current(request):
                                 self.art.resolve(preview)
-                                self.art.schedule(preview, speculative=True)
+                                self.art.schedule(preview, speculative=True, generation=request.number)
                         except Exception:
                             pass
         finally:
@@ -367,6 +371,16 @@ class Engine:
                     self.running[lane] = count + 1
                     threading.Thread(target=self._run, args=(lane,), daemon=True,
                                      name="picks-online" if lane else "picks-local").start()
+
+    def _emit_partial(self, req, cards):
+        """Publish only a stable prefix; resolve art on copies, not the selection."""
+        if self.progress_publish is None or not cards or not self.current(req):
+            return
+        preview = [dict(card) for card in cards]
+        if self.art:
+            self.art.resolve(preview)
+        if self.current(req):
+            self.progress_publish(req.number, preview)
 
     def _deck(self, req, favorite, learned):
         preferred = sorted(favorite, key=lambda g: (-learned.get(g, 0), g))[:3]
@@ -414,6 +428,7 @@ class Engine:
     def _step(self, req, deck, seeds, warm):
         """Reserve one cursor; stale/cancelled responses cannot change UI impressions."""
         with self.changed:
+            deadline = time.monotonic() + CURSOR_WAIT
             while self.current(req) and deck.key[2] == self.service.cache_epoch:
                 now = time.monotonic()
                 claim = next((v for v in deck.sources if v[2] <= now), None)
@@ -423,7 +438,10 @@ class Engine:
                     deck.busy.add(source)
                     break
                 if deck.busy and not warm:
-                    self.changed.wait(.10)
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        return False
+                    self.changed.wait(min(.10, remaining))
                     continue
                 if deck.sources:
                     raise RuntimeError("Provider temporarily unavailable")
@@ -472,6 +490,25 @@ class Engine:
             return not carry or pick_cache.Impressions.fingerprint(identity(row)) not in carry
 
         more = False
+        selected = []
+
+        def select(available, *, fresh_only=False):
+            remaining = BATCH - len(selected)
+            if remaining <= 0:
+                return
+            seed = self.epoch ^ len(seen)
+            selected_ids = {c['identity'] for c in selected}
+            candidates = [r for r in available if identity(r) not in selected_ids]
+            fresh = [r for r in candidates if not_recent(r)]
+            selected.extend(choose(fresh, favorite, learned, recent, selected_ids, seed,
+                                   limit=remaining))
+            # Previous launches are a soft preference, not a reason to leave
+            # otherwise usable slots empty once foreground refill is finished.
+            if not fresh_only and len(selected) < BATCH:
+                selected_ids.update(c['identity'] for c in selected)
+                selected.extend(choose(candidates, favorite, learned, recent, selected_ids, seed,
+                                       limit=BATCH - len(selected)))
+
         if not req.external:
             local = [r for r in req.views if r.get("kind") == req.kind]
             expanded = expand_local_seen(local, seen)
@@ -500,12 +537,19 @@ class Engine:
                     more = bool(deck.sources or deck.busy)
                     calls = deck.calls
                 available = unique_candidates(rows, hidden, excluded)
-                # First foreground batch returns immediately when even a partial
-                # result exists. Warm reserve is independent of the UI page token.
+                # A partially filtered provider page is not a complete shelf.
+                # Emit fresh cards now while bounded foreground refill continues;
+                # the final result preserves that prefix, even after a failure.
+                fresh_count = sum(map(not_recent, available))
                 if (not self.current(req) or not more or i == (1 if warm else MAX_FETCH)
-                        or (not warm and any(map(not_recent, available)))
-                        or (warm and calls > 1 and sum(map(not_recent, available)) >= BATCH * 3)):
+                        or (not warm and fresh_count >= BATCH)
+                        or (warm and calls > 1 and fresh_count >= BATCH * 3)):
                     break
+                if not warm and self.progress_publish and fresh_count:
+                    before = len(selected)
+                    select(available, fresh_only=True)
+                    if len(selected) > before:
+                        self._emit_partial(req, selected)
                 try:
                     if not self._step(req, deck, seeds, warm):
                         break
@@ -527,9 +571,8 @@ class Engine:
                 raise failure
         # Unlike strict in-session suppression, previous runs only demote
         # impressions: a tiny finite library can still be browsed on restart.
-        fresh = [r for r in available if not_recent(r)] if carry else available
-        cards = choose(fresh or available, favorite, learned, recent, set(), self.epoch ^ len(seen))
-        return cards, "", req.page + 1 if more or len(available) > len(cards) else 0
+        select(available)
+        return selected, "", req.page + 1 if more or len(available) > len(selected) else 0
 
     def accepted(self, request, cards, *, refresh=False):
         """Only delivered titles are impressions. Refresh is not a history reset."""

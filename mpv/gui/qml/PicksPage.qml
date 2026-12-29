@@ -22,6 +22,7 @@ Item {
     property int requestedPage: 1
     property int nextPage: 0
     property bool loading: true
+    property int progressRequest: -1
     property bool exhausted: false
     property bool emptyPage: false
     readonly property bool canReplay: cards.length > 0 && scopeReady && !forward.length && exhausted && !failed
@@ -113,21 +114,11 @@ Item {
     Component.onDestruction: app.cancelPicks()
     Connections {
         target: app
-        function onPicksReady(number, rows, error, followingPage) {
-            if (number !== picks.request) return
-            picks.loading = false
-            if (error) {
-                // A fresh profile with no TMDB credentials is useful locally.
-                // A user-selected online source always explains the failure.
-                if (picks.autoSource && picks.external && error === picks.tr('Токен TMDB не найден')) {
-                    picks.switchSource(false, picks.kind)
-                    return
-                }
-                picks.errorText = error
+        function showIncoming(number, incoming) {
+            if (picks.progressRequest === number) {
+                picks.cards = incoming
                 return
             }
-            picks.autoSource = false
-            const incoming = picks.visibleRows(rows)
             if (!picks.scopeReady) {
                 picks.history = []
                 picks.forward = []
@@ -139,11 +130,36 @@ Item {
                 picks.cards = incoming
             }
             picks.shownScope = picks.scope
+            if (incoming.length) scroller.contentY = 0
+        }
+        function onPicksProgress(number, rows) {
+            if (number !== picks.request || !picks.loading) return
+            showIncoming(number, picks.visibleRows(rows))
+            picks.progressRequest = number
+            picks.exhausted = false
+            picks.emptyPage = false
+        }
+        function onPicksReady(number, rows, error, followingPage) {
+            if (number !== picks.request) return
+            if (error) {
+                picks.loading = false
+                // A fresh profile with no TMDB credentials is useful locally.
+                // A user-selected online source always explains the failure.
+                if (picks.autoSource && picks.external && error === picks.tr('Токен TMDB не найден')) {
+                    picks.switchSource(false, picks.kind)
+                    return
+                }
+                picks.errorText = error
+                return
+            }
+            picks.autoSource = false
+            const incoming = picks.visibleRows(rows)
+            showIncoming(number, incoming)
             picks.nextPage = followingPage
             picks.emptyPage = !incoming.length && followingPage > 0
             picks.exhausted = !followingPage && (incoming.length > 0 || app.hasSeenPicks(picks.external, picks.kind))
             picks.errorText = ''
-            if (incoming.length) scroller.contentY = 0
+            picks.loading = false
         }
         function onPickPosterReady(identity, source, localUrl) {
             if (!identity || !source || !localUrl) return
@@ -377,7 +393,7 @@ Item {
                         Math.floor((usableWidth - (capacity - 1) * columnSpacing) / capacity)))
                     // Size from available space, not count; hiding just one
                     // item must not make all other posters jump in size.
-                    readonly property int cardCount: picks.cards.length || (picks.loading ? 8 : 0)
+                    readonly property int cardCount: Math.max(picks.cards.length, picks.loading ? 8 : 0)
                     readonly property int rowCount: Math.ceil(cardCount / capacity)
                     readonly property int baseColumns: rowCount ? Math.floor(cardCount / rowCount) : 0
                     readonly property int extra: rowCount ? cardCount % rowCount : 0

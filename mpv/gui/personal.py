@@ -34,6 +34,8 @@ class PersonalBridge(QObject):
 
     picksReady = Signal(int, "QVariantList", str, int)
     _picksResult = Signal(int, object, str, int)
+    picksProgress = Signal(int, "QVariantList")
+    _picksProgress = Signal(int, object)
     pickPosterReady = Signal(str, str, str)
     _pickArtResult = Signal(int, str, str, str)
 
@@ -162,7 +164,7 @@ class PersonalBridge(QObject):
     def warmPickPosters(self, cards):
         engine = self._picks_engine
         if engine is not None and engine.art and not self._closing and self.features["online"]:
-            engine.art.schedule(cards)
+            engine.art.schedule(cards, generation=self._pick_request)
 
     @Slot(int, str, str, str)
     def _finish_pick_art(self, epoch, key, source, url):
@@ -177,7 +179,8 @@ class PersonalBridge(QObject):
         if self._closing or kind not in ("series", "anime", "movie"):
             return number
         if self._picks_engine is None:
-            self._picks_engine = picks.Engine(self.tmdb, self._picksResult.emit, self._pickArtResult.emit)
+            self._picks_engine = picks.Engine(self.tmdb, self._picksResult.emit, self._pickArtResult.emit,
+                                              progress_publish=self._picksProgress.emit)
         # _publish_views replaces whole snapshots. No SQLite or full list
         # traversal in this UI slot (including when TMDB is unavailable).
         now = time.monotonic()
@@ -189,8 +192,28 @@ class PersonalBridge(QObject):
                                 tuple(self.favoriteGenres), tuple(self.journal.options.get("hiddenPicks", [])),
                                 frozenset(self._pick_added), max(1, page), self.tmdb.cache_epoch)
         self._pick_snapshot = request
+        self._pick_delivered = set()
         self._picks_engine.submit(request)
         return number
+
+    def _accept_pick_delta(self, request, cards):
+        # Progressive and final messages contain the same stable prefix.
+        # Record cards actually delivered to the UI exactly once per request.
+        delta = [card for card in cards if card["identity"] not in self._pick_delivered]
+        if delta:
+            self._picks_engine.accepted(request, delta, refresh=request.page == 1)
+            self._pick_delivered.update(card["identity"] for card in delta)
+
+    @Slot(int, object)
+    def _finish_pick_progress(self, number, cards):
+        request = self._pick_snapshot
+        if (self._closing or request is None or number != self._pick_request
+                or not self._picks_engine.current(request)):
+            return
+        self._accept_pick_delta(request, cards)
+        self.picksProgress.emit(number, cards)
+        if request.external and number == self._pick_request:
+            self.warmPickPosters(cards)
 
     @Slot(int, object, str, int)
     def _finish_picks(self, number, cards, error, next_page):
@@ -199,7 +222,7 @@ class PersonalBridge(QObject):
                 or not self._picks_engine.current(request)):
             return
         if not error:
-            self._picks_engine.accepted(request, cards, refresh=request.page == 1)
+            self._accept_pick_delta(request, cards)
         self.picksReady.emit(number, cards, tr(error) if error else "", next_page)
         if request.external and number == self._pick_request and cards:
             self.warmPickPosters(cards)
@@ -207,9 +230,11 @@ class PersonalBridge(QObject):
     def _init_personal(self):
         self._pick_request = 0
         self._pick_snapshot = None
+        self._pick_delivered = set()
         self._pick_added = {}
         self._picks_engine = None
         self._picksResult.connect(self._finish_picks, Qt.QueuedConnection)
+        self._picksProgress.connect(self._finish_pick_progress, Qt.QueuedConnection)
         self._pickArtResult.connect(self._finish_pick_art, Qt.QueuedConnection)
         self.journal = Journal(self.settings["control_dir"], self.settings.get("watch_time_file"))
         self.library.journal = self.journal
