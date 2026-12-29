@@ -9,7 +9,7 @@ import threading
 import time
 
 import card_links
-from tmdb import MissingPickToken, genre_key
+from tmdb import MissingPickToken, genre_key, pick_overview
 
 BATCH = 8
 RECENT = 24
@@ -101,6 +101,7 @@ def make_card(item):
     _, _, key, row, rating, reason, genre = item
     return dict(identity=key, key=row.get("id", ""), linkedKey=row.get("linkedId", ""),
                 title=row.get("displayTitle", ""),
+                overview=pick_overview(row.get("overview")),
                 kind=row.get("kind", ""), year=row.get("yearText", ""),
                 genres=" · ".join(row.get("genres") or ()), url=row.get("url", ""),
                 poster=row.get("posterUrl", ""), rating=f"{rating:.1f}" if 0 < rating <= 10 else "",

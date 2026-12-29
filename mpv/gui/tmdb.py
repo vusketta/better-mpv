@@ -86,6 +86,14 @@ class MissingPickToken(ProviderError):
     pass
 
 
+def pick_overview(value: Any) -> str:
+    """Bound and normalize an already available title synopsis for a card."""
+    if not isinstance(value, str):
+        return ""
+    clean = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value[:2000]).split())
+    return clean if len(clean) <= 700 else clean[:699].rstrip() + "…"
+
+
 def normalize_title(value: Any) -> str:
     text = str(value or "").lower().replace("ё", "е")
     text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
@@ -686,6 +694,7 @@ class MetadataService:
                 continue
             image = row.get("poster_path") or ""
             cards.append(dict(displayTitle=title[:250], genres=[names[g] for g in tags if type(g) is int and g in names],
+                              overview=pick_overview(row.get("overview")),
                               yearText=str(row.get("release_date") or row.get("first_air_date") or "")[:4],
                               rating=max(0., min(10., parse_float(row.get("vote_average"), 0.))),
                               votes=max(0, parse_int(row.get("vote_count"), 0)),
