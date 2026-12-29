@@ -299,6 +299,7 @@ class Request:
     page: int
     cache_epoch: int | None = None
     skipped: dict = field(default_factory=dict)
+    limit: int = BATCH
 
 
 def seed_titles(req, salt):
@@ -436,7 +437,8 @@ class Engine:
                         self.publish(request.number, cards, error, nxt)
                     except RuntimeError:
                         return
-                    if lane and nxt and cards and not error and self.current(request):
+                    if (lane and request.limit >= BATCH and nxt and cards and not error
+                            and self.current(request)):
                         # One speculative fetch *after* emission. A newer filter can
                         # use the second slot while this network call is in flight.
                         try:
@@ -593,9 +595,12 @@ class Engine:
 
         more = False
         selected = []
+        # Warm previews prepare the next normal page, even after a one-slot
+        # replacement. Foreground only accepts as many as are actually shown.
+        target = BATCH if warm else max(1, min(BATCH, req.limit))
 
         def select(available, *, fresh_only=False):
-            remaining = BATCH - len(selected)
+            remaining = target - len(selected)
             if remaining <= 0:
                 return
             seed = self.epoch ^ len(seen)
@@ -639,7 +644,7 @@ class Engine:
                 # the final result preserves that prefix, even after a failure.
                 fresh_count = sum(map(not_recent, available))
                 if (not self.current(req) or not more or i == (1 if warm else MAX_FETCH)
-                        or (not warm and fresh_count >= BATCH)
+                        or (not warm and fresh_count >= target)
                         or (warm and calls > 1 and fresh_count >= BATCH * 3)):
                     break
                 if not warm and self.progress_publish and fresh_count:

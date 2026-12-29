@@ -228,7 +228,8 @@ class PersonalBridge(QObject):
 
     @Slot(bool, str, result=int)
     @Slot(bool, str, int, result=int)
-    def requestPicks(self, external, kind, page=1):
+    @Slot(bool, str, int, int, result=int)
+    def requestPicks(self, external, kind, page=1, limit=picks.BATCH):
         self._pick_request += 1
         number = self._pick_request
         if self._closing or kind not in ("series", "anime", "movie"):
@@ -246,7 +247,8 @@ class PersonalBridge(QObject):
                                 self._all_views, self.journal.options.get("myRatings", {}),
                                 tuple(self.favoriteGenres), tuple(self.journal.options.get("hiddenPicks", [])),
                                 frozenset(self._pick_added), max(1, page), self.tmdb.cache_epoch,
-                                skipped=self.journal.options.get(feedback.SKIP_OPTION, {}))
+                                skipped=self.journal.options.get(feedback.SKIP_OPTION, {}),
+                                limit=max(1, min(picks.BATCH, limit)))
         self._pick_snapshot = request
         self._pick_delivered = set()
         self._picks_engine.submit(request)

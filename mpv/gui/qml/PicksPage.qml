@@ -28,20 +28,37 @@ Item {
     property bool emptyPage: false
     readonly property bool canReplay: cards.length > 0 && scopeReady && !forward.length && exhausted && !failed
     property bool replaceHistory: true
+    property bool replacing: false
+    property bool refillAfterLoad: false
+    readonly property int batchSize: 8
     property string errorText: ''
     readonly property bool failed: errorText !== ''
     readonly property int columns: shelf.capacity
     function tr(s) { return app.translations[s] || s }
     readonly property var previewEntry: shelf.previewEntry
 
-    function requestBatch(page, replace) {
+    function requestBatch(page, replace, replacementLimit) {
         request = -1
+        retainedArt.stop()
         app.cancelPicks()
         requestedPage = page
         replaceHistory = replace
+        replacing = !!replacementLimit
+        refillAfterLoad = false
         loading = true
         errorText = ''
-        request = app.requestPicks(external, kind, page)
+        request = app.requestPicks(external, kind, page, replacing ? replacementLimit : batchSize)
+        // The retained cards still need their own artwork; cancellation of a
+        // previous request must not strand their pending CDN jobs.
+        if (replacing) app.warmPickPosters(cards)
+    }
+    function refill(page) {
+        if (!scopeReady || !page || cards.length >= batchSize) return
+        requestBatch(page, false, batchSize - cards.length)
+    }
+    function retry() {
+        if (replacing) refill(requestedPage)
+        else requestBatch(requestedPage, replaceHistory)
     }
     function refresh() { requestBatch(1, true) }
     function skipAndRefresh() {
@@ -98,10 +115,16 @@ Item {
         if (!row || !scopeReady) return
         if (soft) softSuppressed.add(row.identity)
         else suppressed.add(row.identity)
-        cards = visibleRows(cards)
+        const wasLoading = loading
+        const remaining = visibleRows(cards)
+        // Keep skeleton slots in place until any replacement arrives. Do not
+        // turn a single dismissal into a new shelf or erase prior history.
+        if (!wasLoading && nextPage && remaining.length < batchSize) loading = true
+        cards = remaining
         history = history.map(visibleRows).filter(batch => batch.length)
         forward = forward.map(visibleRows).filter(batch => batch.length)
-        if (!cards.length && !loading && (nextPage || forward.length)) next()
+        if (wasLoading) refillAfterLoad = true
+        else if (nextPage) refill(nextPage)
     }
     function add(row, watched, bookmark) {
         if (!row || !scopeReady) return
@@ -117,6 +140,16 @@ Item {
         }
     }
 
+    Timer {
+        id: retainedArt
+        interval: 0
+        repeat: false
+        property int generation: -1
+        onTriggered: {
+            if (generation === picks.request && picks.scopeReady)
+                app.warmPickPosters(picks.cards)
+        }
+    }
     RatingDialog { id: rating }
     Component.onCompleted: {
         const saved = picks.Window.window ? picks.Window.window.picksState : null
@@ -129,6 +162,22 @@ Item {
     Connections {
         target: app
         function showIncoming(number, incoming) {
+            if (picks.replacing) {
+                // Both progress and final messages include a stable prefix.
+                // Keep all retained cards and append only distinct arrivals.
+                const ids = new Set(picks.cards.map(row => row.identity))
+                const additions = incoming.filter(row => {
+                    if (ids.has(row.identity)) return false
+                    ids.add(row.identity)
+                    return true
+                })
+                picks.cards = picks.cards.concat(additions).slice(0, picks.batchSize)
+                // The bridge schedules metadata's incoming block just after
+                // this signal. Replace it with the whole current visible set.
+                retainedArt.generation = number
+                retainedArt.restart()
+                return
+            }
             if (picks.progressRequest === number) {
                 picks.cards = incoming
                 return
@@ -174,6 +223,12 @@ Item {
             picks.exhausted = !followingPage && (incoming.length > 0 || app.hasSeenPicks(picks.external, picks.kind))
             picks.errorText = ''
             picks.loading = false
+            // A dismissal during an in-flight batch may have freed another
+            // slot. Allow one follow-up refill for that explicit action only.
+            const refill = picks.refillAfterLoad
+            picks.refillAfterLoad = false
+            if (refill && followingPage && picks.cards.length < picks.batchSize)
+                picks.refill(followingPage)
         }
         function onPickPosterReady(identity, source, localUrl) {
             if (!identity || !source || !localUrl) return
@@ -350,7 +405,7 @@ Item {
                 objectName: 'picks-retry'
                 visible: picks.failed && picks.cards.length > 0
                 implicitHeight: 36; text: picks.tr('Повторить')
-                onClicked: picks.requestBatch(picks.requestedPage, picks.replaceHistory)
+                onClicked: picks.retry()
             }
         }
         Item {
@@ -415,7 +470,7 @@ Item {
                         Math.floor((usableWidth - (capacity - 1) * columnSpacing) / capacity)))
                     // Size from available space, not count; hiding just one
                     // item must not make all other posters jump in size.
-                    readonly property int cardCount: Math.max(picks.cards.length, picks.loading ? 8 : 0)
+                    readonly property int cardCount: Math.max(picks.cards.length, picks.loading ? picks.batchSize : 0)
                     readonly property int rowCount: Math.ceil(cardCount / capacity)
                     readonly property int baseColumns: rowCount ? Math.floor(cardCount / rowCount) : 0
                     readonly property int extra: rowCount ? cardCount % rowCount : 0
@@ -526,7 +581,7 @@ Item {
                         objectName: 'picks-empty-retry'
                         visible: picks.failed || picks.exhausted || picks.emptyPage
                         text: picks.tr(picks.failed ? 'Повторить' : picks.emptyPage ? 'Показать ещё' : 'Показать заново')
-                        onClicked: picks.failed ? picks.requestBatch(picks.requestedPage, picks.replaceHistory)
+                        onClicked: picks.failed ? picks.retry()
                                                 : picks.emptyPage ? picks.next() : picks.restart()
                     }
                     UiButton {

@@ -2,6 +2,9 @@
 import threading
 from unittest.mock import patch
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
 from picks import BATCH
 from test_pick_cache import remote
 from ui_fixture import WindowTests, walk
@@ -35,7 +38,7 @@ class PickLoadingUiTests(WindowTests):
             with patch.object(self.app.tmdb, 'discover_picks', side_effect=discover), \
                     patch('pick_cache.download_art', side_effect=art):
                 self.app.navigate('picks')
-                self.wait_for(lambda: len(self.shelf().property('cards').toVariant()) == 3)
+                self.wait_for(lambda: len(self.cards()) == 3)
                 self.assertTrue(started.wait(1))
                 self.assertTrue(art_started.wait(1))
                 self.assertTrue(self.shelf().property('loading'))
@@ -47,11 +50,11 @@ class PickLoadingUiTests(WindowTests):
                 prefix = titles[:3]
                 release.set()
                 self.wait_for(lambda: not self.shelf().property('loading'))
-                self.assertEqual(len(self.shelf().property('cards').toVariant()), BATCH)
+                self.assertEqual(len(self.cards()), BATCH)
                 self.assertTrue(buttons[0].hasActiveFocus())
                 self.assertEqual([v.property('text') for v in walk(self.window.contentItem())
                                   if v.objectName() == 'pick-title'][:3], prefix)
-                self.assertEqual(len(self.shelf().property('history').toVariant()), 0)
+                self.assertEqual(len(self.variant('history')), 0)
                 engine = self.app._picks_engine
                 self.assertEqual(len(engine.seen[(True, 'series')]), BATCH)
                 self.assertEqual(len(engine.impressions.recent[(True, 'series')]), BATCH)
@@ -64,3 +67,122 @@ class PickLoadingUiTests(WindowTests):
             if self.app._picks_engine:
                 self.app._picks_engine.close()
                 self.wait_for(lambda: not self.app._picks_engine.running and not self.app._picks_engine.art.workers)
+
+    def variant(self, name):
+        value = self.shelf().property(name)
+        return value if isinstance(value, list) else value.toVariant()
+
+    def cards(self):
+        return self.variant('cards')
+
+    def dismiss_last(self):
+        more = [v for v in walk(self.window.contentItem()) if v.objectName() == 'pick-more'][-1]
+        more.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key_Space)
+        hide = self.find('objectName', 'pick-hidden')
+        hide.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key_Space)
+
+    def test_local_dismiss_refills_only_missing_slot_and_stops_at_exhaustion(self):
+        sample = self.app._all_views[0]
+        self.app._all_views = [
+            dict(sample, kind='series', id='refill-' + str(i), linkedId='', watchedCount=0,
+                 manualWatched=False, genres=['Drama'], yearText='2024', posterUrl='',
+                 displayTitle='Replacement ' + str(i))
+            for i in range(10)
+        ]
+        self.app._by_id = {row["id"]: row for row in self.app._all_views}
+        self.window.setProperty('picksState', {'external': False, 'kind': 'series'})
+        self.app.navigate('picks')
+        self.wait_for(lambda: not self.shelf().property('loading'))
+        shown = {r['identity'] for r in self.cards()}
+        engine = self.app._picks_engine
+        for expected in (8, 8, 7):
+            old = [r['identity'] for r in self.cards()]
+            request_number = self.app._pick_request
+            self.dismiss_last()
+            self.wait_for(lambda: not self.shelf().property('loading'))
+            ids = [r['identity'] for r in self.cards()]
+            self.assertEqual(len(ids), expected)
+            self.assertEqual(ids[:7], old[:-1])
+            self.assertNotIn(old[-1], ids)
+            self.assertEqual(len(self.variant('history')), 0)
+            if expected == 8:
+                self.assertGreater(self.app._pick_request, request_number)
+                self.assertEqual(self.app._pick_snapshot.limit, 1)
+                self.assertNotIn(ids[-1], shown)
+                shown.add(ids[-1])
+            else:
+                self.assertEqual(self.app._pick_request, request_number)
+        self.assertEqual(len(engine.seen[(False, 'series')]), 10)
+        self.assertEqual(self.shelf().property('nextPage'), 0)
+
+    def test_dismiss_during_progress_refills_once_without_duplicate_or_extra_network(self):
+        started, release = (threading.Event() for _ in range(2))
+        calls = []
+        self.app._all_views = []
+        self.app._by_id = {}
+        self.window.setProperty('picksState', {'external': True, 'kind': 'series'})
+
+        def discover(*args, page, **kwargs):
+            calls.append(page)
+            if page == 1:
+                return [remote(i, poster=False) for i in range(1, 4)], 2
+            started.set()
+            release.wait(4)
+            return [remote(i, poster=False) for i in range(4, 14)], 0
+
+        try:
+            with patch.object(self.app.tmdb, 'discover_picks', side_effect=discover):
+                self.app.navigate('picks')
+                self.wait_for(lambda: len(self.cards()) == 3)
+                self.assertTrue(started.wait(1))
+                old = [r['identity'] for r in self.cards()]
+                self.dismiss_last()
+                self.assertTrue(self.shelf().property('loading'))
+                self.assertEqual(len(self.cards()), 2)
+                release.set()
+                self.wait_for(lambda: not self.shelf().property('loading'))
+                ids = [r['identity'] for r in self.cards()]
+                self.assertEqual(len(ids), BATCH)
+                self.assertEqual(ids[:2], old[:-1])
+                self.assertNotIn(old[-1], ids)
+                self.assertEqual(len(set(ids)), BATCH)
+                self.assertEqual(len(self.variant('history')), 0)
+                self.assertEqual(self.app._pick_snapshot.limit, 1)
+                self.assertEqual(calls, [1, 2])
+                self.assertEqual(len(self.app._picks_engine.seen[(True, 'series')]), 9)
+        finally:
+            release.set()
+            if self.app._picks_engine:
+                self.app._picks_engine.close()
+                self.wait_for(lambda: not self.app._picks_engine.running)
+
+    def test_refill_with_filtered_provider_pages_stops_at_budget(self):
+        calls = []
+        rows = [remote(i, poster=False) for i in range(1, 9)]
+        self.app._all_views = []
+        self.app._by_id = {}
+        self.window.setProperty('picksState', {'external': True, 'kind': 'series'})
+
+        def discover(*args, page, **kwargs):
+            calls.append(page)
+            return rows, page + 1
+
+        with patch.object(self.app.tmdb, 'discover_picks', side_effect=discover):
+            self.app.navigate('picks')
+            self.wait_for(lambda: not self.shelf().property('loading'))
+            self.wait_for(lambda: not self.app._picks_engine.running)
+            before = len(calls)
+            old = [r['identity'] for r in self.cards()]
+            self.dismiss_last()
+            self.wait_for(lambda: not self.shelf().property('loading'))
+            self.wait_for(lambda: not self.app._picks_engine.running)
+            number = self.app._pick_request
+            QTest.qWait(100)
+            self.assertEqual(self.app._pick_request, number)
+            self.assertLessEqual(len(calls) - before, 2)
+            self.assertEqual([r['identity'] for r in self.cards()], old[:-1])
+            self.assertTrue(self.shelf().property('emptyPage'))
+            self.assertGreater(self.shelf().property('nextPage'), 0)
+            self.assertEqual(len(self.app._picks_engine.seen[(True, 'series')]), BATCH)
