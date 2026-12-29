@@ -23,6 +23,7 @@ ApplicationWindow {
     function tr(source) { return trMap[source] || source }
 
     readonly property var bookmarks: app.watchlist
+    readonly property var themeColors: app.theme.colors
     // Resolve the whole priority map once for pages that show those controls.
     // The regular library and recommendations do not use priorities.
     readonly property var bookmarkPriorities: app.page === 'watchlist' || app.page === 'show'
@@ -200,8 +201,9 @@ ApplicationWindow {
     readonly property bool compactSidebar: !sidebarExpanded || width < 1240
     readonly property int sideWidth: compactSidebar ? 72 : 268
     readonly property int sideGap: 20
-    readonly property var pageComponent: {
-        switch (app.page) {
+    readonly property var pageComponent: componentFor(app.page)
+    function componentFor(page) {
+        switch (page) {
         case 'continue': return home
         case 'settings': return settingsPage
         case 'storage': return storage
@@ -312,11 +314,23 @@ ApplicationWindow {
             Layout.preferredHeight: win.height < 760 ? 112 : 130
         }
 
-        Loader {
-            id: pages
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            sourceComponent: win.pageComponent
+            // Only keep the grid while its detail page is open.
+            Loader {
+                anchors.fill: parent
+                active: win.pageComponent === library ||
+                        (win.pageComponent === show && win.componentFor(app.navSection) === library)
+                visible: win.pageComponent === library
+                enabled: visible
+                sourceComponent: library
+            }
+            Loader {
+                id: pages
+                anchors.fill: parent
+                sourceComponent: win.pageComponent === library ? null : win.pageComponent
+            }
         }
     }
 

@@ -30,8 +30,8 @@ def contrast(first: str, second: str) -> float:
 
 
 def colour_keys() -> set[str]:
-    """Tokens referenced from QML as app.theme.colors.<key>."""
-    pattern = re.compile(r"app\.theme\.colors\.([A-Za-z_][A-Za-z0-9_]*)")
+    """Include the window's cached palette as well as direct backend reads."""
+    pattern = re.compile(r"(?:app\.theme\.colors|win\.themeColors)\.([A-Za-z_][A-Za-z0-9_]*)")
     keys: set[str] = set()
     for path in QML.rglob("*.qml"):
         keys.update(pattern.findall(path.read_text(encoding="utf-8")))

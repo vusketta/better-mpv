@@ -12,7 +12,7 @@ Text {
     font.pixelSize: Math.max(8, Math.round(root.size))
     font.preferShaping: true
     text: iconFamily ? glyph : ''
-    color: app.theme.colors.ink
+    color: win.themeColors.ink
     horizontalAlignment: Text.AlignHCenter
     verticalAlignment: Text.AlignVCenter
     renderType: Text.QtRendering

@@ -927,6 +927,54 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.messages[-1], "success")
         self.assertFalse(path.exists())
 
+    def test_position_update_reuses_other_episodes_and_limits_notifications(self):
+        app = self.app
+        first = self.add()
+        second = self.add(name="S01E02.mkv")
+        self.add("Beta")
+        self.progress(first, 20)
+        app._reload_library(True, True)
+        key = app.latestCard["id"]
+        app.openShow(key)
+        self.assertNotIn("seasons", app._by_id[key])
+        previous = app.selectedShow["seasons"][0]["episodes"]
+        notifications = []
+        app.calendarChanged.connect(lambda: notifications.append("calendar"))
+        app.selectedShowChanged.connect(lambda: notifications.append("detail"))
+        self.progress(first, 40)
+        with patch.object(vm, "build_episode_view", wraps=vm.build_episode_view) as build:
+            app._reload_library()
+            self.assertEqual(build.call_count, 1)
+        current = app.selectedShow["seasons"][0]["episodes"]
+        self.assertIs(current[1], previous[1])
+        self.assertNotEqual(current[0]["progressText"], previous[0]["progressText"])
+        self.assertEqual(notifications, ["detail"])
+        app.openShow(app.libraryCard(1)["id"])
+        notifications.clear()
+        self.progress(second, 40)
+        app._reload_library()
+        self.assertEqual(notifications, ["calendar"])
+        self.progress(second, 100)
+        app._reload_library()
+        self.assertEqual(notifications, ["calendar", "calendar"])
+        app.openShow(key)
+        self.assertTrue(app.selectedShow["seasons"][0]["episodes"][1]["finished"])
+
+    def test_incremental_folder_change_drops_stale_path_and_preserves_other_title(self):
+        old = self.add()
+        self.add("Beta")
+        app = self.app
+        app._reload_library(True, True)
+        other = app._library_views[1]
+        renamed = old.rename(old.with_name("Renamed S01E01.mkv"))
+        app.library.expire_scan()
+        app._reload_library()
+        self.assertIs(app._library_views[1], other)
+        self.assertIn(media.normalize_key(renamed), app._episode_index)
+        self.assertNotIn(media.normalize_key(old), app._episode_index)
+        app._reload_library(True)
+        self.assertIsNot(app._library_views[1], other)
+
     def test_progress_refresh_is_incremental(self):
         path = self.add()
         self.add("Beta")

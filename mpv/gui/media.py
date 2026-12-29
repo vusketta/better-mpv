@@ -1111,14 +1111,16 @@ class MediaLibrary:
         return show
 
     def _build_snapshot(self, raw: dict[str, Any], force_scan: bool) -> dict[str, Any]:
-        # Снимки доступны только для чтения. После нового обхода каталогов
-        # ссылки на старые серии и их индексы не используются.
+        # Incremental scans preserve the source objects of unchanged folders.
+        # A forced scan must invalidate all progress projections.
         if self._indexed_shows is not raw["shows"] or force_scan:
+            previous = {s["id"]: s for s in self._catalog} if not force_scan else {}
             self._catalog = self._catalog_with_retained_titles(raw)
             self._catalog_revision += 1
             self._indexed_shows = raw["shows"]
             self._index = _path_index(self._catalog)
-            self._per_show.clear()
+            self._per_show = {s["id"]: self._per_show[s["id"]] for s in self._catalog
+                              if previous.get(s["id"]) is s and s["id"] in self._per_show}
         roots = list(self.settings.get("library_roots") or [])
         resolved_map, progress_summary = _resolve_all_progress(
             self.settings, self._catalog, roots, index=self._index, snapshots=self._snapshots,

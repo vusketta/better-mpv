@@ -120,9 +120,22 @@ Item {
                     selectionColor: app.theme.colors.accent
                     selectedTextColor: app.theme.colors.bg
                     verticalAlignment: TextInput.AlignVCenter
-                    onTextEdited: app.setSearch(text)
+                    // Bound updates to one per frame. Further edits don't restart the timer.
+                    Timer {
+                        id: searchUpdate
+                        interval: 16
+                        onTriggered: searchField.applySearch()
+                    }
+                    function applySearch() {
+                        searchUpdate.stop()
+                        if (text !== app.search) app.setSearch(text)
+                    }
+                    onTextEdited: searchUpdate.start()
+                    onAccepted: applySearch()
                     Keys.onEscapePressed: {
-                        if (app.search.length > 0) {
+                        if (text.length > 0 || app.search.length > 0) {
+                            searchUpdate.stop()
+                            text = ''
                             app.clearSearch()
                             focus = false
                         }
@@ -233,9 +246,13 @@ Item {
 
     Connections {
         target: app
-        function onSearchChanged() {
+        // A pending edit must not reopen the library after navigation.
+        function syncSearch() {
+            searchUpdate.stop()
             if (searchField.text !== app.search)
                 searchField.text = app.search
         }
+        function onPageChanged() { syncSearch() }
+        function onSearchChanged() { syncSearch() }
     }
 }

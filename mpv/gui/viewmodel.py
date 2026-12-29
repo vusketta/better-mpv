@@ -156,6 +156,10 @@ def _episode_rating_fields(tmdb: Any, show: Any, season: Any, episode: Any) -> d
             info = tmdb.episode_rating(show, season, episode)
         except Exception:  # noqa: BLE001
             info = None
+    return _rating_fields(info)
+
+
+def _rating_fields(info):
     if not isinstance(info, dict):
         return {"hasRating": False, "rating": 0.0, "ratingText": "", "ratingVotes": 0, "ratingSource": ""}
     rating = info.get("rating")
@@ -235,17 +239,35 @@ def build_episode_view(ep: dict[str, Any], index: int) -> dict[str, Any]:
     }
 
 
-def build_seasons(show: dict[str, Any], tmdb: Any) -> list[dict[str, Any]]:
+def build_seasons(show: dict[str, Any], tmdb: Any, *, previous=None) -> list[dict[str, Any]]:
     # Серии по сезонам
     is_movie = show.get("kind") == "movie"
-    by_season: dict[int, list[dict[str, Any]]] = {}
+    # Only supplied when both the catalog and this title's metadata are unchanged.
+    # Published episode dictionaries are immutable, including their progress fields.
+    old_episodes = previous[0]["episodes"] if previous else ()
+    old_views = {ep["path"]: ep for season in previous[1]["seasons"]
+                 for ep in season["episodes"]} if previous else {}
+    by_season: dict[int, list] = {}
+    lookup = tmdb.episode_lookup(show) if hasattr(tmdb, "episode_lookup") else None
     for idx, ep in enumerate(show.get("episodes") or []):
-        view = build_episode_view(ep, idx)
-        view.update(missing=bool(ep.get("missing")), offline=bool(ep.get("offline")))
-        view.update(_episode_rating_fields(tmdb, show, view["season"], view["episode"]))
-        view["stillUrl"] = _episode_still_url(tmdb, show, view["season"], view["episode"])
-        if not is_movie:
-            view["episodeTitle"] = _episode_title(tmdb, show, view["season"], view["episode"])
+        view = old_views.get(ep["path"]) if idx < len(old_episodes) and old_episodes[idx] == ep else None
+        if view is None:
+            view = build_episode_view(ep, idx)
+            view.update(missing=bool(ep.get("missing")), offline=bool(ep.get("offline")))
+            season, number = view["season"], view["episode"]
+            if lookup is not None:
+                details = lookup(season, number)
+                if details:
+                    rating, name, still = details
+                    view.update(_rating_fields(rating))
+                    view["stillUrl"] = local_file_url(still) if still else ""
+                    if not is_movie:
+                        view["episodeTitle"] = name
+            else:
+                view.update(_episode_rating_fields(tmdb, show, season, number))
+                view["stillUrl"] = _episode_still_url(tmdb, show, season, number)
+                if not is_movie:
+                    view["episodeTitle"] = _episode_title(tmdb, show, season, number)
         by_season.setdefault(view["season"], []).append(view)
 
     seasons: list[dict[str, Any]] = []

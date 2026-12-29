@@ -48,7 +48,6 @@ ColumnLayout {
         panel.Window.window.openReleaseCalendar(r)
     }
 
-    AnimeDialog { id: anime; info: panel.info; showId: panel.showId }
     RowLayout {
         Layout.fillWidth: true
         Text {
@@ -60,9 +59,17 @@ ColumnLayout {
         }
         UiButton {
             objectName: 'animeSetup'
+            Loader {
+                id: anime
+                active: false
+                sourceComponent: AnimeDialog { info: panel.info; showId: panel.showId }
+            }
             visible: panel.detail && !!panel.info.anime
             text: panel.info.link?.media ? 'AniList #' + panel.info.link.media : 'AniList'
-            onClicked: anime.open()
+            onClicked: {
+                anime.active = true
+                anime.item.open()
+            }
         }
         UiButton {
             objectName: 'releaseTracking'

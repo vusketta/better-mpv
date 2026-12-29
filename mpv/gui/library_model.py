@@ -36,8 +36,7 @@ def index_shows(built: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     return by_id, index
 
 def update_episode_indices(built: dict[str, Any], before: dict, by_path: dict) -> tuple[dict, dict]:
-    # MediaLibrary заменяет все снимки при обходе диска. Между обходами
-    # пути неизменны, а новые объекты получают только шоу с новым прогрессом.
+    # The caller only overlays progress updates within the same catalog revision.
     shows = built["shows"]
     changed = [s for s in shows if before.get(s["id"]) is not s]
     if (len(before) != len(shows) or len(changed) == len(shows)
@@ -52,6 +51,24 @@ def update_episode_indices(built: dict[str, Any], before: dict, by_path: dict) -
 def catalog_kind(view):
     """Presentation category; raw playback kind remains authoritative elsewhere."""
     return view.get("catalogKind") or view.get("kind")
+
+
+# The grid never displays the full overview, episode paths or playback actions.
+# Limit QVariant conversion to the values consumed by PosterCard and its children.
+_POSTER_FIELDS = (
+    "id", "displayTitle", "folder", "posterUrl", "completed", "kindLabel",
+    "hasRating", "ratingText", "missing", "offline", "manual", "manualStatus",
+    "hasYear", "yearText", "episodeCountText", "addedText", "newestUnfinished",
+    "newestSpoilerLabel", "newestTitle", "newestLabel",
+)
+
+
+def _poster_card(view):
+    card = {key: view[key] for key in _POSTER_FIELDS if key in view}
+    if progress := view.get("progress"):
+        card["progress"] = {key: progress.get(key) for key in
+                            ("cardStatus", "remainingLabel", "percentBar", "barGreen")}
+    return card
 
 
 def card_at(views: list[dict[str, Any]], index: int) -> dict[str, Any]:
@@ -169,8 +186,8 @@ class LibraryRows(QAbstractListModel):
         return 0 if parent.isValid() else len(self._rows)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if role == self.CardRole and index.isValid():
-            return card_at(self._rows, index.row())
+        if role == self.CardRole and index.isValid() and 0 <= index.row() < len(self._rows):
+            return _poster_card(self._rows[index.row()])
         return None
 
     def update_rows(self, rows: list[dict[str, Any]]) -> None:

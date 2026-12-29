@@ -4,11 +4,11 @@ import 'theme.js' as T
 Rectangle {
     id: bar
     property real fraction: 0
-    property color fillColor: app.theme.colors.accent
+    property color fillColor: win.themeColors.accent
 
     implicitHeight: 5
     radius: 3
-    color: app.theme.colors.track
+    color: win.themeColors.track
 
     Rectangle {
         height: parent.height

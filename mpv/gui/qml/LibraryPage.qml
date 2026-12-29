@@ -5,7 +5,7 @@ import 'theme.js' as T
 
 Column {
     signal foldersRequested()
-    readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
+    readonly property bool hasMissing: (app.navSection === 'library' || app.navSection === 'movie')
         && Number(app.counts.missing || 0) > 0
     id: libraryPage
     readonly property bool offline: app.libraryRoots.some(folder => !folder.exists)
@@ -13,7 +13,9 @@ Column {
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
     spacing: 15
-    readonly property bool saved: app.page === 'watchlist'
+    readonly property bool saved: app.navSection === 'watchlist'
+    readonly property bool showActions: saved || offline || scanFailed
+    readonly property bool showFilters: !saved && (app.features.filters || app.features.collections || hasMissing)
     KindTabs {
         id: kinds
         visible: libraryPage.saved
@@ -23,12 +25,12 @@ Column {
     }
     FilterBar {
         id: bar
-        visible: !libraryPage.saved && (app.features.filters || app.features.collections || libraryPage.hasMissing)
+        visible: libraryPage.showFilters
         width: parent.width
     }
     RowLayout {
         id: addRow
-        visible: libraryPage.saved || libraryPage.offline || libraryPage.scanFailed
+        visible: libraryPage.showActions
         width: parent.width
         height: 42
         spacing: 10
@@ -85,10 +87,11 @@ Column {
     }
     GridView {
         width: parent.width
+        // Effective visibility changes when the grid is hidden and would clamp contentY.
         height: Math.max(0, parent.height
-            - (addRow.visible ? addRow.height + parent.spacing : 0)
-            - (kinds.visible ? kinds.height + parent.spacing : 0)
-            - (bar.visible ? bar.height + parent.spacing : 0))
+            - (libraryPage.showActions ? addRow.height + parent.spacing : 0)
+            - (libraryPage.saved ? kinds.height + parent.spacing : 0)
+            - (libraryPage.showFilters ? bar.height + parent.spacing : 0))
         id: root
         objectName: 'library-grid'
         readonly property bool hasShows: app.librarySize > 0
@@ -99,9 +102,9 @@ Column {
         model: app.libraryRows
         cellWidth: Math.max(1, Math.floor(width / columns))
         cellHeight: Math.max(1, Math.ceil(cardWidth * 1.5) + 94 + gap)
-        // Небольшой запас строк без незавершённых делегатов при быстрой смене страниц.
+        // Keep adjacent controls reachable with Tab and Backtab across resizes.
         cacheBuffer: 0
-        displayMarginBeginning: Math.round(cellHeight * 0.6)
+        displayMarginBeginning: Math.round(cellHeight * (followKeyboardFocus ? 0.6 : 0.15))
         displayMarginEnd: displayMarginBeginning
         reuseItems: true
         clip: true
@@ -198,7 +201,7 @@ Column {
 
         Connections {
             target: app
-            function onPageChanged() {
+            function onNavSectionChanged() {
                 root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
             }
@@ -252,7 +255,7 @@ Column {
             PosterCard {
                 width: root.cardWidth
                 x: (parent.index % root.columns) * (width + root.gap - root.cellWidth)
-                show: parent.pooled ? ({}) : parent.showCard || ({})
+                show: parent.showCard || ({})
             }
         }
 
@@ -314,8 +317,8 @@ Column {
             visible: !libraryPage.saved && !app.loading && !root.hasShows && !root.filtered && app.search.trim().length === 0
             width: root.width
             y: 16
-            iconName: app.page === 'anime' ? 'auto_awesome' : 'video_library'
-            title: app.page === 'movie' ? libraryPage.tr('Нет фильмов') : app.page === 'anime' ? libraryPage.tr('Аниме пока не найдено') : (app.page === 'series' ? libraryPage.tr('Сериалов пока не найдено') : libraryPage.tr('Библиотека пуста'))
+            iconName: app.navSection === 'anime' ? 'auto_awesome' : 'video_library'
+            title: app.navSection === 'movie' ? libraryPage.tr('Нет фильмов') : app.navSection === 'anime' ? libraryPage.tr('Аниме пока не найдено') : (app.navSection === 'series' ? libraryPage.tr('Сериалов пока не найдено') : libraryPage.tr('Библиотека пуста'))
             text: libraryPage.tr('Укажите папки с видео. Если вы уже добавили файлы в выбранные папки, пересканируйте библиотеку.')
             actions: [
                 { label: libraryPage.tr('Выбрать папки'), glyph: 'folder_open', primary: true, action: 'folders' },

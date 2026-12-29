@@ -61,7 +61,7 @@ RowLayout {
         ToolTip.text: field === 'genre' || field === 'year' || field === 'rating'
             ? fullLabel + '\n' + bar.tr('По данным TMDB') : fullLabel
     }
-    readonly property bool hasMissing: (app.page === 'library' || app.page === 'movie')
+    readonly property bool hasMissing: (app.navSection === 'library' || app.navSection === 'movie')
         && Number(app.counts.missing || 0) > 0
     Facet { field: 'status'; caption: 'Просмотр'; choices: ['Не начато','В процессе','Просмотрено'] }
     Facet { field: 'genre'; caption: 'Жанр'; choices: app.facets.genre || [] }
