@@ -6,6 +6,96 @@ from ui_fixture import WindowTests
 
 
 class CalendarTests(WindowTests):
+    def test_open_refreshes_marked_stale_titles_once_without_force(self):
+        app = self.app
+        first = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")
+        second = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 01")
+        third = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 02")
+        app.toggleWatchlist(second["id"])
+        for show in (first, second, third):
+            app.tmdb._meta["shows"][app.tmdb.cache_key(show)] = dict(
+                tmdb_id=100, ongoing=True, updated=1)
+        with patch.object(app.tmdb, "needs_refresh", return_value=True), \
+                patch.object(app.tmdb, "prefetch", return_value=True) as request:
+            app.navigate("calendar")
+            QTest.qWait(80)
+            request.assert_called_once()
+            self.assertCountEqual([row["id"] for row in request.call_args.args[0]], [first["id"], second["id"]])
+            self.assertFalse(request.call_args.kwargs.get("force", False))
+            app.refreshCalendarIfNeeded()
+            request.assert_called_once()
+            app.navigate("continue")
+            app.navigate("calendar")
+            QTest.qWait(80)
+            request.assert_called_once()
+            app._calendar_next_refresh = 0
+            app.refreshCalendarIfNeeded()
+            self.assertEqual(request.call_count, 2)
+
+    def test_personal_undated_and_cached_error_are_visible_without_rows(self):
+        app = self.app
+        first = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")
+        key = app.tmdb.cache_key(first)
+        app.tmdb._meta["shows"][key] = dict(tmdb_id=100, schedule_error=True)
+        with patch.object(app.tmdb, "prefetch", return_value=False):
+            app.navigate("calendar")
+            QTest.qWait(80)
+            self.click(self.find("objectName", "releaseScope-1"))
+            self.assertEqual(app.calendarStatus["series"]["tracked"], 1)
+            self.assertEqual(app.calendarStatus["series"]["undated"], 1)
+            self.assertEqual(app.calendarStatus["series"]["errors"], 1)
+            status = self.find("objectName", "calendar-fetch-status").property("text")
+            self.assertIn("Без подтверждённой даты: 1", status)
+            self.assertIn("Не удалось обновить", status)
+            self.click(self.find("objectName", "releaseScope-2"))
+            text = self.find("objectName", "calendar-fetch-status").property("text") if app.discovery.data.get("loading") else ""
+            self.assertNotIn("Без подтверждённой даты", text)
+
+    def test_owned_anilist_queue_is_scoped_and_failure_visible(self):
+        app = self.app
+        first = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")
+        first["kind"] = app._by_id[first["id"]]["kind"] = "anime"
+        app.journal.save("anime_links", {first["id"]: dict(media=42, first=1, season=1, episode=1,
+                                                         localSeason=1, localEpisode=1)})
+        with patch.object(app, "_check_anime"), patch.object(app.tmdb, "prefetch", return_value=False), \
+                patch("release_discovery.fetch_relations", return_value={42: []}):
+            app.navigate("calendar")
+            QTest.qWait(80)
+            self.click(self.find("objectName", "releaseScope-1"))
+            app.anilist.pending[42] = None
+            getattr(app.anilist, "statusChanged", app.anilist.changed).emit()
+            QTest.qWait(60)
+            self.assertTrue(self.find("objectName", "refresh-calendar").property("spinning"))
+            self.click(self.find("objectName", "releaseFilter-series"))
+            self.assertFalse(self.find("objectName", "refresh-calendar").property("spinning"))
+            self.click(self.find("objectName", "releaseFilter-anime"))
+            self.assertTrue(self.find("objectName", "refresh-calendar").property("spinning"))
+            app.anilist.pending.clear()
+            app.anilist.failed.add(42)
+            getattr(app.anilist, "statusChanged", app.anilist.changed).emit()
+            QTest.qWait(60)
+            self.assertFalse(self.find("objectName", "refresh-calendar").property("spinning"))
+            self.assertIn("Не удалось обновить", self.find("objectName", "calendar-fetch-status").property("text"))
+
+    def test_season_premiere_does_not_display_fabricated_episode_zero(self):
+        app = self.app
+        first = next(s for s in app._built_by_id.values() if s["folder"] == "Sample 00")
+        key = first["id"]
+        row = dict(showId=key, title="Season fixture", poster="", kind="series", day="2099-01-01",
+                   season=3, episode=0, seasonPremiere=True, path="", clock="", timestamp=0,
+                   localSeason=3, localEpisode=0, aired=False, started=False, finished=False, stale=False)
+        with patch.object(app, "_release_rows", side_effect=lambda shows, **_: [row] if key in shows else []), \
+                patch.object(app.tmdb, "prefetch", return_value=False):
+            app.openShow(key)
+            QTest.qWait(80)
+            preview = self.find("objectName", "releasePreview-0")
+            self.assertEqual(preview.property("episode"), "S3 · Премьера сезона")
+            preview.clicked.emit()
+            QTest.qWait(80)
+            self.assertEqual(app.page, "calendar")
+            self.assertEqual(self.find("objectName", "releaseFeed").property("count"), 1)
+            self.find("text", "01.01.2099  ·  S3 · Премьера сезона   ·   Подтверждена дата сезона")
+
     def test_calendar(self):
         app = self.app
         self.click(self.find("section", "calendar"))
@@ -252,7 +342,7 @@ class CalendarTests(WindowTests):
         def response(ids):
             return {i: [row, other] if i == 11 else [] for i in ids}
         with patch("release_discovery.fetch_relations", side_effect=response) as request, \
-                patch("anilist.schedule", return_value=({}, tomorrow.isoformat())):
+                patch("anilist.schedule", side_effect=lambda media, **_: ({}, tomorrow.isoformat() if media != 11 else "")):
             app.navigate("calendar")
             QTest.qWait(80)
             self.wait_for(lambda: bool(app.discovery.data.get("rows")))

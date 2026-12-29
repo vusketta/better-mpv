@@ -8,6 +8,18 @@ ColumnLayout {
     required property var stateStore
     property int scope: stateStore.scope || 0
     readonly property var related: app.discovery.data
+    readonly property bool showOwn: scope !== 2
+    readonly property bool showRelated: scope !== 1 && kind !== 'series'
+    readonly property var ownStatus: {
+        const response = app.calendarStatus || {}
+        const series = kind === 'anime' ? {} : (response.series || {})
+        const anime = kind === 'series' ? {} : (response.anime || {})
+        return {tracked: (series.tracked || 0) + (anime.tracked || 0),
+                undated: (series.undated || 0) + (anime.undated || 0),
+                loading: !!(series.loading || anime.loading),
+                errors: (series.errors || 0) + (anime.errors || 0)}
+    }
+    readonly property bool refreshing: (showOwn && ownStatus.loading) || (showRelated && !!related.loading)
     property bool monthly: !!stateStore.monthly
     property date selected: stateStore.selected || day(0)
     onSelectedChanged: stateStore.selected = selected
@@ -52,6 +64,8 @@ ColumnLayout {
         else feed.positionViewAtEnd()
     }
     function status(r) {
+        if (r.needsMetadata) return t('Нет данных расписания')
+        if (r.seasonPremiere) return t('Подтверждена дата сезона')
         if (r.related) return t(r.premiere ? 'Премьера' : 'Связанный релиз')
         if (!r.day) return t('Ждём продолжения')
         if (r.finished) return t('Просмотрено')
@@ -88,6 +102,7 @@ ColumnLayout {
         previewTarget = target
         stateStore.target = null
         app.discovery.setActive(true)
+        app.refreshCalendarIfNeeded()
         resetPosition()
         if (target) Qt.callLater(function() {
             if (!feed) return
@@ -103,6 +118,7 @@ ColumnLayout {
         interval: 60000; repeat: true; running: true
         onTriggered: {
             if (root.iso(new Date()) !== root.today) root.now = new Date()
+            app.refreshCalendarIfNeeded()
             app.discovery.refresh(false)
         }
     }
@@ -134,14 +150,15 @@ ColumnLayout {
         }
         Item { Layout.fillWidth: true }
         UiButton {
-            glyph: 'refresh'; spinning: !!root.related.loading || app.metaFetching
+            objectName: 'refresh-calendar'
+            glyph: 'refresh'; spinning: root.refreshing
             Accessible.name: root.t('Обновить расписание')
             ToolTip.visible: hovered
             ToolTip.text: Accessible.name
             enabled: app.features.online && !spinning
             onClicked: {
-                app.refreshCalendar()
-                app.discovery.refresh(true)
+                if (root.showOwn) app.refreshCalendar()
+                if (root.showRelated) app.discovery.refresh(true)
             }
         }
     }
@@ -214,16 +231,24 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: text.length > 0
         wrapMode: Text.Wrap
+        objectName: 'calendar-fetch-status'
         text: {
-            if (!app.features.online) return root.t('Без сети · сохранённое расписание')
-            if (app.metaFetching || root.related.loading) return root.t('Обновление данных…')
-            if ((root.related.errors || []).length || root.releases.some(r => r.stale))
-                return root.t('Часть расписания не удалось обновить')
-            if (root.scope !== 1 && root.related.unbound)
-                return root.t('Для поиска связанного аниме привяжите его к AniList.')
-            if (root.scope !== 1 && root.related.remaining)
-                return root.t('Не все связи проверены. Обновите календарь позже.')
-            return ''
+            const lines = []
+            if (!app.features.online) lines.push(root.t('Без сети · сохранённое расписание'))
+            else if (root.refreshing) lines.push(root.t('Обновление данных…'))
+            if (root.showOwn && root.ownStatus.errors)
+                lines.push(root.t('Не удалось обновить часть личных расписаний. Сохранённые даты показаны.'))
+            if (root.showOwn && root.ownStatus.tracked) {
+                lines.push(root.t('Отслеживается: %1 · Без подтверждённой даты: %2')
+                           .arg(root.ownStatus.tracked).arg(root.ownStatus.undated))
+            }
+            if (root.showRelated && ((root.related.errors || []).length || root.releases.some(r => r.related && r.stale)))
+                lines.push(root.t('Часть расписания не удалось обновить'))
+            if (root.showRelated && root.related.unbound)
+                lines.push(root.t('Для поиска связанного аниме привяжите его к AniList.'))
+            if (root.showRelated && root.related.remaining)
+                lines.push(root.t('Не все связи проверены. Обновите календарь позже.'))
+            return lines.join('  ·  ')
         }
         font.family: T.family; font.pixelSize: 14; color: app.theme.colors.ink2
     }
@@ -240,8 +265,9 @@ ColumnLayout {
             width: parent.width - 40
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            visible: !feed.count && !app.metaFetching && !root.related.loading
+            visible: !feed.count && !root.refreshing
             text: root.monthly ? root.t('На выбранный день нет релизов') : root.releases.length ? root.t('На этой неделе нет релизов. Откройте список для просмотра других дат.') :
+                root.showOwn && root.ownStatus.tracked && root.ownStatus.undated === root.ownStatus.tracked ? root.t('У отслеживаемых тайтлов пока нет подтверждённых дат выхода.') :
                 root.scope === 2 ? root.t('Нет подтверждённых связанных релизов.') :
                 root.t('Отметьте интересующие тайтлы, добавьте их в отложенное или начните просмотр.')
             font.family: T.family; font.pixelSize: 17; color: app.theme.colors.ink2
@@ -292,13 +318,14 @@ ColumnLayout {
                             elide: Text.ElideRight
                             text: (row.highlighted && row.r.day ? row.r.day.split('-').reverse().join('.') + '  ·  ' : '') +
                                 (row.r.clock ? row.r.clock + '  ·  AniList  ·  ' : (row.r.related ? 'AniList  ·  ' : '')) +
-                                (row.r.day ? (row.r.related ? root.t('Серия') + ' ' + row.r.episode : 'S' + row.r.season + ' E' + row.r.episode) + '   ·   ' : '') + root.status(row.r)
+                                (row.r.day ? (row.r.related ? root.t('Серия') + ' ' + row.r.episode :
+                                 row.r.seasonPremiere ? 'S' + row.r.season + ' · ' + root.t('Премьера сезона') : 'S' + row.r.season + ' E' + row.r.episode) + '   ·   ' : '') + root.status(row.r)
                             font.family: T.family; font.pixelSize: 15
                             color: row.r.path && !row.r.finished ? app.theme.colors.accent : app.theme.colors.ink2
                         }
                         Text {
                             id: releaseReason
-                            visible: !!row.r.related || (!!row.r.day && (row.r.localSeason !== row.r.season ||
+                            visible: !!row.r.related || (!!row.r.day && !row.r.seasonPremiere && (row.r.localSeason !== row.r.season ||
                                                      row.r.localEpisode !== row.r.episode))
                             Layout.fillWidth: true
                             elide: Text.ElideRight

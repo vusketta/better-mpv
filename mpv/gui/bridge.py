@@ -101,6 +101,7 @@ class ControlBridge(PlaybackBridge):
     continueShowsChanged = Signal()
     libraryShowsChanged = Signal()
     calendarChanged = Signal()
+    calendarStatusChanged = Signal()
     animeResults = Signal(int, "QVariantList", bool)
     storageChanged = Signal()
     countsChanged = Signal()
@@ -256,6 +257,12 @@ class ControlBridge(PlaybackBridge):
         self.anilist = anilist.Client(self)
         self.anilist.results.connect(self.animeResults)
         self.anilist.changed.connect(self.calendarChanged)
+        # Provider queue transitions are independent of data arrival.
+        getattr(self.anilist, "statusChanged", self.anilist.changed).connect(self.calendarStatusChanged)
+        self.calendarChanged.connect(self.calendarStatusChanged)
+        self.metaChanged.connect(self.calendarStatusChanged)
+        self._calendar_next_refresh = 0.0
+        self._calendar_refresh_cursor = 0
         self._anime_clock = QTimer(self)
         self._anime_clock.setInterval(30000)
         self._anime_clock.timeout.connect(self._check_anime)
@@ -1104,17 +1111,68 @@ class ControlBridge(PlaybackBridge):
             preferences[alias] = enabled
         return self._save("release_tracking", preferences)
 
+    def _calendar_candidates(self):
+        options = release_calendar.interest_options(self.journal.options)
+        return [s for s in self._built_by_id.values() if s.get("kind") in ("series", "anime")
+                and (meta := self.tmdb.cached(s) or {}).get("status") not in ("Ended", "Canceled")
+                and release_calendar.interest_reason(s, meta, options,
+                                                     view=self._by_id.get(s.get("id")))]
+
+    @Property("QVariantMap", notify=calendarStatusChanged)
+    def calendarStatus(self):
+        """For the personal calendar only; a marked title may have no dated rows."""
+        candidates = self._calendar_candidates()
+        now = time.time()
+        today = QDateTime.currentDateTime().date().toPython().isoformat()
+        upcoming = {r["showId"] for r in self._release_rows({s["id"]: s for s in candidates})
+                    if r.get("day") and (r.get("timestamp", 0) > now
+                       or (not r.get("timestamp") and r["day"] >= today and not r.get("aired")))}
+        states = {kind: dict(tracked=0, undated=0, loading=False, errors=0)
+                  for kind in ("series", "anime")}
+        links = self.journal.options.get("anime_links") or {}
+        working = getattr(self.anilist, "working", bool(self.anilist.busy
+                         or any(self.anilist.pending.keys())))
+        work_state = getattr(self.tmdb, "calendar_work_state", None)
+        for show in candidates:
+            entry = states[show["kind"]]
+            entry["tracked"] += 1
+            if show["id"] not in upcoming:
+                entry["undated"] += 1
+            meta = self.tmdb.cached(show) or {}
+            tmdb = work_state(show) if work_state else {"loading": self._meta_fetching, "failed": False}
+            link = release_calendar.link_for(show, links)
+            entry["loading"] = entry["loading"] or bool(tmdb.get("loading") or (link and working))
+            if meta.get("schedule_error") or tmdb.get("failed") or (link and link["media"] in self.anilist.failed):
+                entry["errors"] += 1
+        return states
+
+    @Slot()
+    def refreshCalendarIfNeeded(self):
+        # Calendar page entry and its visible timer run ordinary, TTL-aware work.
+        # Rotate a bounded batch rather than making every navigation a force refresh.
+        if not self.features["online"] or time.monotonic() < self._calendar_next_refresh:
+            self.calendarStatusChanged.emit()
+            return
+        self._calendar_next_refresh = time.monotonic() + 300
+        self._check_anime()
+        shows = [s for s in self._calendar_candidates() if self.tmdb.needs_refresh(s)]
+        shows.sort(key=lambda s: s["id"])
+        if shows:
+            start = self._calendar_refresh_cursor % len(shows)
+            batch = (shows[start:] + shows[:start])[:24]
+            self._calendar_refresh_cursor = start + len(batch)
+            self.tmdb.prefetch(batch)
+        self.calendarStatusChanged.emit()
+
     @Slot()
     def refreshCalendar(self):
         if self.features["online"]:
-            options = release_calendar.interest_options(self.journal.options)
-            shows = [s for s in self._built_by_id.values() if s.get("kind") in ("series", "anime")
-                     and (meta := self.tmdb.cached(s) or {}).get("status") not in ("Ended", "Canceled")
-                     and release_calendar.interest_reason(s, meta, options,
-                                                          view=self._by_id.get(s.get("id")))]
+            self._calendar_next_refresh = time.monotonic() + 300
+            shows = self._calendar_candidates()
             self._check_anime(force=True)
             if not self.tmdb.prefetch(shows, force=True) and not self.animeIds():
                 self.toast.emit(tr("Нет тайтлов для обновления или не настроен TMDB"), "info")
+            self.calendarStatusChanged.emit()
 
     def _link_metadata(self, show):
         meta = self.tmdb.cached(show) or {}

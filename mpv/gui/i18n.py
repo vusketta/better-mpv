@@ -1009,4 +1009,10 @@ ENGLISH = {
     'На этой неделе нет релизов. Откройте список для просмотра других дат.': 'No releases this week. Open the list to see other dates.',
     'Нет подтверждённых связанных релизов.': 'No confirmed related releases.',
     'Отметьте интересующие тайтлы, добавьте их в отложенное или начните просмотр.': 'Follow titles, add them to your watchlist or start watching.',
+    'Не удалось обновить часть личных расписаний. Сохранённые даты показаны.': 'Some personal schedules could not be refreshed. Cached dates are shown.',
+    'Отслеживается: %1 · Без подтверждённой даты: %2': 'Tracking: %1 · Without a confirmed date: %2',
+    'У отслеживаемых тайтлов пока нет подтверждённых дат выхода.': 'Tracked titles have no confirmed release dates yet.',
+    'Нет данных расписания': 'No schedule data',
+    'Подтверждена дата сезона': 'Season date confirmed',
+    'Премьера сезона': 'Season premiere',
 }
