@@ -177,6 +177,97 @@ class RotationTests(unittest.TestCase):
         cards, _, _ = engine._build(request)
         self.assertEqual([r["key"] for r in cards], ["scanned-new"])
 
+    def test_local_rotation_uses_aliases_of_newly_ineligible_titles(self):
+        from dataclasses import replace
+        for changes, ratings in (({"watchedCount": 1}, {}),
+                                 ({"manualWatched": True}, {}),
+                                 ({"offline": True}, {}),
+                                 ({"missing": True}, {}),
+                                 ({}, {"seen": 9}),
+                                 ({"linkedId": "manual:stable"}, {"manual:stable": 9})):
+            with self.subTest(changes=changes, ratings=ratings):
+                engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+                first = self.req(1, external=False, views=[view("seen")])
+                engine.latest = 1
+                cards, _, _ = engine._build(first)
+                engine.accepted(first, cards)
+                request = replace(self.req(2, external=False, views=[
+                    view("second-copy", tmdbId=11),
+                    dict(view("seen", tmdbId=11), **changes),
+                    view("fresh")]), ratings=ratings)
+                engine.latest = 2
+                cards, error, nxt = engine._build(request)
+                self.assertFalse(error)
+                self.assertEqual([r["key"] for r in cards], ["fresh"])
+                self.assertEqual(nxt, 0)
+
+    def test_learned_local_provider_and_link_survive_original_row_removal(self):
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+        first = self.req(1, external=False, views=[view("seen")])
+        engine.latest = 1
+        cards, _, _ = engine._build(first)
+        engine.accepted(first, cards)
+
+        # The formerly shown row is no longer eligible, but its identity and
+        # linked alias are learned, without presenting it again.
+        learned = self.req(2, external=False, views=[
+            dict(view("seen", tmdbId=11, linkedId="manual:stable"), watchedCount=1)])
+        engine.latest = 2
+        self.assertFalse(engine._build(learned)[0])
+
+        # Later the scanned row vanishes entirely. The runtime impressions
+        # still exclude both a second provider copy and the newly linked alias.
+        last = self.req(3, external=False, views=[
+            view("provider-copy", tmdbId=11),
+            view("manual:stable", tmdbId=22),
+            view("fresh")])
+        engine.latest = 3
+        self.assertEqual([r["key"] for r in engine._build(last)[0]], ["fresh"])
+        engine.restart(False, "series")
+        self.assertCountEqual([r["key"] for r in engine._build(last)[0]],
+                              ["provider-copy", "manual:stable", "fresh"])
+
+    def test_linked_alias_expansion_is_order_independent(self):
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+        first = self.req(1, external=False, views=[view("seen")])
+        engine.latest = 1
+        cards, _, _ = engine._build(first)
+        engine.accepted(first, cards)
+        request = self.req(2, external=False, views=[
+            view("provider-copy", tmdbId=22),
+            dict(view("scanned-new", tmdbId=22, linkedId="manual:stable"), offline=True),
+            dict(view("seen", linkedId="manual:stable"), watchedCount=1),
+            view("fresh")])
+        engine.latest = 2
+        self.assertEqual([r["key"] for r in engine._build(request)[0]], ["fresh"])
+
+    def test_cancelled_local_request_cannot_persist_learned_aliases(self):
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+        first = self.req(1, external=False, views=[view("seen")])
+        engine.latest = 1
+        cards, _, _ = engine._build(first)
+        engine.accepted(first, cards)
+
+        obsolete = self.req(2, external=False, views=[view("seen", tmdbId=11, linkedId="obsolete")])
+        current = self.req(3, external=False, views=[view("fresh", tmdbId=11)])
+        engine.latest = 3
+        engine._build(obsolete)
+        self.assertEqual([r["key"] for r in engine._build(current)[0]], ["fresh"])
+        self.assertNotIn("obsolete", engine.seen[(False, "series")])
+
+    def test_local_alias_expansion_stays_in_requested_kind(self):
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0), lambda *args: None)
+        first = self.req(1, external=False, views=[view("seen")])
+        engine.latest = 1
+        cards, _, _ = engine._build(first)
+        engine.accepted(first, cards)
+        request = self.req(2, external=False, views=[
+            view("fresh", tmdbId=11),
+            view("seen", kind="anime", tmdbId=11)])
+        engine.latest = 2
+        cards, _, _ = engine._build(request)
+        self.assertEqual([r["key"] for r in cards], ["fresh"])
+
     def test_long_run_of_duplicate_provider_pages_advances_once_to_end(self):
         pages = []
         def discover(*args, page, **kwargs):

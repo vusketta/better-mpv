@@ -107,17 +107,36 @@ def make_card(item):
                 reason=reason, reasonGenre=genre, reasonTitle=row.get("seedTitle", ""))
 
 
+def expand_local_seen(rows, excluded):
+    """Learn current identities from stable aliases, even for ineligible titles."""
+    seen = set(excluded)
+    if not seen:
+        return seen
+    # Local aliases can be linked after the title was first shown. Use a
+    # bounded traversal of the current same-kind rows' alias connections so
+    # ordering (including a duplicate before its original) cannot affect it.
+    by_alias = defaultdict(list)
+    for row in rows:
+        local, linked = row.get("id"), row.get("linkedId")
+        if local:
+            by_alias[local].append(row)
+        if linked and linked != local:
+            by_alias[linked].append(row)
+    pending = deque(alias for alias in seen if alias in by_alias)
+    while pending:
+        for row in by_alias.pop(pending.popleft(), ()):
+            for alias in (row.get("id"), row.get("linkedId")):
+                if alias and alias not in seen:
+                    seen.add(alias)
+                    pending.append(alias)
+            key = identity(row)
+            if key:
+                seen.add(key)
+    return seen
+
+
 def unique_candidates(rows, hidden, excluded=()):
     seen = set(excluded)
-    if seen:
-        # Metadata can arrive after a local recommendation has already been
-        # shown. Expand the stable IDs to their current provider identity before
-        # checking rows, so even another copy with that ID is still excluded.
-        for row in rows:
-            if row.get("id") in seen or row.get("linkedId") in seen:
-                key = identity(row)
-                if key:
-                    seen.add(key)
     result = []
     for row in rows:
         key = identity(row)
@@ -453,8 +472,18 @@ class Engine:
 
         more = False
         if not req.external:
-            raw = [r for r in req.views if r.get("kind") == req.kind
-                   and not r.get("missing") and not r.get("offline") and not r.get("watchedCount")
+            local = [r for r in req.views if r.get("kind") == req.kind]
+            expanded = expand_local_seen(local, seen)
+            # Learned aliases belong only to a currently valid local request
+            # and its per-kind runtime history. A replay resets them too.
+            if expanded != seen:
+                with self.lock:
+                    if not self.current(req):
+                        return [], "", 0
+                    self.seen[group].update(expanded)
+                seen = expanded
+            raw = [r for r in local
+                   if not r.get("missing") and not r.get("offline") and not r.get("watchedCount")
                    and not r.get("manualWatched") and not req.ratings.get(r.get("id"))
                    and not req.ratings.get(r.get("linkedId"))]
             available = unique_candidates(raw, hidden, seen)
