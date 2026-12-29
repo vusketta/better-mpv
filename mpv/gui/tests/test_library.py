@@ -683,6 +683,26 @@ class LibraryTests(unittest.TestCase):
         self.progress(self.root / "old" / "Alpha" / "Season 1" / "S01E01.mkv")
         self.assertEqual(self.app.library.build()["progress"]["unresolved"], 1)
 
+    def test_move_flat_episode_rejects_conflicting_season_folder(self):
+        target = self.add(name="S02/S01E01.mkv")
+        self.progress(self.root / "Old" / "Alpha" / "S01E01.mkv")
+        self.assertEqual(self.app.library.resume_position_for(str(target)), 0)
+
+    def test_move_flat_episode_accepts_matching_season_folder(self):
+        target = self.add(name="S02/S02E01.mkv")
+        self.progress(self.root / "Old" / "Alpha" / "S02E01.mkv")
+        self.assertEqual(self.app.library.resume_position_for(str(target)), 25)
+
+    def test_move_equivalent_season_folders_across_roots_are_ambiguous(self):
+        self.add(name="Season 1/01.mkv")
+        self.series = self.root / "Other"
+        self.app.settings["library_roots"].append(str(self.series))
+        self.add(name="S01/01.mkv")
+        self.progress(self.root / "Old" / "Alpha" / "Season 1" / "01.mkv")
+        built = self.app.library.build()
+        self.assertEqual(built["progress"]["unresolved"], 1)
+        self.assertFalse(any(show["has_progress"] for show in built["shows"]))
+
     def test_move_requires_matching_season_even_for_one_candidate(self):
         path = self.add("Alpha", "S02/01.mkv")
         self.progress(self.root / "old" / "Alpha" / "Season 1" / "01.mkv")

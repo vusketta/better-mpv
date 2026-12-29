@@ -592,14 +592,16 @@ def _resolve_missing_path(
 
     exact = {hit["path"] for candidate in candidates
              if (hit := by_norm.get(normalize_key(candidate))) and not hit.get("missing")}
-    if exact:
+    # Season 1 and S01 can identify equally plausible copies in different roots.
+    if exact and not season_comp:
         return next(iter(exact)) if len(exact) == 1 else None
 
     matches = by_basename.get(base.lower()) or []
     if not matches:
         return None
     # Даже единственный S01E01.mkv может относиться к другому сериалу.
-    matching = []
+    matching = set(exact)
+    source_season = parse_episode_info(path)["season"]
     for item in matches:
         info = parse_episode_info(item["path"])
         if info["title"].lower() != show_comp.lower():
@@ -609,9 +611,13 @@ def _resolve_missing_path(
             folder = file_basename(info["dir"])
             if not is_season_dir_name(folder) or season_number(folder) != season_number(season_comp):
                 continue
-        matching.append(item["path"])
+        elif source_season is not None:
+            folder = file_basename(info["dir"])
+            if is_season_dir_name(folder) and season_number(folder) != source_season:
+                continue
+        matching.add(item["path"])
     if len(matching) == 1:
-        return matching[0]
+        return next(iter(matching))
     # При неоднозначном совпадении не назначаем чужой прогресс по порядку папок.
     return None
 
