@@ -166,18 +166,20 @@ class PersonalTests(WindowTests):
         self.assertNotIn(key, self.app.myRatings)
 
     def test_recommendations_show_each_genre_only_once(self):
-        from ui_fixture import walk
-        from tmdb import genre_key
         app = self.app
         app.journal.save("favoriteGenres", ["Драма", "Drama", "комедия"])
         app.optionsChanged.emit()
+        sample = app._all_views[0]
+        app._all_views = [dict(sample, id="genre-demo", kind="series", linkedId="",
+                               watchedCount=0, manualWatched=False,
+                               genres=["Драма", "Drama", "комедия"])]
+        app._by_id = {row["id"]: row for row in app._all_views}
         self.window.resize(1400, 900)
-        app.navigate("picks")
-        QTest.qWait(120)
-        chips = [item.property("text") for item in walk(self.window.contentItem())
-                 if item.objectName() == "pick-genre"]
-        self.assertTrue(chips)
-        keys = [genre_key(chip) for chip in chips]
+        self.start_local_picks()
+        self.click(self.find("objectName", "picks-genre-filter"))
+        keys = [item.property("genreKey") for item in walk(self.window.contentItem())
+                if item.objectName() == "pick-genre"]
+        self.assertTrue(keys)
         self.assertEqual(len(keys), len(set(keys)))
         self.assertEqual(keys.count("drama"), 1)
         self.assertEqual(keys.count("comedy"), 1)
@@ -189,7 +191,7 @@ class PersonalTests(WindowTests):
             QTest.qWait(80)
             self.app.navigate("picks")
             QTest.qWait(120)
-            self.wait_for(lambda: self.find("text", "Любимые жанры").isVisible())
+            self.wait_for(lambda: self.find("objectName", "picks-genre-filter").isVisible())
             self.app.navigate("library")
             QTest.qWait(100)
 

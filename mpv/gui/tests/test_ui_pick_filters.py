@@ -1,0 +1,166 @@
+"""Recommendation filters are independent of saved taste and use actual results."""
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+
+from ui_fixture import WindowTests, walk
+from i18n import set_language
+
+
+class PickFilterTests(WindowTests):
+    def named(self, name):
+        return [v for v in walk(self.window.contentItem()) if v.objectName() == name]
+
+    def titles(self):
+        return {item.property('text') for item in self.named('pick-title')}
+
+    def prepare(self):
+        sample = self.app._all_views[0]
+        entries = [
+            ('Drama title', 'series', ['Драма', 'Drama'], '12+'),
+            ('Other drama', 'series', ['Drama'], '18+'),
+            ('Comedy title', 'series', ['Comedy'], '12+'),
+            ('Mixed title', 'series', ['триллер', 'Комедия'], '16+'),
+            ('Thriller title', 'series', ['Thriller'], ''),
+            ('Movie title', 'movie', ['Action'], '6+'),
+        ]
+        self.app._all_views = [dict(sample, id=f'filter-{i}', linkedId='', kind=kind,
+                                    displayTitle=title, manualWatched=False, watchedCount=0,
+                                    posterUrl='', genres=genres, ageRating=age)
+                               for i, (title, kind, genres, age) in enumerate(entries)]
+        self.app._by_id = {row['id']: row for row in self.app._all_views}
+        self.app.journal.save('favoriteGenres', ['Drama'])
+        self.app.optionsChanged.emit()
+        self.window.setProperty('picksState', {'external': False, 'kind': 'series'})
+        self.app.navigate('picks')
+        self.shelf = self.find('objectName', 'recommendation-shelf')
+        self.wait_for(lambda: not self.shelf.property('loading'))
+
+    def option(self, key):
+        return next(v for v in self.named('pick-genre') if v.property('genreKey') == key)
+
+    def genres(self):
+        self.click(self.find('objectName', 'picks-genre-filter'))
+        return [v.property('genreKey') for v in self.named('pick-genre')]
+
+    def age(self, value):
+        self.click(self.find('objectName', 'picks-age-filter'))
+        self.click(self.find('objectName', 'pick-age-' + value))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+
+    def test_multi_select_apply_cancel_and_combined_age_filter(self):
+        self.prepare()
+        initial = {'Drama title', 'Other drama', 'Comedy title', 'Mixed title', 'Thriller title'}
+        self.assertEqual(self.titles(), initial)
+        self.assertEqual(self.find('objectName', 'picks-genre-filter').property('text'), 'Жанры: Все')
+        request = self.app._pick_request
+        self.assertEqual(set(self.genres()), {'drama', 'comedy', 'thriller'})
+        self.click(self.option('drama'))
+        self.click(self.option('comedy'))
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(40)
+        self.assertFalse(self.named('pick-genre'))
+        self.assertEqual(self.app._pick_request, request)
+        self.assertEqual(self.titles(), initial)
+        self.assertTrue(self.find('objectName', 'picks-genre-filter').hasActiveFocus())
+        self.genres()
+        self.assertFalse(self.option('drama').property('checked'))
+        self.option('drama').forceActiveFocus(Qt.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key_Space)
+        self.click(self.option('comedy'))
+        self.assertEqual(self.app._pick_request, request)
+        self.click(self.find('objectName', 'pick-genre-apply'))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        QTest.qWait(40)
+        # Every request increments once for cancel and once for submit.
+        self.assertEqual(self.app._pick_request, request + 2)
+        self.assertEqual(self.titles(), initial - {'Thriller title'})
+        self.assertEqual(self.find('objectName', 'picks-genre-filter').property('text'), 'Жанры: 2')
+        self.assertEqual(self.app.favoriteGenres, ['Drama'])
+        self.age('12+')
+        self.assertEqual(self.titles(), {'Drama title', 'Comedy title'})
+        self.assertTrue(self.find('objectName', 'picks-age-filter').property('checked'))
+        self.assertEqual(self.find('objectName', 'picks-age-filter').property('text'), 'Возраст: 12+')
+        # New scope cannot browse another filter's history.
+        self.assertFalse(self.find('objectName', 'picks-back').isEnabled())
+        self.genres()
+        self.click(self.find('objectName', 'pick-genre-reset'))
+        self.click(self.find('objectName', 'pick-genre-apply'))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertFalse(self.find('objectName', 'picks-genre-filter').property('checked'))
+        self.assertEqual(self.titles(), {'Drama title', 'Comedy title'})
+        self.age('unknown')
+        self.assertEqual(self.titles(), {'Thriller title'})
+        self.assertEqual(self.app.favoriteGenres, ['Drama'])
+
+    def test_filter_state_per_kind_and_localized_popup_geometry(self):
+        self.addCleanup(set_language, 'ru')
+        self.prepare()
+        self.genres()
+        self.click(self.option('drama'))
+        self.click(self.find('objectName', 'pick-genre-apply'))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.age('18+')
+        self.assertEqual(self.titles(), {'Other drama'})
+        self.click(self.find('objectName', 'picks-movie'))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertEqual(self.titles(), {'Movie title'})
+        self.assertFalse(self.find('objectName', 'picks-genre-filter').property('checked'))
+        self.assertFalse(self.find('objectName', 'picks-age-filter').property('checked'))
+        self.click(self.find('objectName', 'picks-series'))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertTrue(self.find('objectName', 'picks-genre-filter').property('checked'))
+        self.assertTrue(self.find('objectName', 'picks-age-filter').property('checked'))
+        self.app.navigate('library')
+        QTest.qWait(25)
+        self.app.navigate('picks')
+        self.shelf = self.find('objectName', 'recommendation-shelf')
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertTrue(self.find('objectName', 'picks-genre-filter').property('checked'))
+        self.assertTrue(self.find('objectName', 'picks-age-filter').property('checked'))
+        # A language refresh can rebuild views in the real app. The canonical
+        # filter key must survive that change even if labels are translated.
+        for width, height in ((1020, 700), (1400, 900), (1920, 1080)):
+            self.window.resize(width, height)
+            QTest.qWait(50)
+            self.genres()
+            for choice in self.named('pick-genre'):
+                self.assertGreaterEqual(choice.mapToScene(choice.boundingRect().topLeft()).x(), 0)
+                self.assertLessEqual(choice.mapToScene(choice.boundingRect().bottomRight()).x(), width)
+            self.click(self.find('objectName', 'pick-genre-cancel'))
+        self.app.setLanguage('en')
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertTrue(self.find('objectName', 'picks-age-filter').property('text').startswith('Age:'))
+        self.genres()
+        self.assertTrue(self.find('objectName', 'pick-genre-apply').property('text') == 'Apply')
+        self.click(self.find('objectName', 'pick-genre-cancel'))
+
+    def test_long_genre_menu_reveals_keyboard_focus_above_footer(self):
+        sample = self.app._all_views[0]
+        row = dict(sample, id='long-genre-list', kind='series', displayTitle='Genre sample',
+                   linkedId='', watchedCount=0, manualWatched=False, posterUrl='',
+                   genres=['Драма', 'Комедия', 'Фантастика', 'Приключения', 'Детектив',
+                           'Боевик', 'Вестерн', 'Семейный', 'Документальный', 'История',
+                           'Ужасы', 'Триллер', 'Криминал', 'Мелодрама', 'Фэнтези', 'Мультфильм'])
+        self.app._all_views = [row]
+        self.app._by_id = {row['id']: row}
+        self.window.setProperty('picksState', {'external': False, 'kind': 'series'})
+        self.window.resize(1020, 700)
+        self.app.navigate('picks')
+        shelf = self.find('objectName', 'recommendation-shelf')
+        self.wait_for(lambda: not shelf.property('loading'))
+        self.genres()
+        scroller = self.find('objectName', 'pick-genre-scroll')
+        options = self.named('pick-genre')
+        self.assertGreater(len(options), 10)
+        self.assertGreater(scroller.property('contentHeight'), scroller.height())
+        last = options[-1]
+        last.forceActiveFocus(Qt.TabFocusReason)
+        QTest.qWait(35)
+        self.assertGreater(scroller.property('contentY'), 0)
+        bottom = last.mapToScene(last.boundingRect().bottomLeft()).y()
+        self.assertLessEqual(bottom, scroller.mapToScene(scroller.boundingRect().bottomLeft()).y() + 1)
+        QTest.keyClick(self.window, Qt.Key_Space)
+        self.assertTrue(last.property('checked'))
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(25)
+        self.assertFalse(self.find('objectName', 'picks-genre-filter').property('checked'))

@@ -17,8 +17,59 @@ Item {
     property bool external: false
     property bool autoSource: false
     property string shownScope: ''
-    readonly property string scope: (external ? 'online:' : 'local:') + kind + ':' +
-        app.languageId + ':' + app.favoriteGenres.slice().sort().join('|')
+    property var pickFilters: ({})
+    property bool filtersInitialized: false
+    property string requestedScope: ''
+    readonly property string filterKey: (external ? 'online:' : 'local:') + kind
+    readonly property var genreOptions: {
+        // Refresh canonical options when the library or locale changes.
+        const locale = app.languageId
+        const facets = app.facets
+        return app.pickFilterGenreChoices(external, kind)
+    }
+    readonly property var filterGenres: {
+        const saved = pickFilters[filterKey] || ({})
+        const keys = new Set(genreOptions.map(option => option.key))
+        return (saved.genres || []).filter(key => keys.has(key)).sort()
+    }
+    readonly property string ageFilter: {
+        const saved = pickFilters[filterKey] || ({})
+        return ['', '0+', '6+', '12+', '16+', '18+', 'unknown'].includes(saved.age) ? saved.age : ''
+    }
+    readonly property string scope: filterKey + ':' + app.languageId + ':' +
+        JSON.stringify([app.favoriteGenres.slice().sort(), filterGenres, ageFilter])
+    onScopeChanged: if (filtersInitialized) filterRefresh.restart()
+    Timer {
+        id: filterRefresh
+        interval: 0
+        onTriggered: if (picks.requestedScope !== picks.scope) picks.refresh()
+    }
+    function saveFilterState() {
+        if (picks.Window.window)
+            picks.Window.window.picksState = {external: external, kind: kind, filters: pickFilters}
+    }
+    function applyFilters(genres, age) {
+        const keys = new Set(genreOptions.map(option => option.key))
+        const next = Array.from(new Set(genres.filter(key => keys.has(key)))).sort()
+        if (next.join('|') === filterGenres.join('|') && age === ageFilter) return
+        const fresh = Object.assign({}, pickFilters)
+        fresh[filterKey] = {genres: next, age: age}
+        pickFilters = fresh
+        history = []
+        forward = []
+        saveFilterState()
+        refresh()
+    }
+    function genreCaption() {
+        const prefix = tr('Жанры') + ': '
+        if (!filterGenres.length) return prefix + tr('Все')
+        if (filterGenres.length === 1) {
+            const option = genreOptions.find(option => option.key === filterGenres[0])
+            if (option) return prefix + option.label
+        }
+        return prefix + filterGenres.length
+    }
+    function ageCaption(age) { return age === 'unknown' ? tr('Не указан') : age || tr('Все') }
     readonly property bool scopeReady: shownScope === scope
     property int requestedPage: 1
     property int nextPage: 0
@@ -79,7 +130,8 @@ Item {
         refillAfterLoad = false
         loading = true
         errorText = ''
-        request = app.requestPicks(external, kind, page, replacing ? replacementLimit : batchSize)
+        requestedScope = scope
+        request = app.requestPicks(external, kind, page, replacing ? replacementLimit : batchSize, filterGenres, ageFilter)
         // The retained cards still need their own artwork; cancellation of a
         // previous request must not strand their pending CDN jobs.
         if (replacing) app.warmPickPosters(cards)
@@ -105,12 +157,11 @@ Item {
         if (external === online && kind === type) return
         external = online
         kind = type
-        if (picks.Window.window)
-            picks.Window.window.picksState = {external: online, kind: type}
+        saveFilterState()
         refresh()
     }
     function restart() {
-        app.restartPicks(external, kind)
+        app.restartPicks(external, kind, filterGenres, ageFilter)
         softSuppressed = new Set()
         history = []
         forward = []
@@ -191,6 +242,8 @@ Item {
         autoSource = !saved
         external = !!app.features.online && (!saved || saved.external)
         kind = saved ? saved.kind : 'series'
+        pickFilters = saved && saved.filters ? saved.filters : ({})
+        filtersInitialized = true
         refresh()
     }
     Component.onDestruction: { app.cancelPickOverview(); app.cancelPicks() }
@@ -231,14 +284,14 @@ Item {
             if (incoming.length) scroller.contentY = 0
         }
         function onPicksProgress(number, rows) {
-            if (number !== picks.request || !picks.loading) return
+            if (number !== picks.request || !picks.loading || picks.requestedScope !== picks.scope) return
             showIncoming(number, picks.visibleRows(rows))
             picks.progressRequest = number
             picks.exhausted = false
             picks.emptyPage = false
         }
         function onPicksReady(number, rows, error, followingPage) {
-            if (number !== picks.request) return
+            if (number !== picks.request || picks.requestedScope !== picks.scope) return
             if (error) {
                 picks.loading = false
                 // A fresh profile with no TMDB credentials is useful locally.
@@ -255,7 +308,7 @@ Item {
             showIncoming(number, incoming)
             picks.nextPage = followingPage
             picks.emptyPage = !incoming.length && followingPage > 0
-            picks.exhausted = !followingPage && (incoming.length > 0 || app.hasSeenPicks(picks.external, picks.kind))
+            picks.exhausted = !followingPage && (incoming.length > 0 || app.hasSeenPicks(picks.external, picks.kind, picks.filterGenres, picks.ageFilter))
             picks.errorText = ''
             picks.loading = false
             // A dismissal during an in-flight batch may have freed another
@@ -346,37 +399,7 @@ Item {
                     onClicked: picks.switchSource(picks.external, 'anime') }
             }
         }
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-            Text {
-                text: picks.tr('Любимые жанры')
-                font.family: T.family; font.pixelSize: 12
-                color: app.theme.colors.muted
-            }
-            ListView {
-                id: genres
-                Layout.fillWidth: true
-                Layout.preferredHeight: 34
-                orientation: ListView.Horizontal
-                clip: true; spacing: 5
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.horizontal: ScrollBar { height: 3 }
-                model: app.pickGenreChoices((app.facets.genre || []).concat(app.favoriteGenres,
-                    app.languageId === 'en' ? ['Drama','Comedy','Thriller','Animation','Documentary'] :
-                    ['драма','комедия','триллер','мультфильм','документальный']))
-                delegate: Choice {
-                    required property string modelData
-                    required property int index
-                    objectName: 'pick-genre'
-                    height: 29
-                    text: modelData
-                    checked: app.favoriteGenres.length > 0 && app.isFavoriteGenre(modelData)
-                    onActiveFocusChanged: if (activeFocus) genres.positionViewAtIndex(index, ListView.Contain)
-                    onClicked: { app.toggleGenre(modelData); picks.refresh() }
-                }
-            }
-        }
+        PickFilters { controller: picks }
         Rectangle { Layout.fillWidth: true; height: 1; color: app.theme.colors.line }
         RowLayout {
             Layout.fillWidth: true
