@@ -168,6 +168,7 @@ class HeatmapWindowTests(WindowTests):
         QTest.qWait(100)
         self.assertTrue(app.selectedOverview["manualWatched"])
         before = app.journal.backup_data()
+        before.pop("created_at")  # Export time, not persisted journal data.
         self.assertEqual(self.find("objectName", "show-my-rating").property("text"), "Моя оценка: 7/10")
         self.assertEqual(self.find("objectName", "heatmap-cell-1-1").property("modelData")["text"], "8.2")
         self.assertEqual(self.find("objectName", "heatmap-cell-2-1").property("modelData")["text"], "7.5")
@@ -177,7 +178,9 @@ class HeatmapWindowTests(WindowTests):
         self.assertEqual(self.find("objectName", "heatmap-average-1").property("average")["text"], "8.6")
         self.assertEqual(self.find("objectName", "heatmap-average-2").property("average")["text"], "7.5")
         # Viewing and expanding the matrix is presentation-only.
-        self.assertEqual(app.journal.backup_data(), before)
+        current = app.journal.backup_data()
+        current.pop("created_at")
+        self.assertEqual(current, before)
         self.click(self.find("text", "Просмотрено"))
         self.wait_for(lambda: not app.selectedOverview["manualWatched"])
         QTest.qWait(80)
@@ -197,6 +200,7 @@ class HeatmapWindowTests(WindowTests):
         # Only the manual watch timestamp changes; no local progress, history,
         # provider score or personal score is written by the heatmap.
         after = app.journal.backup_data()
+        after.pop("created_at")
         self.assertEqual({k: v for k, v in after.items() if k != "manual"},
                          {k: v for k, v in before.items() if k != "manual"})
         self.assertEqual(app.tmdb._meta["episode_ratings"][key], original_facts)
