@@ -434,8 +434,28 @@ class WindowTests(WindowTests):
         self.assertEqual(viewmodel.build_progress_model({"progress": data})["primaryLabel"],
                          "Продолжить · S01E01")
 
+    def test_settings_sidebar_access_at_minimum_window_height(self):
+        for theme in ("amber", "cinema"):
+            if self.app.theme.themeId != theme:
+                self.assertTrue(self.app.setTheme(theme))
+            self.window.resize(1020, self.window.minimumHeight())
+            QTest.qWait(70)
+            for section in ("recent", "calendar", "picks", "history", "stats",
+                            "player", "storage", "status", "settings"):
+                entry = self.find("section", section)
+                self.assertGreaterEqual(entry.mapToScene(entry.boundingRect().topLeft()).y(), 0)
+                self.assertLessEqual(entry.mapToScene(entry.boundingRect().bottomLeft()).y(), self.window.height())
+            self.click(self.find("section", "settings"))
+            self.assertEqual(self.app.page, "settings")
+
     def test_settings_toggles_and_subtitle_preview(self):
         app = self.app
+        def toggle(key):
+            row = self.find("objectName", "setting-" + key)
+            row.forceActiveFocus(Qt.TabFocusReason)
+            QTest.qWait(40)
+            QTest.keyClick(self.window, Qt.Key_Space)
+            QTest.qWait(40)
         self.click(self.find("section", "settings"))
         self.click(self.find("text", "Умное продолжение"))
         self.assertEqual(app.rewindSeconds, 0)
@@ -448,18 +468,18 @@ class WindowTests(WindowTests):
         self.assertTrue(app.features["custom"])
         self.assertEqual(app.subtitleStyle["sub-font"], "Georgia")
         self.assertIn(("sub_delay", {"delay": .1}), self.commands)
-        self.click(self.find("text", "Свой стиль субтитров"))
+        toggle("custom")
         self.assertFalse(app.features["custom"])
         self.click(self.find("text", "Данные"))
-        self.click(self.find("text", "Автоматический поиск файлов"))
+        toggle("autoScan")
         self.assertFalse(app.features["autoScan"])
-        self.click(self.find("text", "Записывать историю и статистику"))
+        toggle("record")
         self.assertFalse(app.features["record"])
         self.click(self.find("text", "Интерфейс"))
-        self.click(self.find("text", "Раздел «История»"))
+        toggle("history")
         self.assertFalse(app.features["history"])
         self.assertFalse(any(i.property("glyph") == "schedule" for i in walk(self.window.contentItem())))
-        self.click(self.find("text", "Раздел «История»"))
+        toggle("history")
         self.click(self.find("section", "history"))
 
     def test_movie_and_storage_pages(self):
