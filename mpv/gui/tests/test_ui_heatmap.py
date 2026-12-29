@@ -1,6 +1,8 @@
 """Offscreen detailed page checks, synthetic poster and rating cache only."""
 from unittest.mock import patch
 
+import i18n
+
 from PySide6.QtGui import QImage, QColor
 from PySide6.QtTest import QTest
 from ui_fixture import WindowTests
@@ -59,3 +61,36 @@ class HeatmapWindowTests(WindowTests):
             self.window.resize(1400, 900)
             self.wait_for(lambda: bool(panel.property("seasons")))
             self.assertEqual(list(panel.property("seasons")), [1, 2, 3, 4, 5])
+
+    def test_rating_rows_share_banner_height(self):
+        self.addCleanup(i18n.set_language, "ru")
+        app = self.app
+        show_id = app.latestCard["id"]
+        key = app.tmdb.cache_key(app._built_by_id[show_id])
+        app.tmdb._meta["shows"][key] = dict(tmdb_id=123, season_numbers=[1, 2])
+        app.tmdb._meta["episode_ratings"][key] = {"tmdb_id": 123, "seasons": {
+            "1": {"roster": {str(i): "2020-01-01" for i in range(1, 7)},
+                  "episodes": {"1": {"rating": 9.2, "votes": 31, "source": "IMDb"}}}}}
+        app._rebuild_views_only()
+        with patch.object(app.tmdb, "request_episode_ratings"):
+            app.openShow(show_id)
+            for language in ("ru", "en"):
+                app.setLanguage(language)
+                for size in ((1020, 700), (1400, 900), (1920, 1080)):
+                    with self.subTest(language=language, size=size):
+                        self.window.resize(*size)
+                        QTest.qWait(100)
+                        if size[0] == 1020:
+                            self.click(self.find("objectName", "open-episode-heatmap"))
+                            self.assertEqual(self.find("objectName", "heatmap-cell-1-1").height(), 25)
+                            self.click(self.find("objectName", "close-heatmap"))
+                            continue
+                        panel = self.find("objectName", "episode-heatmap")
+                        banner = self.find("objectName", "detail-banner")
+                        self.assertAlmostEqual(panel.height(), banner.height(), delta=1)
+                        self.assertGreater(self.find("objectName", "heatmap-cell-1-1").height(), 25)
+                        toggle = self.find("objectName", "toggle-heatmap")
+                        self.click(toggle)
+                        self.assertLess(panel.height(), 100)
+                        self.click(toggle)
+                        self.assertAlmostEqual(panel.height(), banner.height(), delta=1)

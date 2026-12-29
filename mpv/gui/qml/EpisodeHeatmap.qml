@@ -13,6 +13,7 @@ Rectangle {
     property int episodeOffset: 0
     property var report: ({})
     property string requested: ''
+    readonly property int cellHeight: 25
     property bool expanded: true
     property bool modalChart: false
     signal closeRequested()
@@ -119,6 +120,7 @@ Rectangle {
         }
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.fillHeight: true
             visible: root.expanded
             spacing: 7
             Caption {
@@ -173,6 +175,7 @@ Rectangle {
                 model: root.rows
                 RowLayout {
                     id: row
+                    Layout.fillHeight: true
                     required property var modelData
                     Layout.fillWidth: true; spacing: 4
                     Caption { text: 'E' + row.modelData.episode; Layout.preferredWidth: 42 }
@@ -184,7 +187,8 @@ Rectangle {
                             required property var modelData
                             objectName: 'heatmap-cell-' + root.seasons[index] + '-' + row.modelData.episode
                             Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0
-                            implicitHeight: 25; radius: 5
+                            Layout.fillHeight: true
+                            implicitHeight: root.cellHeight; radius: 5
                             color: root.cellTone(modelData)
                             border.color: activeFocus ? app.theme.colors.ink : app.theme.colors.line
                             border.width: activeFocus ? 2 : modelData.state === 'absent' ? 0 : 1

@@ -120,6 +120,8 @@ ListView {
             columns: page.chartInline ? 2 : 1
             columnSpacing: 12; rowSpacing: 12
             HeroBanner {
+                objectName: 'detail-banner'
+                Layout.fillHeight: page.chartInline
                 Layout.fillWidth: true
                 Layout.preferredWidth: parent.columns === 2 ? page.width * 0.57 : page.width
                 Layout.alignment: Qt.AlignTop
@@ -131,6 +133,9 @@ ListView {
             EpisodeHeatmap {
                 id: heatmap
                 visible: page.chartInline
+                Layout.fillHeight: expanded && rows.length > 0
+                // Keep short seasons compact even alongside a long synopsis.
+                Layout.maximumHeight: implicitHeight + rows.length * (44 - cellHeight)
                 Layout.fillWidth: true
                 Layout.preferredWidth: parent.columns === 2 ? page.width * 0.43 : page.width
                 Layout.alignment: Qt.AlignTop
