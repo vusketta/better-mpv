@@ -89,7 +89,35 @@ class LibraryFocusTests(WindowTests):
         self.assertGreater(max(wide), grid.property('columns'))
         self.assertTrue(self.inside())
 
+    def test_short_window_reveals_buttons_on_oversized_cards(self):
+        # Reproduce the logical window of an 800px offscreen display at 150%.
+        self.window.resize(1020, 485)
+        self.seed_rows(60)
+        grid = self.grid()
+        viewport = grid.mapRectToScene(grid.boundingRect())
+        first = self.find('title', 'Fiction 000')
+        self.assertGreater(first.height(), viewport.height())
+        first.forceActiveFocus(Qt.TabFocusReason)
+
+        def revealed():
+            item, row = self.focus_row()
+            if not row or row.property('pooled') or not item.isEnabled():
+                return False
+            if item.objectName() != 'poster-card':
+                return self.inside()
+            rect = item.mapRectToScene(item.boundingRect())
+            return (rect.left() >= viewport.left() - 1 and rect.right() <= viewport.right() + 1
+                    and rect.top() <= viewport.top() + 1 and rect.bottom() >= viewport.bottom() - 1)
+
+        for _ in range(36):
+            old = self.window.activeFocusItem()
+            QTest.keyClick(self.window, Qt.Key_Tab)
+            self.wait_for(lambda: self.window.activeFocusItem() is not old and revealed())
+        self.assertGreater(grid.property('contentY'), 0)
+
     def test_filter_removes_pooled_cards_from_focus_and_accessibility(self):
+        # Full-card containment needs a viewport taller than a poster.
+        self.window.resize(1020, 700)
         self.seed_rows(60)
         first = next(v for v in walk(self.window.contentItem())
                      if v.objectName() == 'poster-card' and v.property('title') == 'Fiction 000')

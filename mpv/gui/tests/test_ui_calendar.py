@@ -54,6 +54,8 @@ class CalendarTests(WindowTests):
         self.assertEqual(feed.property("count"), 2)
 
     def test_empty_series_calendar_can_expand_without_displacing_episode_actions(self):
+        # Keep the release toggle inside the window for both native mouse clicks.
+        self.window.resize(1020, 700)
         app = self.app
         key = next(s["id"] for s in app._built_by_id.values() if s["folder"] == "Sample 00")
         app.openShow(key)
