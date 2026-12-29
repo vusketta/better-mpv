@@ -787,6 +787,8 @@ class PlayerManager:
 
     def _monitor_loop(self, ipc: MpvIpc, generation: int) -> None:
         failures = 0
+        idle_ticks = 0
+        idle_snapshot = None
         reason = "loop finished"
         try:
             while not self._closed.is_set() and self._generation == generation and not ipc.closed.is_set():
@@ -800,6 +802,15 @@ class PlayerManager:
                     continue
                 with self._state_lock:
                     revision = self._state_revision
+                # Poll idle settings once a second, but check for file events
+                # and command refreshes every tick. Sample before querying so
+                # a start-file during the batch also invalidates the shortcut.
+                file_state = ipc.file_state()
+                if idle_ticks and idle_snapshot == (revision, file_state):
+                    idle_ticks -= 1
+                    self._closed.wait(0.25)
+                    continue
+                idle_ticks = 0
                 try:
                     state = self._query_state(ipc)
                 except PlayerError as exc:
@@ -827,6 +838,9 @@ class PlayerManager:
                             and self._generation == generation):
                         self._state = state
                         self._state_revision += 1
+                        if state["idle"] and not state["path"]:
+                            idle_snapshot = (self._state_revision, file_state)
+                            idle_ticks = 3
                 self._closed.wait(0.25)
             if reason == "loop finished":
                 reason = "ipc closed: " + str(ipc.last_error or "EOF")

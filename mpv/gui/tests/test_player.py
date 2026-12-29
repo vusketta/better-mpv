@@ -66,6 +66,28 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(state["volume"], 0)
         self.assertEqual(len(state["tracks"]), 1)
 
+    def test_idle_monitor_refreshes_each_second_and_resumes_on_start_file(self):
+        ticks = []
+        polls = []
+
+        def properties(names, timeout):
+            polls.append(len(ticks))
+            return {"path": "clip.mkv"} if len(ticks) >= 5 else {"idle-active": True}
+
+        def wait(interval):
+            self.assertEqual(interval, 0.25)
+            ticks.append(interval)
+            if len(ticks) == 5:
+                self.ipc._consume(b"", b'{"event":"start-file"}\n')
+            if len(ticks) == 8:
+                self.player._closed.set()
+
+        self.ipc.get_properties = properties
+        with patch.object(self.player._closed, "wait", side_effect=wait):
+            self.player._monitor_loop(self.ipc, self.player._generation)
+        self.assertEqual(polls, [0, 4, 5, 6, 7])
+        self.assertEqual(self.player.state()["path"], "clip.mkv")
+
     def test_stale_monitor_cannot_overwrite_command(self):
         def poll(ipc):
             self.player._store_state(dict(default_state(), position=45))
