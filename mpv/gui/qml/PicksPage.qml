@@ -57,7 +57,10 @@ Item {
         requestBatch(page, false, batchSize - cards.length)
     }
     function retry() {
-        if (replacing) refill(requestedPage)
+        // A provider error can arrive after delivering a partial shelf.
+        // Retry only its missing slots instead of replacing accepted cards.
+        if (replacing || (scopeReady && progressRequest === request && cards.length))
+            refill(requestedPage)
         else requestBatch(requestedPage, replaceHistory)
     }
     function refresh() { requestBatch(1, true) }
