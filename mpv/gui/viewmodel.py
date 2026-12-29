@@ -312,6 +312,11 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         restart_path = ""
 
     movie = show.get("kind") == "movie"
+    japanese_animation = meta.get("japanese_animation")
+    if type(japanese_animation) is not bool or meta.get("media_type") != ("movie" if movie else "tv"):
+        japanese_animation = None
+    anime_film = movie and japanese_animation is True
+    catalog_kind = "anime" if anime_film else (show.get("kind") or "series")
     if movie:
         primary_label = tr('Смотреть')
         if progress:
@@ -373,10 +378,15 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "canContinue": can_continue,
         "id": show["id"],
         "folder": title,
+        # Browsing facet only. Movie playback, typed provider IDs, external
+        # links, calendar and persisted watch state still use raw kind.
         "kind": show.get("kind") or "series",
+        "catalogKind": catalog_kind,
+        "japaneseAnimation": japanese_animation,
         "missing": missing,
         "offline": bool(show.get("offline")),
-        "kindLabel": {"movie": tr('Фильм'), "anime": tr('Аниме')}.get(show.get("kind"), tr('Сериал')),
+        "kindLabel": tr('Аниме-фильм') if anime_film else
+                     {"movie": tr('Фильм'), "anime": tr('Аниме')}.get(show.get("kind"), tr('Сериал')),
         "displayTitle": display_title,
         "originalTitle": original_title,
         **({"searchTitles": meta.get("search_titles") or {}, "searchAliases": meta.get("search_aliases") or []}

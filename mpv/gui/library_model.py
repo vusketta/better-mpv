@@ -49,6 +49,11 @@ def update_episode_indices(built: dict[str, Any], before: dict, by_path: dict) -
     by_id, index = index_shows({"shows": changed})
     return before | by_id, by_path | index
 
+def catalog_kind(view):
+    """Presentation category; raw playback kind remains authoritative elsewhere."""
+    return view.get("catalogKind") or view.get("kind")
+
+
 def card_at(views: list[dict[str, Any]], index: int) -> dict[str, Any]:
     if not 0 <= index < len(views):
         return {}
@@ -128,7 +133,7 @@ class LibraryIndex:
                 result = []
                 for folded, raw, view in self._searchable:
                     text = raw.lower() if literal else folded
-                    if first not in text or (kind and view.get("kind") != kind):
+                    if first not in text or (kind and catalog_kind(view) != kind):
                         continue
                     if rest and rest[0] not in text:
                         continue
@@ -144,7 +149,7 @@ class LibraryIndex:
                     return matches(alternate)
             return found
         if kind:
-            return [v for v in self._ordered if v.get("kind") == kind]
+            return [v for v in self._ordered if catalog_kind(v) == kind]
         return self._ordered
 
 

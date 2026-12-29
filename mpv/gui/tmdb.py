@@ -463,6 +463,12 @@ class MetadataService:
                 pinned = self._pinned_id_locked(show)
             if pinned and not self._matches_pin(show, entry, pinned):
                 return True
+            if (show.get("kind") == "movie" and entry.get("tmdb_id")
+                    and "japanese_animation" not in entry
+                    and any(genre_key(g) == "animation" for g in (entry.get("genres") or ()))):
+                # A legacy Animation card does not prove Japanese origin.
+                # Upgrade it once through the existing bounded metadata worker.
+                return True
             if show.get("kind") == "anime":
                 # Upgrade a pre-localization entry once, even when its ordinary TTL
                 # has not expired. An empty dict is a completed (negative) lookup.
@@ -641,6 +647,14 @@ class MetadataService:
             if not isinstance(entry, dict) or not entry:
                 return {"title": custom_title} if custom_title else None
             data = dict(entry)
+            # Classification is locale-independent but must follow the exact
+            # same typed provider ID, never a similarly named cached title.
+            if (show.get("kind") == "movie" and type(data.get("japanese_animation")) is not bool
+                    and isinstance(other, dict) and type(other.get("japanese_animation")) is bool
+                    and parse_int(data.get("tmdb_id"), 0) > 0
+                    and parse_int(data.get("tmdb_id"), 0) == parse_int(other.get("tmdb_id"), 0)
+                    and data.get("media_type") == other.get("media_type") == "movie"):
+                data["japanese_animation"] = other["japanese_animation"]
             if show.get("kind") == "anime":
                 data["search_titles"], data["search_aliases"] = anime_titles.for_card(entry, other, "tv")
         year = str(data.get("year") or "")
@@ -1753,9 +1767,12 @@ class MetadataService:
             if isinstance(genre, dict) and genre.get("name"):
                 genres.append(str(genre["name"]))
 
+        genre_ids = [genre.get("id") for genre in (details.get("genres") or [])
+                     if isinstance(genre, dict)]
         result = {
             "tmdb_id": tmdb_id,
             "media_type": category,
+            "japanese_animation": japanese_animation(genre_ids, details),
             "title": str(details.get("name") or details.get("original_name") or show.get("folder") or ""),
             "original_title": str(details.get("original_name") or ""),
             "overview": str(details.get("overview") or ""),

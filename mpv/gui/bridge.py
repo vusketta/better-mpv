@@ -33,7 +33,7 @@ from release_notifications import ReleaseAlerts
 from release_discovery import Discovery
 import anilist
 from i18n import tr
-from library_model import LibraryIndex, LibraryRows, card_at, index_shows, update_episode_indices
+from library_model import LibraryIndex, LibraryRows, card_at, catalog_kind, index_shows, update_episode_indices
 from playback_bridge import PlaybackBridge
 from config import APP_VERSION, load_settings, save_library_folders
 from media import (
@@ -970,13 +970,13 @@ class ControlBridge(PlaybackBridge):
         self._continue_views = [view for view in views if view["canContinue"]]
         self.continueShowsChanged.emit()
 
-        series_count = sum(1 for view in views if view.get("kind") == "series")
-        anime_count = sum(1 for view in views if view.get("kind") == "anime")
+        series_count = sum(1 for view in views if catalog_kind(view) == "series")
+        anime_count = sum(1 for view in views if catalog_kind(view) == "anime")
         counts = {
             "continue": len(self._continue_views),
             "series": series_count,
             "anime": anime_count,
-            "movie": sum(1 for view in views if view.get("kind") == "movie"),
+            "movie": sum(1 for view in views if catalog_kind(view) == "movie"),
             "missing": sum(1 for view in views if view["kind"] == "movie" and view.get("missing") and not view.get("offline")),
             "all": len(views),
         }
@@ -1175,7 +1175,7 @@ class ControlBridge(PlaybackBridge):
         if self._page == "watchlist":
             saved = self.watchlist
             kind = self.watchlistKind
-            views = [v for v in views if v["id"] in saved and (kind == "all" or v["kind"] == kind)]
+            views = [v for v in views if v["id"] in saved and (kind == "all" or catalog_kind(v) == kind)]
             if self.watchlistSort == "priority":
                 priorities = self.watchlistPriorities
                 views.sort(key=lambda v: -backlog.rank(priorities.get(v["id"], backlog.DEFAULT)))
@@ -1495,9 +1495,13 @@ class ControlBridge(PlaybackBridge):
             else:
                 count = self._counts[self._page]
                 episodes = sum(v["episodeCount"] for v in views if v["kind"] == self._page)
-                subtitle = tr("{} {} · {} {} в библиотеке").format(
-                    count, vm.plural(count, tr('сериал'), tr('сериала'), tr('сериалов')),
-                    episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
+                films = sum(1 for v in views if catalog_kind(v) == self._page and v["kind"] == "movie")
+                if films:
+                    subtitle = tr("Тайтлов: {} · Фильмов: {} · Серий: {}").format(count, films, episodes)
+                else:
+                    subtitle = tr("{} {} · {} {} в библиотеке").format(
+                        count, vm.plural(count, tr('сериал'), tr('сериала'), tr('сериалов')),
+                        episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
         elif self._page == "movie":
             title, subtitle = tr("Фильмы"), tr("В библиотеке: {}").format(self._counts['movie'])
         elif self._page == "recent":

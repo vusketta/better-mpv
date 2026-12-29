@@ -321,6 +321,8 @@ ENGLISH = {
     "Управление коллекциями": "Manage collections",
     "Сбросить фильтры": "Reset filters",
     "Фильм": "Movie",
+    "Аниме-фильм": "Anime film",
+    "Тайтлов: {} · Фильмов: {} · Серий: {}": "Titles: {} · Films: {} · Episodes: {}",
     "Сериал": "TV show",
     "Загружаем описание и постер…": "Loading description and poster…",
     "Следующая серия · ": "Next episode · ",
