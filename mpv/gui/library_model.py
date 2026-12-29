@@ -57,6 +57,7 @@ def card_at(views: list[dict[str, Any]], index: int) -> dict[str, Any]:
     return card
 
 
+_PLAIN = re.compile(r"[a-zа-яё0-9 \x00._-]*")
 _SEPARATORS = re.compile(r"[.,:;!?«»“”\"()/\\_–—‑-]")
 _LATIN = re.compile(r"[\u00c0-\u024f\u1e00-\u1eff]")
 _EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.\x60"
@@ -70,12 +71,16 @@ def _unaccent(letter: str) -> str:
 
 
 def _fold(text: str) -> str:
-    # Only decompose Latin letters so й stays distinct from и.
-    text = unicodedata.normalize("NFC", text.lower()).replace("ё", "е")
-    if not text.isascii():
+    text = text.lower()
+    # Common titles and folder names need neither Unicode normalization nor accent lookup.
+    if _PLAIN.fullmatch(text):
+        text = text.replace("ё", "е").replace("-", " ").replace(".", " ").replace("_", " ")
+    else:
+        # Only decompose Latin letters so й stays distinct from и.
+        text = unicodedata.normalize("NFC", text).replace("ё", "е")
         for letter in set(_LATIN.findall(text)):
             text = text.replace(letter, _unaccent(letter))
-    text = _SEPARATORS.sub(" ", text)
+        text = _SEPARATORS.sub(" ", text)
     return " ".join(text.split()) if "  " in text else text.strip()
 
 
