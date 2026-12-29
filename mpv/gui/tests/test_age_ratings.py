@@ -106,6 +106,9 @@ class AgeRatingsServiceTests(unittest.TestCase):
         other = MetadataService(self.settings)
         other._token = lambda: ""
         with patch("tmdb.http_json", side_effect=AssertionError("network forbidden")):
+            self.assertEqual(other.age_ratings.cached("movie", 123), "16+")
+            self.assertEqual(other.age_ratings.cached("tv", 123), "6+")
+            self.assertIsNone(other.age_ratings.cached("movie", 999))
             self.assertEqual(other.age_ratings.lookup("movie", 123), "16+")
             self.assertEqual(other.age_ratings.lookup("tv", 123), "6+")
             other.clear_cache()

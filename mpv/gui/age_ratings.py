@@ -234,6 +234,18 @@ class AgeRatings:
             return newest
         return memory  # A short negative cache cools transient failures only.
 
+    def cached(self, category, number):
+        """Worker-only verified cache probe, including local metadata/disk.
+
+        Unlike lookup(), a missing or expired fact never requests TMDB.
+        A transient failure remains None, distinct from verified UNKNOWN.
+        """
+        if not _identity(category, number):
+            return None
+        epoch = self.service.cache_epoch
+        record = self._cached(category, number, epoch)
+        return record[0] if record is not None and self.service.cache_epoch == epoch else None
+
     def lookup(self, category, number, should_continue=lambda: True, *, deadline=None):
         """Resolve an exact TMDB identity; call only for an active age filter.
 
