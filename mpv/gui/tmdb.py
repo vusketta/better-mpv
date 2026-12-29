@@ -86,6 +86,37 @@ class MissingPickToken(ProviderError):
     pass
 
 
+def japanese_animation(genre_ids, row):
+    """Classify Japanese animation from provider data, never by title.
+
+    True/False are verified classifications; None means insufficient data.
+    Movie lists usually expose original_language rather than origin_country;
+    full movie details may instead supply production_countries.
+    """
+    if not isinstance(genre_ids, (list, tuple)):
+        return None
+    ids = {g for g in genre_ids if type(g) is int}
+    if not ids:
+        return None
+    if 16 not in ids:
+        return False
+    countries = row.get("origin_country")
+    countries = {c for c in countries if isinstance(c, str) and re.fullmatch(r"[A-Z]{2}", c)} \
+        if isinstance(countries, list) else set()
+    production = row.get("production_countries")
+    if isinstance(production, list):
+        countries.update(c["iso_3166_1"] for c in production if isinstance(c, dict)
+                         and isinstance(c.get("iso_3166_1"), str)
+                         and re.fullmatch(r"[A-Z]{2}", c["iso_3166_1"]))
+    language = row.get("original_language")
+    if "JP" in countries or language == "ja":
+        return True
+    if countries or (isinstance(language, str) and re.fullmatch(r"[a-z]{2}", language)
+                     and language != "xx"):
+        return False
+    return None
+
+
 def pick_overview(value: Any) -> str:
     """Bound and normalize an already available title synopsis for a card."""
     if not isinstance(value, str):
@@ -668,7 +699,11 @@ class MetadataService:
             wanted = {genre_key(g) for g in genres}
             ids = [str(i) for i, name in names.items() if genre_key(name) in wanted]
             if anime:
-                params.update(with_origin_country="JP", with_genres="16")
+                params["with_genres"] = "16"
+                if category == "movie":
+                    params["with_original_language"] = "ja"
+                else:
+                    params["with_origin_country"] = "JP"
             elif ids:
                 params["with_genres"] = "|".join(ids)
         query = urllib.parse.urlencode(params)
@@ -688,13 +723,18 @@ class MetadataService:
             tags = row.get("genre_ids") or []
             if not isinstance(tags, list):
                 continue
-            japanese_animation = 16 in tags and "JP" in (row.get("origin_country") or [])
-            if category == "tv" and ((not anime and japanese_animation)
-                                     or (anime and seed_id and not japanese_animation)):
+            classification = japanese_animation(tags, row)
+            if category == "movie":
+                # Keep western animation and Japanese live-action films;
+                # unclassified animated titles are not safe film candidates.
+                if classification is not anime:
+                    continue
+            elif (not anime and classification is True) or (
+                    anime and (classification is False or (seed_id and classification is not True))):
                 continue
             image = row.get("poster_path") or ""
             cards.append(dict(displayTitle=title[:250], genres=[names[g] for g in tags if type(g) is int and g in names],
-                              overview=pick_overview(row.get("overview")),
+                              overview=pick_overview(row.get("overview")), japaneseAnimation=classification,
                               yearText=str(row.get("release_date") or row.get("first_air_date") or "")[:4],
                               rating=max(0., min(10., parse_float(row.get("vote_average"), 0.))),
                               votes=max(0, parse_int(row.get("vote_count"), 0)),

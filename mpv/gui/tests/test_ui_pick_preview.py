@@ -158,6 +158,8 @@ class PickPreviewTests(WindowTests):
                    url='https://www.themoviedb.org/tv/912')
         key = json.dumps(("anime", "ru-RU", 0, (), 1), ensure_ascii=False)
         pc.write_page(self.app.tmdb, key, [row], 0, self.app.tmdb.cache_epoch)
+        movie_key = json.dumps(("anime", "ru-RU", ("movie", 0), (), 1), ensure_ascii=False)
+        pc.write_page(self.app.tmdb, movie_key, [], 0, self.app.tmdb.cache_epoch)
         started, release = threading.Event(), threading.Event()
         def details(*args, **kwargs):
             started.set()

@@ -135,11 +135,40 @@ def choose_available(available, favorite, learned, recent, carry, skips, seed,
     return cards
 
 
+def movie_classification(row):
+    """Legacy normalized rows retain all known genres but no country/language."""
+    classified = row.get("japaneseAnimation")
+    if type(classified) is bool:
+        return classified
+    genres = row.get("genres")
+    if not isinstance(genres, (list, tuple)) or not genres:
+        return None
+    keys = {genre_key(g) for g in genres if isinstance(g, str) and g}
+    if "animation" in keys or not keys:
+        return None
+    return False
+
+
+def matches_kind(row, kind):
+    """Keep the original movie/TV media type, separate from a recommendation lane."""
+    raw = row.get("kind")
+    if raw == "movie":
+        classified = row.get("japaneseAnimation")
+        if classified is True:
+            return kind == "anime"
+        # Old animated catalogue rows lack origin/language. Don't train the
+        # movie deck from uncertain animation; ordinary unbound local files
+        # without genre metadata still belong to their chosen folder kind.
+        if classified is not False and "animation" in {genre_key(g) for g in row.get("genres") or ()}:
+            return False
+    return raw == kind
+
+
 def profile(views, kind, ratings, favorites):
     weights, counts = Counter(), Counter()
     favorite = {genre_key(g) for g in favorites if genre_key(g)}
     for row in views:
-        if row.get("kind") != kind:
+        if not matches_kind(row, kind):
             continue
         score = ratings.get(row.get("linkedId"), ratings.get(row.get("id")))
         watched = row.get("watchedCount") or row.get("manualWatched")
@@ -304,21 +333,28 @@ class Request:
 
 
 def seed_titles(req, salt):
-    """Select positive evidence only; send IDs, never the history/ratings themselves."""
+    """Select positive evidence only; send typed IDs, never the history/ratings themselves."""
     items = {}
-    kind = "movie" if req.kind == "movie" else "tv"
-    prefix = f"tmdb:{kind}:"
+    default_type = "movie" if req.kind == "movie" else "tv"
     for row in req.views:
-        if row.get("kind") != req.kind:
+        if not matches_kind(row, req.kind):
+            continue
+        if req.kind == "movie" and movie_classification(row) is not False:
             continue
         score = req.ratings.get(row.get("linkedId"), req.ratings.get(row.get("id"), 0))
         watched = row.get("watchedCount") or row.get("manualWatched")
         if (score and score < 7) or (not score and not watched):
             continue
         key = identity(row)
-        if key.startswith(prefix) and key[len(prefix):].isdigit():
-            number = int(key[len(prefix):])
-            items[number] = (score or 6, row.get("displayTitle") or "")
+        parts = key.split(":")
+        if (len(parts) != 3 or parts[0] != "tmdb" or parts[1] not in ("movie", "tv")
+                or not parts[2].isdigit()):
+            continue
+        category, number = parts[1], int(parts[2])
+        if category != default_type and not (req.kind == "anime" and category == "movie"
+                                             and row.get("japaneseAnimation") is True):
+            continue
+        items[(category, number)] = (score or 6, row.get("displayTitle") or "")
     rng = random.Random(salt)
     ranked = sorted(sorted(items), key=lambda k: (items[k][0], rng.random()), reverse=True)
     return {i: items[i][1] for i in ranked[:4]}
@@ -485,7 +521,12 @@ class Engine:
         sources = list(seeds)
         # Interleave watched anchors with broad genre discovery, including on
         # empty profiles. Each source follows its own monotonic provider cursor.
-        sources.insert(min(1, len(sources)), 0)
+        default_type = "movie" if req.kind == "movie" else "tv"
+        sources.insert(min(1, len(sources)), (default_type, 0))
+        if req.kind == "anime":
+            # A full-length anime keeps a movie provider identity and movie
+            # playback semantics; its recommendations belong in Anime.
+            sources.insert(min(2, len(sources)), ("movie", 0))
         key = (req.kind, req.locale, self.service.cache_epoch, tuple(preferred), tuple(seeds))
         with self.lock:
             deck = self.decks.get(key)
@@ -498,25 +539,43 @@ class Engine:
 
     def _load(self, deck, source, page):
         kind, locale, epoch, genres, _ = deck.key
-        category = "movie" if kind == "movie" else "tv"
-        # Do not store seed titles, local IDs, ratings, tokens or local paths.
-        key = json.dumps((kind, locale, source, () if source else genres, page), ensure_ascii=False)
+        category, number = source
+        default_type = "movie" if kind == "movie" else "tv"
+        # Preserve old cache keys for the original provider lane; the new
+        # anime movie source has a typed key, separate even for equal IDs.
+        cache_source = number if category == default_type else source
+        key = json.dumps((kind, locale, cache_source, () if number else genres, page), ensure_ascii=False)
         saved = pick_cache.read_page(self.service, key)
+        unsafe = False
+        def valid_movie(row):
+            return (provider_key(row.get("url")).startswith("tmdb:movie:")
+                    and movie_classification(row) is (kind == "anime"))
+
+        if saved and category == "movie":
+            verified = [r for r in saved[1] if valid_movie(r)]
+            unsafe = len(verified) != len(saved[1])
+            # Legacy animated rows have no verified origin. Revalidate only
+            # affected pages and keep verified non-anime rows for offline use.
+            saved = (saved[0] and not unsafe, verified, saved[2])
         if saved and saved[0]:
             return saved[1:]
         try:
-            if source:
-                rows, nxt = self.service.related_picks(category, source, anime=kind == "anime",
+            if number:
+                rows, nxt = self.service.related_picks(category, number, anime=kind == "anime",
                                                        page=page, locale=locale)
             else:
                 rows, nxt = self.service.discover_picks(category, genres, set(), anime=kind == "anime",
                                                         page=page, locale=locale)
         except MissingPickToken:
-            raise
-        except Exception:
-            if saved:
+            if category == "movie" and saved and saved[1]:
                 return saved[1:]
             raise
+        except Exception:
+            if saved and (saved[1] or not unsafe):
+                return saved[1:]
+            raise
+        if category == "movie":
+            rows = [r for r in rows if valid_movie(r)]
         pick_cache.write_page(self.service, key, rows, nxt, epoch)
         return rows, nxt
 
@@ -559,7 +618,8 @@ class Engine:
                 for r in rows:
                     k = identity(r)
                     if k and k not in deck.rows:
-                        deck.rows[k] = dict(r, kind=req.kind, seedTitle=seeds.get(source, ""))
+                        media_kind = "movie" if source[0] == "movie" else req.kind
+                        deck.rows[k] = dict(r, kind=media_kind, seedTitle=seeds.get(source, ""))
                     # Retain recently fetched items; prioritize discarding cards
                     # already delivered if a long-lived deck reaches its bound.
                     if len(deck.rows) > RESERVOIR:
@@ -618,7 +678,7 @@ class Engine:
                                              limit=remaining, allow_skipped=not more and not fresh_only and not selected))
 
         if not req.external:
-            local = [r for r in req.views if r.get("kind") == req.kind]
+            local = [r for r in req.views if matches_kind(r, req.kind)]
             expanded = expand_local_seen(local, seen)
             # Learned aliases belong only to a currently valid local request
             # and its per-kind runtime history. A replay resets them too.

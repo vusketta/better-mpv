@@ -61,6 +61,8 @@ class LazyPickOverviewTests(unittest.TestCase):
         key = json.dumps(("anime", "ru-RU", 0, (), 1), ensure_ascii=False)
         row = remote(912, poster=False)
         pc.write_page(self.service, key, [row], 0, self.service.cache_epoch)
+        movie_key = json.dumps(("anime", "ru-RU", ("movie", 0), (), 1), ensure_ascii=False)
+        pc.write_page(self.service, movie_key, [], 0, self.service.cache_epoch)
         req = replace(request(1), kind="anime")
         engine = picks.Engine(self.service, lambda *args: None)
         engine.latest = 1
