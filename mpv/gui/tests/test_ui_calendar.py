@@ -63,7 +63,7 @@ class CalendarTests(WindowTests):
             QTest.qWait(80)
             self.click(self.find("objectName", "releaseScope-1"))
             app.anilist.pending[42] = None
-            getattr(app.anilist, "statusChanged", app.anilist.changed).emit()
+            app.anilist.statusChanged.emit()
             QTest.qWait(60)
             self.assertTrue(self.find("objectName", "refresh-calendar").property("spinning"))
             self.click(self.find("objectName", "releaseFilter-series"))
@@ -72,7 +72,7 @@ class CalendarTests(WindowTests):
             self.assertTrue(self.find("objectName", "refresh-calendar").property("spinning"))
             app.anilist.pending.clear()
             app.anilist.failed.add(42)
-            getattr(app.anilist, "statusChanged", app.anilist.changed).emit()
+            app.anilist.statusChanged.emit()
             QTest.qWait(60)
             self.assertFalse(self.find("objectName", "refresh-calendar").property("spinning"))
             self.assertIn("Не удалось обновить", self.find("objectName", "calendar-fetch-status").property("text"))

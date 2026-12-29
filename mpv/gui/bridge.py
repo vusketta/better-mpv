@@ -258,7 +258,7 @@ class ControlBridge(PlaybackBridge):
         self.anilist.results.connect(self.animeResults)
         self.anilist.changed.connect(self.calendarChanged)
         # Provider queue transitions are independent of data arrival.
-        getattr(self.anilist, "statusChanged", self.anilist.changed).connect(self.calendarStatusChanged)
+        self.anilist.statusChanged.connect(self.calendarStatusChanged)
         self.calendarChanged.connect(self.calendarStatusChanged)
         self.metaChanged.connect(self.calendarStatusChanged)
         self._calendar_next_refresh = 0.0
@@ -1130,16 +1130,14 @@ class ControlBridge(PlaybackBridge):
         states = {kind: dict(tracked=0, undated=0, loading=False, errors=0)
                   for kind in ("series", "anime")}
         links = self.journal.options.get("anime_links") or {}
-        working = getattr(self.anilist, "working", bool(self.anilist.busy
-                         or any(self.anilist.pending.keys())))
-        work_state = getattr(self.tmdb, "calendar_work_state", None)
+        working = self.anilist.working
         for show in candidates:
             entry = states[show["kind"]]
             entry["tracked"] += 1
             if show["id"] not in upcoming:
                 entry["undated"] += 1
             meta = self.tmdb.cached(show) or {}
-            tmdb = work_state(show) if work_state else {"loading": self._meta_fetching, "failed": False}
+            tmdb = self.tmdb.calendar_work_state(show)
             link = release_calendar.link_for(show, links)
             entry["loading"] = entry["loading"] or bool(tmdb.get("loading") or (link and working))
             if meta.get("schedule_error") or tmdb.get("failed") or (link and link["media"] in self.anilist.failed):
