@@ -47,6 +47,35 @@ public class SyntheticPython {
 
 @unittest.skipUnless(os.name == "nt", "PowerShell runtime installer requires Windows")
 class RuntimeInstallTests(unittest.TestCase):
+    def assert_launcher_runtime(self, launcher, expected):
+        # Windows runners may expose TEMP via an 8.3 alias while PowerShell
+        # emits the canonical long path. Verify the absolute, exact existing
+        # executable and reject ambiguous launcher definitions.
+        paths = [Path(line.removeprefix("python_exe=")) for line in launcher.splitlines()
+                 if line.startswith("python_exe=")]
+        self.assertEqual(len(paths), 1)
+        actual = paths[0]
+        self.assertTrue(actual.is_absolute())
+        self.assertTrue(actual.is_file())
+        self.assertTrue(actual.samefile(expected))
+        self.assertEqual(actual.resolve(strict=True), expected.resolve(strict=True))
+
+    def test_launcher_runtime_checks_identity_and_rejects_ambiguous_targets(self):
+        with tempfile.TemporaryDirectory(prefix="better-mpv-launcher-") as temp:
+            root = Path(temp)
+            runtime = root / "runtime"
+            runtime.mkdir()
+            expected = runtime / "pythonw.exe"
+            expected.write_bytes(b"synthetic launcher")
+            other = root / "pythonw.exe"
+            other.write_bytes(expected.read_bytes())
+            alias = runtime / ".." / runtime.name / expected.name
+            self.assert_launcher_runtime(f"python_exe={alias}", expected)
+            with self.assertRaises(AssertionError):
+                self.assert_launcher_runtime(f"python_exe={other}", expected)
+            with self.assertRaises(AssertionError):
+                self.assert_launcher_runtime(f"python_exe={expected}\npython_exe={other}", expected)
+
     def test_validate_replacement_before_moving_the_previous_runtime(self):
         with tempfile.TemporaryDirectory(prefix="better-mpv-runtime-") as temp:
             root = Path(temp)
@@ -116,7 +145,7 @@ class RuntimeInstallTests(unittest.TestCase):
             self.assertFalse((runtime / "Lib/sub/__pycache__").exists())
             self.assertEqual([p.name for p in (runtime / "Lib/site-packages").iterdir()], ["better-mpv-venv.pth"])
             launcher = (target / "script-opts/open_gui.conf").read_text(encoding="utf-8-sig")
-            self.assertIn(f"python_exe={runtime / 'pythonw.exe'}", launcher.splitlines())
+            self.assert_launcher_runtime(launcher, runtime / "pythonw.exe")
             self.assertTrue((target / "gui/main.py").exists())
 
             marker = runtime / "reused.txt"
@@ -158,5 +187,5 @@ class RuntimeInstallTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
             self.assertIn(b"using the validated venv launcher", result.stdout)
             text = (fresh_target / "script-opts/open_gui.conf").read_text(encoding="utf-8-sig")
-            self.assertIn(f"python_exe={fresh_scripts / 'pythonw.exe'}", text.splitlines())
+            self.assert_launcher_runtime(text, fresh_scripts / "pythonw.exe")
             self.assertFalse((fresh / "python-runtime").exists())
