@@ -509,14 +509,17 @@ class ControlBridge(PlaybackBridge):
 
     def _deletion_snapshot(self, key: str):
         show = self._built_by_id.get(key)
-        if self._page != "storage" or not show or show.get("missing") or self._player_busy or self._rescan_busy:
+        if (self._page != "storage" or not show or show.get("missing")
+                or self._player_busy or self._rescan_busy or self._scan_active):
             raise ValueError(tr("Обновите библиотеку и повторите попытку"))
         if not self.features.get("storage"):
             raise ValueError(tr("Хранилище отключено"))
         roots = tuple(Path(root) for root in self.settings["library_roots"])
+        return roots, storage_delete.snapshot(show, roots, self._deletion_playing_path())
+
+    def _deletion_playing_path(self):
         state = self.player_manager.state()
-        active = state.get("path") if state.get("running") and not state.get("idle") else None
-        return roots, storage_delete.snapshot(show, roots, active)
+        return state.get("path") if state.get("running") and not state.get("idle") else None
 
     @Slot(str, result="QVariantMap")
     def prepareDeletion(self, key: str) -> dict[str, Any]:
@@ -553,6 +556,7 @@ class ControlBridge(PlaybackBridge):
                 for file in files:
                     if storage_delete.inspect_video(file.path, roots) != file:
                         raise ValueError(tr("Файл изменился. Проверьте список снова."))
+                    storage_delete.check_playing(file.path, self._deletion_playing_path())
                     storage_delete.recycle(file.path)
                     deleted += 1
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
