@@ -84,6 +84,13 @@ _TV_GENRE_IDS = frozenset((10759, 16, 35, 80, 99, 18, 10751, 10762, 9648, 10763,
                            10764, 10765, 10766, 10767, 10768, 37))
 
 
+PICK_AGES = frozenset(("0+", "6+", "12+", "16+", "18+", "unknown"))
+
+
+def canonical_pick_age(value):
+    return value if isinstance(value, str) and value in PICK_AGES else ""
+
+
 def canonical_pick_genres(values):
     if not isinstance(values, (list, tuple, set, frozenset)):
         return ()
@@ -725,21 +732,26 @@ class MetadataService:
         return {"tmdbId": tmdb_id, "title": title, "baseTitle": base_title,
                 "hasOverride": bool(tmdb_id > 0 or title)}
 
-    def discover_picks(self, category, genres, excluded, anime=False, page=1, locale=None, *, filter_genres=()):
-        return self._pick_page(category, genres, excluded, anime, page, locale, 0, filter_genres=filter_genres)
+    def discover_picks(self, category, genres, excluded, anime=False, page=1, locale=None, *,
+                       filter_genres=(), age_rating=""):
+        return self._pick_page(category, genres, excluded, anime, page, locale, 0,
+                               filter_genres=filter_genres, age_rating=age_rating)
 
     def related_picks(self, category, seed_id, *, anime, page, locale):
         if type(seed_id) is not int or not 0 < seed_id < 10**16:
             raise ValueError("Invalid recommendation seed")
         return self._pick_page(category, (), (), anime, page, locale, seed_id)
 
-    def _pick_page(self, category, genres, excluded, anime, page, locale, seed_id, *, filter_genres=()):
+    def _pick_page(self, category, genres, excluded, anime, page, locale, seed_id, *,
+                   filter_genres=(), age_rating=""):
         if category not in ("movie", "tv") or type(page) is not int or not 1 <= page <= 500:
             raise ValueError("Invalid discovery request")
         locale = locale or self.locale
         if locale not in ("ru-RU", "en-US"):
             raise ValueError("Invalid discovery locale")
         filters = canonical_pick_genres(filter_genres)
+        age_rating = canonical_pick_age(age_rating)
+        exact_movie_cert = category == "movie" and not seed_id and age_rating not in ("", "unknown")
         strict_ids = provider_genre_ids(category, filters)
         if filters and not strict_ids:
             return [], 0
@@ -753,6 +765,10 @@ class MetadataService:
         else:
             path = f"discover/{category}"
             params.update({"include_adult": "false", "vote_count.gte": 50})
+            if exact_movie_cert:
+                # The exact RU certification query is provider-side evidence.
+                # TV and unknown ratings require a separate typed lookup.
+                params.update(certification_country="RU", region="RU", certification=age_rating)
             ids = [str(i) for i in (strict_ids if filters else provider_genre_ids(category, genres))]
             if anime:
                 # The engine splits mixed anime OR selections into one cursor
@@ -798,6 +814,7 @@ class MetadataService:
             image = row.get("poster_path") or ""
             cards.append(dict(displayTitle=title[:250], genres=[names[g] for g in tags if type(g) is int and g in names],
                               overview=pick_overview(row.get("overview")), japaneseAnimation=classification,
+                              **({"ageRating": age_rating, "ageRatingSource": "discover"} if exact_movie_cert else {}),
                               yearText=str(row.get("release_date") or row.get("first_air_date") or "")[:4],
                               rating=max(0., min(10., parse_float(row.get("vote_average"), 0.))),
                               votes=max(0, parse_int(row.get("vote_count"), 0)),

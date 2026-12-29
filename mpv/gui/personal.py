@@ -9,7 +9,7 @@ import re
 import sqlite3
 import picks
 import pick_feedback as feedback
-from tmdb import genre_key, canonical_pick_genres, pick_filter_genre_choices
+from tmdb import genre_key, canonical_pick_genres, pick_filter_genre_choices, canonical_pick_age
 import time
 from datetime import date
 
@@ -266,15 +266,17 @@ class PersonalBridge(QObject):
 
     @Slot(bool, str, result=bool)
     @Slot(bool, str, "QVariantList", result=bool)
-    def hasSeenPicks(self, external, kind, genres=()):
-        return self._picks_engine is not None and self._picks_engine.has_seen(external, kind, genres)
+    @Slot(bool, str, "QVariantList", str, result=bool)
+    def hasSeenPicks(self, external, kind, genres=(), age=""):
+        return self._picks_engine is not None and self._picks_engine.has_seen(external, kind, genres, age)
 
     @Slot(bool, str)
     @Slot(bool, str, "QVariantList")
-    def restartPicks(self, external, kind, genres=()):
+    @Slot(bool, str, "QVariantList", str)
+    def restartPicks(self, external, kind, genres=(), age=""):
         self.cancelPicks()
         if self._picks_engine is not None:
-            self._picks_engine.restart(external, kind, genres)
+            self._picks_engine.restart(external, kind, genres, age)
 
     @Slot("QVariantList")
     def warmPickPosters(self, cards):
@@ -313,7 +315,8 @@ class PersonalBridge(QObject):
     @Slot(bool, str, int, result=int)
     @Slot(bool, str, int, int, result=int)
     @Slot(bool, str, int, int, "QVariantList", result=int)
-    def requestPicks(self, external, kind, page=1, limit=picks.BATCH, genres=()):
+    @Slot(bool, str, int, int, "QVariantList", str, result=int)
+    def requestPicks(self, external, kind, page=1, limit=picks.BATCH, genres=(), age=""):
         self._pick_request += 1
         number = self._pick_request
         if self._closing or kind not in ("series", "anime", "movie"):
@@ -333,7 +336,8 @@ class PersonalBridge(QObject):
                                 tuple(self.favoriteGenres), tuple(self.journal.options.get("hiddenPicks", [])),
                                 frozenset(self._pick_added), max(1, page), self.tmdb.cache_epoch,
                                 skipped=self.journal.options.get(feedback.SKIP_OPTION, {}),
-                                limit=max(1, min(picks.BATCH, limit)), genres=canonical_pick_genres(genres))
+                                limit=max(1, min(picks.BATCH, limit)), genres=canonical_pick_genres(genres),
+                                age=canonical_pick_age(age))
         self._pick_snapshot = request
         self._pick_delivered = set()
         self._picks_engine.submit(request)

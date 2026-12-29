@@ -63,6 +63,7 @@ class PickGenreFilterTests(unittest.TestCase):
                 self.assertLessEqual(len(calls), number * picks.MAX_FETCH)
         self.assertEqual(set(reports), {"tmdb:movie:1", "tmdb:movie:2", "tmdb:tv:1", "tmdb:tv:2"})
         self.assertEqual(len(reports), 4)
+        test_pick_cache.until(lambda: not engine.impressions.writing)
         self.assertEqual(set(calls), {("tv", "16,18"), ("movie", "16,18"),
                                       ("tv", "16,35"), ("movie", "16,35")})
 
