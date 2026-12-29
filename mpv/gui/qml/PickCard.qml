@@ -52,6 +52,13 @@ Item {
         id: content
         width: parent.width
         spacing: 5
+        // The focused menu button may move only when Column lays out the
+        // caption, after the shelf and card heights have already changed.
+        onPositioningComplete: {
+            if (bookmark.activeFocus) card.revealRequested(bookmark)
+            else if (primary.activeFocus) card.revealRequested(primary)
+            else if (more.activeFocus) card.revealRequested(more)
+        }
         Poster {
             id: art
             objectName: 'pick-art'

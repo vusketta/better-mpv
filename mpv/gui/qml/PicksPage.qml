@@ -427,20 +427,28 @@ Item {
                 // when a keyboard control is focused, reveal it after layout.
                 onContentHeightChanged: {
                     contentY = Math.max(0, Math.min(contentY, contentHeight - height))
+                    updateFocusReveal()
+                }
+                onWidthChanged: updateFocusReveal()
+                onHeightChanged: updateFocusReveal()
+                function revealFocus() {
+                    const win = scroller.Window.window
+                    const focused = win ? win.activeFocusItem : null
+                    let parent = focused
+                    while (parent && parent !== shelf) parent = parent.parent
+                    if (focused && parent === shelf) scroller.reveal(focused)
+                }
+                function updateFocusReveal() {
+                    // Reveal immediately as each relevant geometry changes. A
+                    // timer alone may be delayed behind the rendering pass,
+                    // leaving keyboard focus below the clipped viewport.
+                    revealFocus()
                     if (resizeFocus) resizeFocus.restart()
                 }
-                onWidthChanged: if (resizeFocus) resizeFocus.restart()
-                onHeightChanged: if (resizeFocus) resizeFocus.restart()
                 Timer {
                     id: resizeFocus
                     interval: 0
-                    onTriggered: {
-                        const win = scroller.Window.window
-                        const focused = win ? win.activeFocusItem : null
-                        let parent = focused
-                        while (parent && parent !== shelf) parent = parent.parent
-                        if (parent === shelf) scroller.reveal(focused)
-                    }
+                    onTriggered: scroller.revealFocus()
                 }
                 function reveal(item) {
                     const top = item.mapToItem(scroller.contentItem, 0, 0).y
@@ -528,6 +536,8 @@ Item {
                             x: Math.round((shelf.width - shelf.rowWidth(rowIndex)) / 2) +
                                 (index - shelf.firstInRow(rowIndex)) * (width + shelf.columnSpacing)
                             y: rowIndex * (shelf.rowHeight + shelf.rowSpacing)
+                            onYChanged: if (previewFocused) scroller.updateFocusReveal()
+                            onHeightChanged: if (previewFocused) scroller.updateFocusReveal()
                             entry: picks.cards[index] || null
                             busy: !picks.scopeReady
                             previewed: available && !!picks.previewEntry &&
