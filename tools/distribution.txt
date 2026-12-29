@@ -55,6 +55,7 @@ mpv/gui/qml/ExternalSearch.qml
 mpv/gui/qml/FilmEdge.qml
 mpv/gui/qml/FilterBar.qml
 mpv/gui/qml/HeroBanner.qml
+mpv/gui/qml/DetailHero.qml
 mpv/gui/qml/EpisodeHeatmap.qml
 mpv/gui/qml/HistoryPage.qml
 mpv/gui/qml/IconButton.qml

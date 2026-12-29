@@ -119,16 +119,60 @@ ListView {
             Layout.fillWidth: true
             columns: page.chartInline ? 2 : 1
             columnSpacing: 12; rowSpacing: 12
-            HeroBanner {
+            DetailHero {
                 objectName: 'detail-banner'
                 Layout.fillHeight: page.chartInline
                 Layout.fillWidth: true
                 Layout.preferredWidth: parent.columns === 2 ? page.width * 0.57 : page.width
                 Layout.alignment: Qt.AlignTop
-                detail: true
                 show: page.show
                 showRatingChartAction: page.chartAvailable && !page.chartInline
+                inlineChart: page.chartInline
                 onRatingChartRequested: heatmapPopup.open()
+                personalActions: [
+                    WatchlistButton { showKey: page.show.id || '' },
+                    Loader {
+                        active: !!page.show.id && !!page.Window.window && !!page.Window.window.bookmarks[page.show.id]
+                        visible: active
+                        sourceComponent: BacklogPriority { showKey: page.show.id || '' }
+                    },
+                    UiButton {
+                        width: Math.min(implicitWidth, parent.width)
+                        visible: app.features.collections
+                        text: page.tr('Коллекции'); glyph: 'collections_bookmark'
+                        onClicked: groups.open()
+                    },
+                    MarkButton {
+                        width: Math.min(implicitWidth, parent.width)
+                        visible: app.features.marks && !(page.show && page.show.manual)
+                        readonly property bool availableOnly: !page.movie && !!page.show.linkedId
+                        title: page.movie ? page.tr('Прогресс') : availableOnly ? page.tr('Доступные серии') : page.tr('Весь сериал')
+                        showKey: page.show.id || ''
+                        done: availableOnly ? !!page.show.availableWatched : !!page.show.completed
+                    },
+                    MarkButton {
+                        width: Math.min(implicitWidth, parent.width)
+                        visible: app.features.marks && !page.movie && !(page.show && page.show.manual)
+                        title: page.currentSeason.label || page.tr('Сезон'); showKey: page.show.id || ''
+                        season: page.season
+                        done: page.currentSeason.watchedCount === page.currentSeason.episodeCount
+                    },
+                    UiButton {
+                        width: Math.min(implicitWidth, parent.width)
+                        visible: page.hasShow && page.show.manual && app.features.marks
+                        glyph: page.show.manualWatched ? 'check_circle' : 'radio_button_unchecked'
+                        text: page.show.manualWatched ? page.tr('Просмотрено') : page.tr('Отметить просмотренным')
+                        ink: page.show.manualWatched ? app.theme.colors.green : app.theme.colors.ink2
+                        onClicked: app.markProgress(page.show.id, '', -1, !page.show.manualWatched)
+                    },
+                    UiButton {
+                        width: Math.min(implicitWidth, parent.width)
+                        objectName: 'show-my-rating'
+                        glyph: 'star'
+                        text: page.tr('Моя оценка') + (app.myRatings[page.show.id] ? ': ' + app.myRatings[page.show.id] + '/10' : '')
+                        onClicked: showRating.ask(page.show.id, page.show.displayTitle)
+                    }
+                ]
             }
             EpisodeHeatmap {
                 id: heatmap
@@ -188,124 +232,89 @@ ListView {
             ToolTip.text: page.tr('Только сеансы с подтверждением конца файла mpv. Продолжение просмотра тоже считается.')
         }
 
-        RowLayout {
+        Rectangle {
+            objectName: 'detail-tools'
             visible: page.hasShow
             Layout.fillWidth: true
-            WatchlistButton { showKey: page.show.id || '' }
-            Loader {
-                active: !!page.show.id && !!page.Window.window && !!page.Window.window.bookmarks[page.show.id]
-                visible: active
-                sourceComponent: BacklogPriority { showKey: page.show.id || '' }
-            }
-            UiButton {
-                visible: app.features.collections
-                text: page.tr('Коллекции'); glyph: 'collections_bookmark'
-                onClicked: groups.open()
-            }
-            ExternalSearch { visible: page.hasShow; compact: page.width < 1000; showId: page.show.id || '' }
-            Collections { id: groups; showKey: page.show.id || '' }
-            UiButton {
-                visible: page.hasShow && !(page.show && page.show.manual)
-                glyph: 'edit'
-                text: page.tr('Метаданные')
-                onClicked: meta.openFor()
-            }
-            MetadataDialog { id: meta; showKey: page.show.id || '' }
-            UiButton {
-                visible: page.hasShow && page.show.manual
-                glyph: 'edit'
-                text: page.tr('Изменить')
-                onClicked: manualDialog.openFor(page.show.id)
-            }
-            ManualEntryDialog { id: manualDialog }
-            Item { Layout.fillWidth: true }
-            MarkButton {
-                visible: app.features.marks && !(page.show && page.show.manual)
-                readonly property bool availableOnly: !page.movie && !!page.show.linkedId
-                title: page.movie ? page.tr('Прогресс') : availableOnly ? page.tr('Доступные серии') : page.tr('Весь сериал')
-                showKey: page.show.id || ''
-                done: availableOnly ? !!page.show.availableWatched : !!page.show.completed
-            }
-            MarkButton {
-                visible: app.features.marks && !page.movie && !(page.show && page.show.manual)
-                title: page.currentSeason.label || page.tr('Сезон'); showKey: page.show.id || ''
-                season: page.season
-                done: page.currentSeason.watchedCount === page.currentSeason.episodeCount
-            }
-            UiButton {
-                visible: page.hasShow && page.show.manual && app.features.marks
-                glyph: page.show.manualWatched ? 'check_circle' : 'radio_button_unchecked'
-                text: page.show.manualWatched ? page.tr('Просмотрено') : page.tr('Отметить просмотренным')
-                ink: page.show.manualWatched ? app.theme.colors.green : app.theme.colors.ink2
-                onClicked: app.markProgress(page.show.id, '', -1, !page.show.manualWatched)
-            }
-            UiButton {
-                objectName: 'remove-movie'
-                visible: page.hasShow && page.show.kind === 'movie' && !!page.show.missing && !page.show.offline
-                glyph: 'delete_outline'
-                text: app.translations['Убрать из библиотеки'] || 'Убрать из библиотеки'
-                ink: app.theme.colors.danger
-                onClicked: removal.ask([{ id: page.show.id, title: page.show.displayTitle || page.show.title || '' }])
-            }
-            RemoveMovies { id: removal }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            visible: page.hasShow
-            CardLinks { show: page.show }
-            UiButton {
-                objectName: 'edit-download-url'
-                glyph: 'edit'
-                text: page.tr('Ссылка для скачивания')
-                onClicked: downloadDialog.openFor(page.show.id)
-            }
-            DownloadLinkDialog { id: downloadDialog }
-            UiButton {
-                objectName: 'show-my-rating'
-                glyph: 'star'
-                text: page.tr('Моя оценка') + (app.myRatings[page.show.id] ? ': ' + app.myRatings[page.show.id] + '/10' : '')
-                onClicked: showRating.ask(page.show.id, page.show.displayTitle)
-            }
-            RatingDialog { id: showRating }
-            UiButton {
-                objectName: 'toggle-release-details'
-                visible: !page.movie && !releaseDetails.hasPreview
-                glyph: 'calendar_month'
-                text: page.tr('Календарь')
-                checked: page.expandedCalendarId === page.show.id
-                Accessible.checkable: true
-                Accessible.checked: checked
-                onClicked: page.expandedCalendarId = checked ? '' : page.show.id
-            }
-            Item { Layout.fillWidth: true }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            visible: page.hasShow && (!!page.show.manual || !!page.show.linkedId)
-            UiButton {
-                objectName: "manual-link"
-                enabled: !app.scanActive
-                readonly property bool detach: !!page.show.linkedId || !!page.show.pendingLink
-                text: detach ? page.tr('Отменить связывание') : page.tr('Связать с файлом')
-                onClicked: {
-                    if (detach) app.unlinkManual(page.show.linkedId || page.show.id)
-                    else picker.choose(page.show.id)
+            implicitHeight: toolsCol.implicitHeight + 20
+            radius: T.radiusLg
+            color: app.theme.colors.panel
+            border.color: app.theme.colors.line
+            ColumnLayout {
+                id: toolsCol
+                anchors.fill: parent
+                anchors.margins: 10
+                spacing: 6
+                Text {
+                    Layout.fillWidth: true
+                    text: page.tr('Метаданные и ссылки')
+                    font.family: T.family
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    color: app.theme.colors.muted
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Item {
+                        implicitWidth: externalLinks.implicitWidth
+                        implicitHeight: 44
+                        CardLinks {
+                            id: externalLinks
+                            anchors.verticalCenter: parent.verticalCenter
+                            show: page.show
+                        }
+                    }
+                    ExternalSearch {
+                        showId: page.show.id || ''
+                        compact: false
+                    }
+                    UiButton {
+                        objectName: 'edit-download-url'
+                        width: Math.min(implicitWidth, parent.width)
+                        glyph: 'edit'
+                        text: page.tr('Ссылка для скачивания')
+                        onClicked: downloadDialog.openFor(page.show.id)
+                    }
+                    UiButton {
+                        visible: !page.show.manual
+                        glyph: 'edit'
+                        text: page.tr('Метаданные')
+                        onClicked: meta.openFor()
+                    }
+                    UiButton {
+                        visible: !!page.show.manual
+                        glyph: 'edit'
+                        text: page.tr('Изменить')
+                        onClicked: manualDialog.openFor(page.show.id)
+                    }
+                    UiButton {
+                        objectName: 'toggle-release-details'
+                        visible: !page.movie && !releaseDetails.hasPreview
+                        glyph: 'calendar_month'
+                        text: page.tr('Календарь')
+                        checked: page.expandedCalendarId === page.show.id
+                        Accessible.checkable: true
+                        Accessible.checked: checked
+                        onClicked: page.expandedCalendarId = checked ? '' : page.show.id
+                    }
+                    UiButton {
+                        objectName: 'remove-movie'
+                        visible: page.show.kind === 'movie' && !!page.show.missing && !page.show.offline
+                        glyph: 'delete_outline'
+                        text: page.tr('Убрать из библиотеки')
+                        ink: app.theme.colors.danger
+                        onClicked: removal.ask([{ id: page.show.id, title: page.show.displayTitle || page.show.title || '' }])
+                    }
                 }
             }
-            Text {
-                Layout.fillWidth: true
-                color: app.theme.colors.ink2
-                font.family: T.family
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                text: page.show.pendingLink ? page.tr('Связанный файл недоступен')
-                    : page.show.linkedId ? page.tr('Ручная запись')
-                      + (page.show.manualWatched ? ' · ' + page.tr('Просмотрено') : '')
-                      + ' · ' + page.show.manualTitle : ''
-            }
-            ManualLinkDialog { id: picker }
         }
+        Collections { id: groups; showKey: page.show.id || '' }
+        MetadataDialog { id: meta; showKey: page.show.id || '' }
+        ManualEntryDialog { id: manualDialog }
+        RemoveMovies { id: removal }
+        DownloadLinkDialog { id: downloadDialog }
+        RatingDialog { id: showRating }
 
         ReleasePanel {
             id: releaseDetails
