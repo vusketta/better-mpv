@@ -73,6 +73,19 @@ class NotificationTests(TestCase):
         self.assertEqual(scan(known)[1], [])
         self.assertFalse(self.events({}, related=True)[0])
 
+    def test_batch_of_new_episodes_checks_interest_once_per_show(self):
+        from unittest.mock import Mock
+        episodes = [dict(id="new", season=1, episode=1)]
+        built = dict(roots=[dict(path="Example", exists=True)], shows=[
+            dict(root="Example", id="a", kind="series", episodes=episodes, watched_count=1)])
+        views = {"a": dict(displayTitle="Title")}
+        known, _ = compare_files({}, built, views, lambda _: {})
+        episodes.extend(dict(id=f"new-{n}", season=1, episode=n) for n in range(2, 102))
+        metadata = Mock(return_value={})
+        _, events = compare_files(known, built, views, metadata)
+        self.assertEqual(len(events), 100)
+        self.assertEqual(metadata.call_count, 1)
+
     def test_multiple_changes_form_one_short_message(self):
         title, text = summary([("notifyFile", "Episode")] * 10)
         self.assertIn("10", title)

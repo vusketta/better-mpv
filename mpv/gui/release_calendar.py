@@ -62,6 +62,13 @@ def preference(show, meta, preferences, links=None):
     return False if False in values else True if True in values else None
 
 
+def interest_options(options=None):
+    """Snapshot the watchlist index once for a multi-title calendar pass."""
+    options = dict(options or {})
+    options["watchlist"] = frozenset(options.get("watchlist") or ())
+    return options
+
+
 def interest_reason(show, meta, options, *, view=None):
     """An actual user action is required, not the mere presence of a folder."""
     selected = preference(show, meta, options.get("release_tracking") or {},
@@ -91,7 +98,7 @@ def interest_reason(show, meta, options, *, view=None):
 def rows(shows, views, cached, preferences=None, *, links=None, cache=None, failed=(), now=None,
          local_time=datetime.fromtimestamp, options=None, detail=False):
     # The per-title details can always preview its schedule without following it.
-    options = dict(options or {})
+    options = dict(options or {}) if detail else interest_options(options)
     if preferences is not None:
         options["release_tracking"] = preferences
     if links is not None:
@@ -167,12 +174,18 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
             ep = items[0] if len(items) == 1 else {}
             progress = ep.get("progress") or {}
             path = "" if ep.get("missing") or ep.get("offline") else ep.get("path", "")
+            # A date-only AniList NOT_YET_RELEASED announcement is not an
+            # aired fact; an independently numbered TMDB last episode cannot
+            # override the provider's premiere status.
+            announcement = not stamp and pair == premiere_pair
             result.append(dict(base, day=day, season=pair[0], episode=pair[1], path=path,
-                               animePremiere=not stamp and pair == premiere_pair,
+                               animePremiere=announcement,
                                clock=clock, timestamp=stamp or 0, localSeason=target[0], localEpisode=target[1],
-                               aired=stamp <= now if stamp else bool(last and pair <= last), finished=bool(progress.get("finished")),
+                               aired=stamp <= now if stamp else bool(not announcement and last and pair <= last),
+                               finished=bool(progress.get("finished")),
                                started=bool((progress.get("position") or 0) > 0)))
-        upcoming = any(precise[pair] > now if pair in precise else day >= today and (not last or pair > last)
+        upcoming = any(precise[pair] > now if pair in precise else
+                       day >= today and (pair == premiere_pair or not last or pair > last)
                        for pair, day in dates.items())
         if active and not upcoming and meta.get("status") not in status.ENDED:
             result.append(dict(base, day="", path="", episode=0, season=0))

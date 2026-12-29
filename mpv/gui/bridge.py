@@ -1100,9 +1100,10 @@ class ControlBridge(PlaybackBridge):
     @Slot()
     def refreshCalendar(self):
         if self.features["online"]:
+            options = release_calendar.interest_options(self.journal.options)
             shows = [s for s in self._built_by_id.values() if s.get("kind") in ("series", "anime")
                      and (meta := self.tmdb.cached(s) or {}).get("status") not in ("Ended", "Canceled")
-                     and release_calendar.interest_reason(s, meta, self.journal.options,
+                     and release_calendar.interest_reason(s, meta, options,
                                                           view=self._by_id.get(s.get("id")))]
             self._check_anime(force=True)
             if not self.tmdb.prefetch(shows, force=True) and not self.animeIds():

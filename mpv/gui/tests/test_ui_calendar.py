@@ -87,6 +87,20 @@ class CalendarTests(WindowTests):
             thread.assert_not_called()
         self.assertFalse(client.pending)
 
+    def test_anilist_search_recovers_after_malformed_response(self):
+        app = self.app
+        received = []
+        app.animeResults.connect(lambda *args: received.append(args))
+        with patch("anilist.search", side_effect=[RecursionError("synthetic malformed payload"),
+                                                [{"media": 42, "label": "Recovered"}]]):
+            first = app.searchAnime("Malformed")
+            self.wait_for(lambda: not app.anilist.busy)
+            self.assertEqual(received, [(first, [], True)])
+            app.anilist.next_request = 0
+            second = app.searchAnime("Valid")
+            self.wait_for(lambda: not app.anilist.busy)
+            self.assertEqual(received[-1], (second, [{"media": 42, "label": "Recovered"}], False))
+
     def test_partial_refresh_updates_only_confirmed_personal_relations(self):
         import time
 

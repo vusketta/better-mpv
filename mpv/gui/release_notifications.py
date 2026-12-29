@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from i18n import tr
 from media import show_id_for
-from release_calendar import interest_reason
+from release_calendar import interest_options, interest_reason
 
 CHANNELS = ("notifyRelease", "notifyMove", "notifyFile")
 STATE = "release_alert_state"
@@ -61,6 +61,7 @@ def compare_files(previous, built, views, cached, options=None):
     before = set(previous.get("roots", []))
     known = set(previous.get("files", []))
     changes = []
+    options = interest_options(options)
     for show in built["shows"]:
         if show.get("manual") or show.get("offline") or show.get("missing"):
             continue
@@ -68,16 +69,20 @@ def compare_files(previous, built, views, cached, options=None):
         if not view:
             continue
         root = show_id_for(show["root"])
+        movie = show["kind"] == "movie"
+        interested = True if movie else None
         for ep in show["episodes"]:
             if ep.get("offline") or ep.get("missing") or ep["id"] in known:
                 continue
             known.add(ep["id"])
             if root not in before or (ep.get("progress") or {}).get("finished"):
                 continue
-            if show["kind"] != "movie" and not interest_reason(show, cached(show) or {}, options or {}, view=view):
+            if interested is None:
+                interested = bool(interest_reason(show, cached(show) or {}, options, view=view))
+            if not interested:
                 continue
             title = view["displayTitle"]
-            if show["kind"] != "movie" and ep.get("episode"):
+            if not movie and ep.get("episode"):
                 title += f' · S{ep["season"]} E{ep["episode"]}'
             changes.append(("notifyFile", title))
     return dict(roots=sorted(before | roots), files=sorted(known)), changes

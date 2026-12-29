@@ -159,7 +159,7 @@ class Discovery(QObject):
         return self.state
 
     def _context(self):
-        opts = self.app.journal.options
+        opts = calendar.interest_options(self.app.journal.options)
         links = opts.get("anime_links")
         prefs = opts.get("release_tracking") or {}
         # Remember both vetoes and formerly followed catalog IDs. A deleted

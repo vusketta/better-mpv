@@ -73,6 +73,24 @@ class ReleaseCalendarTests(TestCase):
         show["linked_id"] = "manual:synthetic"
         self.assertFalse(calendar({"release_tracking": {"local": True, "manual:synthetic": False}}))
 
+    def test_bulk_calendar_indexes_watchlist_only_once(self):
+        class Counted(list):
+            reads = 0
+            def __iter__(self):
+                self.reads += 1
+                return super().__iter__()
+
+        watchlist = Counted(("id-4", "id-7", "id-51"))
+        options = {"watchlist": watchlist}
+        shows = {f"id-{n}": dict(id=f"id-{n}", kind="series") for n in range(100)}
+        views = {k: dict(displayTitle=k, posterUrl="") for k in shows}
+        events = rows(shows, views, lambda _: dict(ongoing=True, next_season=1,
+                      next_episode=1, next_air_date="2099-01-01"), options=options)
+        self.assertCountEqual([e["showId"] for e in events], watchlist)
+        # One iteration to construct the index and one for the assertion.
+        self.assertEqual(watchlist.reads, 2)
+        self.assertIs(options["watchlist"], watchlist)
+
     def test_tracking_profile_and_backup(self):
         from tempfile import TemporaryDirectory
         from journal import Journal

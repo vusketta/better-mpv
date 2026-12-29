@@ -27,6 +27,9 @@ SCHEDULE = """query($id:Int!) {
 
 _request_lock = threading.Lock()
 _next_slot = 0
+# The largest request is eight franchise seeds. Two MiB is generous for
+# its strictly selected fields and bounds unexpected provider responses.
+JSON_LIMIT = 2 * 1024 * 1024
 
 
 def request(query, variables):
@@ -54,8 +57,14 @@ def _request(query, variables):
     req = urllib.request.Request("https://graphql.anilist.co", body,
                                  {"Content-Type": "application/json", "User-Agent": "BetterMPV"})
     with urllib.request.urlopen(req, timeout=10) as response:
-        payload = json.load(response)
-    if payload.get("errors"):
+        body = response.read(JSON_LIMIT + 1)
+    if len(body) > JSON_LIMIT:
+        raise ValueError("AniList response too large")
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        raise ValueError("Invalid AniList response") from None
+    if not isinstance(payload, dict) or payload.get("errors") or not isinstance(payload.get("data"), dict):
         raise ValueError("AniList query failed")
     return payload["data"]
 
@@ -179,7 +188,8 @@ class Client(QObject):
                 if exc.code == 429:
                     delay = exc.headers.get("Retry-After", "")
                     retry = int(delay) if delay.isdecimal() and len(delay) <= 5 else 60
-            except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
+            except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError,
+                    RecursionError, OverflowError):
                 pass
             try:
                 self.done.emit((generation, media, job, value, retry))
