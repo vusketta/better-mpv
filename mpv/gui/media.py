@@ -592,14 +592,16 @@ def _resolve_missing_path(
 
     exact = {hit["path"] for candidate in candidates
              if (hit := by_norm.get(normalize_key(candidate))) and not hit.get("missing")}
-    if exact:
+    # Season 1 and S01 can identify equally plausible copies in different roots.
+    if exact and not season_comp:
         return next(iter(exact)) if len(exact) == 1 else None
 
     matches = by_basename.get(base.lower()) or []
     if not matches:
         return None
     # Даже единственный S01E01.mkv может относиться к другому сериалу.
-    matching = []
+    matching = set(exact)
+    source_season = parse_episode_info(path)["season"]
     for item in matches:
         info = parse_episode_info(item["path"])
         if info["title"].lower() != show_comp.lower():
@@ -609,9 +611,13 @@ def _resolve_missing_path(
             folder = file_basename(info["dir"])
             if not is_season_dir_name(folder) or season_number(folder) != season_number(season_comp):
                 continue
-        matching.append(item["path"])
+        elif source_season is not None:
+            folder = file_basename(info["dir"])
+            if is_season_dir_name(folder) and season_number(folder) != source_season:
+                continue
+        matching.add(item["path"])
     if len(matching) == 1:
-        return matching[0]
+        return next(iter(matching))
     # При неоднозначном совпадении не назначаем чужой прогресс по порядку папок.
     return None
 
@@ -1001,22 +1007,23 @@ class MediaLibrary:
         self._catalog: list[dict[str, Any]] = []
         self._index = ({}, {})
         self._per_show: dict[str, tuple[dict, float, dict]] = {}
+        self._manual_projections: dict[str, tuple[dict | None, tuple, dict]] = {}
         self._raw: dict[str, Any] | None = None
         self._last_scan = LibrarySnapshot(settings.get("control_dir"))
         self._aliases = {}
         self._known_paths = set()
         self._cutoffs = {}
         self._raw_time = 0.0
-        self._last_built: dict[str, Any] | None = None
+        self.last_scan_finished = 0.0
 
     def invalidate(self) -> None:
         with self._lock:
             self._raw = None
             self._raw_time = 0.0
-            self._last_built = None
             self._indexed_shows = None
             self._catalog = []
             self._per_show.clear()
+            self._manual_projections.clear()
             self._index = ({}, {})
             self._snapshots.clear()
 
@@ -1045,11 +1052,15 @@ class MediaLibrary:
             if flags.get("recent", True) and getattr(self, "journal", None) and self._indexed_shows is not self._raw["shows"]:
                 self.journal.discover([show for show in self._raw["shows"] if not show.get("offline")])
             self._raw_time = time.time()
+            self.last_scan_finished = time.monotonic()
             return self._raw
 
-    def build(self, force_scan: bool = False) -> dict[str, Any]:
+    def build(self, force_scan: bool = False, *, reuse_scan: bool = False) -> dict[str, Any]:
         with self._lock:
-            return self._build_snapshot(force_scan)
+            raw = self._raw if reuse_scan and not force_scan else None
+            if raw is None:
+                raw = self._raw_scan(force=force_scan)
+            return self._build_snapshot(raw, force_scan)
 
     def _catalog_with_retained_titles(self, raw: dict[str, Any]) -> list[dict[str, Any]]:
         # Keep the disk scan and its file counts independent of retained cards.
@@ -1068,10 +1079,40 @@ class MediaLibrary:
             shows.append(movie)
         return shows
 
-    def _build_snapshot(self, force_scan: bool) -> dict[str, Any]:
+    def _project_entry(self, entry, base, projections):
+        # Manual DB rows are loaded anew for every build. Retain the published
+        # projection only when its input values and underlying progress card
+        # have not changed. Published cards are treated as immutable snapshots.
+        key = entry["id"]
+        rejected = tuple(entry.get("rejected", ()))
+        signature = (entry["kind"], entry["title"], entry["url"], entry["added"],
+                     entry["watched"], entry["watched_at"], entry.get("pending_link", ""), rejected)
+        old = self._manual_projections.get(key)
+        if old is not None and old[0] is base and old[1] == signature:
+            projections[key] = old
+            return old[2]
+        if base is not None:
+            show = dict(base, linked_id=key, manual_url=entry["url"], manual_title=entry["title"],
+                        manual_watched=entry["watched"], manual_watched_at=entry["watched_at"],
+                        added=entry["added"])
+        else:
+            show = {
+                "pending_link": entry.get("pending_link", ""), "rejected": list(rejected),
+                "id": key, "folder": entry["title"], "added": entry["added"],
+                "show_dir": "", "root": "", "kind": entry["kind"], "episode_count": 1,
+                "seasons": [], "episodes": [], "watched_count": 1 if entry["watched"] else 0,
+                "started_count": 0, "progress": None,
+                "updated": entry["watched_at"] if entry["watched"] else 0,
+                "has_progress": bool(entry["watched"]), "manual": True,
+                "manual_url": entry["url"], "manual_watched": bool(entry["watched"]),
+                "manual_watched_at": entry["watched_at"],
+            }
+        projections[key] = (base, signature, show)
+        return show
+
+    def _build_snapshot(self, raw: dict[str, Any], force_scan: bool) -> dict[str, Any]:
         # Снимки доступны только для чтения. После нового обхода каталогов
         # ссылки на старые серии и их индексы не используются.
-        raw = self._raw_scan(force=force_scan)
         if self._indexed_shows is not raw["shows"] or force_scan:
             self._catalog = self._catalog_with_retained_titles(raw)
             self._catalog_revision += 1
@@ -1093,6 +1134,7 @@ class MediaLibrary:
             show_id = self._index[0][path]["show_id"]
             groups.setdefault(show_id, {})[path] = entry
         shows = []
+        projections = {}
         for source in self._catalog:
             key = source["id"]
             group = groups.get(key, {})
@@ -1103,29 +1145,19 @@ class MediaLibrary:
             else:
                 show = old[2]
             if key in linked:
-                item = linked[key]
-                show = dict(show, linked_id=item["id"], manual_url=item["url"], manual_title=item["title"],
-                            manual_watched=item["watched"], manual_watched_at=item["watched_at"],
-                            added=item["added"])
+                show = self._project_entry(linked[key], show, projections)
             shows.append(show)
         if entries:
             hidden = {item["id"] for item in linked.values()}
             for entry in entries:
                 if entry["id"] in hidden:
                     continue
-                shows.append({
-                    "pending_link": entry.get("pending_link", ""), "rejected": entry.get("rejected", []),
-                    "id": entry["id"], "folder": entry["title"], "added": entry["added"],
-                    "show_dir": "", "root": "", "kind": entry["kind"], "episode_count": 1,
-                    "seasons": [], "episodes": [], "watched_count": 1 if entry["watched"] else 0,
-                    "started_count": 0, "progress": None,
-                    "updated": entry["watched_at"] if entry["watched"] else 0,
-                    "has_progress": bool(entry["watched"]), "manual": True,
-                    "manual_url": entry["url"], "manual_watched": bool(entry["watched"]),
-                    "manual_watched_at": entry["watched_at"],
-                })
+                shows.append(self._project_entry(entry, None, projections))
+        # Drop deleted entries and old linked bases immediately, even when
+        # there are no manual rows left.
+        self._manual_projections = projections
         shows.sort(key=lambda s: (-s["updated"], s["folder"].lower(), s["id"]))
-        result = {
+        return {
             "shows": shows,
             "roots": raw["roots"],
             "episode_count": raw["episode_count"],
@@ -1134,8 +1166,6 @@ class MediaLibrary:
             "scanned_at": int(self._raw_time or time.time()),
             "catalog_revision": self._catalog_revision,
         }
-        self._last_built = result
-        return result
 
     def continue_items(self, force_scan: bool = False) -> list[dict[str, Any]]:
         built = self.build(force_scan=force_scan)

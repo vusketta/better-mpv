@@ -188,6 +188,7 @@ end
 
 local function vf_matches(filter, graph)
     return type(filter) == "table"
+        and filter.enabled ~= false
         and filter.name == "lavfi"
         and type(filter.params) == "table"
         and filter.params.graph == graph
@@ -196,7 +197,7 @@ end
 local function vf_command(operation, value)
     local _, err = mp.command_native({ "vf", operation, value })
     if err then
-        mp.msg.error("Failed to change vf: " .. tostring(err))
+        mp.msg.error("Failed to change vf")
         return false
     end
     return true
@@ -362,6 +363,15 @@ mp.observe_property("vf", "native", function()
 end)
 
 local function toggle_blur()
+    -- A profile or another filter command may remove/disable our filter.
+    -- If the previous toggle is stale, one press should activate the blur
+    -- again, not silently toggle an already disabled filter off.
+    if state.toggle and not state.hold and (not cover.active or cover.pending_restore) then
+        local ours = find_ours(get_vf_list())
+        if not ours or ours.enabled == false then
+            state.toggle = false
+        end
+    end
     local was_desired = desired_blur()
     state.toggle = not state.toggle
     apply_blur_desired(was_desired)

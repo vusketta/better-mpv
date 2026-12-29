@@ -683,6 +683,26 @@ class LibraryTests(unittest.TestCase):
         self.progress(self.root / "old" / "Alpha" / "Season 1" / "S01E01.mkv")
         self.assertEqual(self.app.library.build()["progress"]["unresolved"], 1)
 
+    def test_move_flat_episode_rejects_conflicting_season_folder(self):
+        target = self.add(name="S02/S01E01.mkv")
+        self.progress(self.root / "Old" / "Alpha" / "S01E01.mkv")
+        self.assertEqual(self.app.library.resume_position_for(str(target)), 0)
+
+    def test_move_flat_episode_accepts_matching_season_folder(self):
+        target = self.add(name="S02/S02E01.mkv")
+        self.progress(self.root / "Old" / "Alpha" / "S02E01.mkv")
+        self.assertEqual(self.app.library.resume_position_for(str(target)), 25)
+
+    def test_move_equivalent_season_folders_across_roots_are_ambiguous(self):
+        self.add(name="Season 1/01.mkv")
+        self.series = self.root / "Other"
+        self.app.settings["library_roots"].append(str(self.series))
+        self.add(name="S01/01.mkv")
+        self.progress(self.root / "Old" / "Alpha" / "Season 1" / "01.mkv")
+        built = self.app.library.build()
+        self.assertEqual(built["progress"]["unresolved"], 1)
+        self.assertFalse(any(show["has_progress"] for show in built["shows"]))
+
     def test_move_requires_matching_season_even_for_one_candidate(self):
         path = self.add("Alpha", "S02/01.mkv")
         self.progress(self.root / "old" / "Alpha" / "Season 1" / "01.mkv")
@@ -999,6 +1019,76 @@ class LibraryTests(unittest.TestCase):
             self.app.rescan()
         self.assertEqual(self.messages, ["error"])
         self.assertFalse(self.app.rescanBusy)
+
+    @patch("storage_delete.recycle")
+    def test_deletion_rechecks_async_scan_and_consumes_token(self, recycle):
+        app = self.app
+        self.add()
+        app._reload_library(True, True)
+        app.navigate("storage")
+        key = app.libraryCard(0)["id"]
+        token = app.prepareDeletion(key)["token"]
+        app._scan_active = True
+        try:
+            app.confirmDeletion(token)
+            recycle.assert_not_called()
+            self.assertEqual(app.prepareDeletion(key), {})
+        finally:
+            app._scan_active = False
+        app.confirmDeletion(token)
+        recycle.assert_not_called()
+
+    @patch("storage_delete.recycle")
+    def test_deletion_rejects_changed_list_and_directory_replacement(self, recycle):
+        app = self.app
+        first = self.add()
+        app._reload_library(True, True)
+        app.navigate("storage")
+        key = app.libraryCard(0)["id"]
+        token = app.prepareDeletion(key)["token"]
+        self.add(name="S01E02.mkv")
+        app._reload_library(True, True)
+        app.confirmDeletion(token)
+        recycle.assert_not_called()
+        token = app.prepareDeletion(key)["token"]
+        first.rename(first.with_suffix(".saved"))
+        first.mkdir()
+        app.confirmDeletion(token)
+        recycle.assert_not_called()
+
+    @patch("storage_delete.recycle")
+    def test_deletion_rechecks_playback_between_files(self, recycle):
+        app = self.app
+        self.add()
+        self.add(name="S01E02.mkv")
+        app._reload_library(True, True)
+        app.navigate("storage")
+        key = app.libraryCard(0)["id"]
+        plan = app.prepareDeletion(key)
+        first, second = plan["files"]
+        state = app.player_manager.state()
+        recycle.side_effect = lambda path: state.update(running=True, idle=False, path=second)
+        with patch.object(app.player_manager, "state", return_value=state):
+            app.confirmDeletion(plan["token"])
+            app.confirmDeletion(plan["token"])
+        recycle.assert_called_once_with(Path(first))
+        self.assertEqual(self.messages[-1], "error")
+
+    def test_missing_movie_redirect_cannot_confirm_absence(self):
+        import stat
+        import storage_delete
+        from types import SimpleNamespace
+        folder = self.series / "Films"
+        folder.mkdir(parents=True)
+        original = Path.lstat
+
+        def redirected(path):
+            if path == folder:
+                return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return original(path)
+
+        with patch.object(Path, "lstat", redirected):
+            self.assertFalse(storage_delete.confirm_missing_movies([(self.series, folder / "Missing.mkv")]))
 
     def test_movie_deletion_needs_durable_record(self):
         app = self.app

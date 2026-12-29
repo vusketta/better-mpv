@@ -29,6 +29,8 @@ class PersonalTests(unittest.TestCase):
 
     def open(self):
         app = ControlBridge(str(self.root), str(self.root), logger=logging.getLogger("test"))
+        # Unrelated desktop players cannot share this temporary profile.
+        app.backups.process_check = lambda: False
         self.addCleanup(app.shutdown)
         app.settings["library_roots"] = [str(self.root / "Media")]
         app.tmdb.prefetch = lambda shows: False
@@ -126,15 +128,20 @@ class PersonalTests(unittest.TestCase):
 
     def test_discover_excludes_library(self):
         service = self.app.tmdb
-        genres = {"genres": [{"id": 18, "name": "Drama"}]}
         titles = {"results": [{"id": i, "title": str(i), "genre_ids": [18]} for i in (1, 2)]}
         with patch.object(service, "_token", return_value="test"), patch(
-                "tmdb.http_json", side_effect=[genres, titles]) as http:
+                "tmdb.http_json", return_value=titles) as http:
             cards, next_page = service.discover_picks("movie", ["drama"], {1}, page=2)
+        http.assert_called_once()  # No preliminary genre-list round trip.
         self.assertIn("page=2", http.call_args.args[0])
         self.assertEqual(next_page, 0)
         self.assertIn("with_genres=18", http.call_args.args[0])
         self.assertEqual([card["displayTitle"] for card in cards], ["2"])
+        with patch.object(service, "_token", return_value="test"), patch(
+                "tmdb.http_json", return_value=titles) as http:
+            service.discover_picks("movie", ["drama"], set(), page=3)
+            http.assert_called_once()
+            self.assertIn("/discover/movie?", http.call_args.args[0])
 
     def test_add_pick_once(self):
         url = "https://www.themoviedb.org/tv/123"
@@ -189,6 +196,31 @@ class PersonalTests(unittest.TestCase):
         self.assertNotEqual(restored.addPick("movie", "Remake", url.replace("/tv/", "/movie/"), False), key)
         self.assertFalse(restored.addPick("movie", "Wrong category", url, False))
 
+    def test_pick_bookmark_atomic_before_scan(self):
+        app = self.app
+        url = "https://www.themoviedb.org/movie/995"
+        with patch.object(app, "_reload_library"):
+            key = app.addPick("movie", "Synthetic", url, False, True)
+            self.assertNotIn(key, app._by_id)
+            self.assertEqual(app.journal.options["watchlist"], [key])
+            self.assertEqual(app.journal.manual_entry(key)["url"], "")
+            self.assertEqual(app.addPick("movie", "Different locale", url, False, True), key)
+            self.assertEqual(app.journal.options["watchlist"], [key])
+        restored = self.open()
+        self.assertIn(key, restored.watchlist)
+        self.assertEqual(restored._by_id[key]["tmdbId"], 995)
+
+    def test_pick_reuses_linked_legacy_identity_with_custom_url(self):
+        app = self.app
+        key = app.saveManualEntry("", "series", "Custom", "https://example.test/download", False)
+        legacy = app._by_id[key]
+        legacy["tmdbId"] = 42
+        result = app.addPick("series", "Localized title", "https://www.themoviedb.org/tv/42", False, True)
+        self.assertEqual(result, key)
+        self.assertEqual(len(app.journal.manual_entries()), 1)
+        self.assertEqual(app.journal.manual_entry(key)["url"], "https://example.test/download")
+        self.assertIn(key, app.journal.options["watchlist"])
+
     def test_existing_pick_keeps_user_title(self):
         url = "https://www.themoviedb.org/tv/123"
         key = self.app.saveManualEntry("", "anime", "Custom", url, False)
@@ -205,21 +237,88 @@ class PersonalTests(unittest.TestCase):
         restored = self.open()
         self.assertEqual(restored.myRatings[self.key], 9)
         self.assertEqual(restored.favoriteGenres, ["Drama"])
-        self.app.requestPicks(False, "series")
+        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtCore import QCoreApplication
+        type(self)._qt_picks = QGuiApplication.instance() or QGuiApplication(["test-personal-picks"])
+        def request():
+            count = len(rows)
+            self.app.requestPicks(False, "series")
+            deadline = time.monotonic() + 3
+            while len(rows) == count:
+                self.assertLess(time.monotonic(), deadline)
+                QCoreApplication.processEvents()
+                time.sleep(.01)
+        request()
         self.assertEqual(rows[-1], [])
         self.app.rateTitle(self.key, 0)
-        self.app.requestPicks(False, "series")
+        request()
         self.assertEqual(rows[-1][0]["key"], self.key)
         original = self.app._all_views[0]
         self.app._all_views = [dict(original, id=key, genres=[genre], watchedCount=watched)
                                for key, genre, watched in [("a", "Drama", 0), ("b", "Comedy", 0),
                                                            ("c", "Comedy", 1)]]
-        self.app.requestPicks(False, "series")
+        request()
         self.assertEqual([v["key"] for v in rows[-1]], ["a", "b"])
         self.assertTrue(self.app.hidePick("a"))
-        self.app.requestPicks(False, "series")
+        request()
+        self.assertEqual(rows[-1], [])  # refresh alone cannot repeat b
+        self.assertTrue(self.app.hasSeenPicks(False, "series"))
+        self.app.restartPicks(False, "series")
+        self.assertFalse(self.app.hasSeenPicks(False, "series"))
+        request()
         self.assertEqual([v["key"] for v in rows[-1]], ["b"])
         self.assertEqual(self.app.myRatings, {})
+
+    def test_hidden_pick_learns_late_metadata_without_opening_recommendations(self):
+        import picks
+        from journal import Journal
+        app = self.app
+        key = self.key
+        self.assertEqual(app._by_id[key]["tmdbId"], 0)
+        self.assertTrue(app.hidePick(key))
+        self.assertEqual(app.journal.options["hiddenPicks"], [key])
+
+        # Simulate the confirmed provider metadata arriving after the dislike
+        # on an ordinary library rebuild, while the recommender is not running.
+        app.tmdb.cached = lambda show: dict(tmdb_id=512, media_type="tv", title="Test")
+        app._rebuild_views_only()
+        self.assertIsNone(app._picks_engine)
+        self.assertEqual(app._by_id[key]["tmdbId"], 512)
+        self.assertCountEqual(app.journal.options["hiddenPicks"], [key, "tmdb:tv:512"])
+        with patch.object(app.journal, "save", wraps=app.journal.save) as save:
+            app._rebuild_views_only()
+            save.assert_not_called()
+
+        # The local files can disappear before the recommendation screen has
+        # ever run. A separate journal reader still has the typed provider key.
+        for path in self.paths:
+            Path(path).unlink()
+        app._reload_library(True)
+        restored = Journal(app.journal.path.parent)
+        hidden = picks.canonical_hidden(restored.options["hiddenPicks"])
+        self.assertIn("tmdb:tv:512", hidden)
+        self.assertNotIn("tmdb:movie:512", hidden)
+        remote = [{"url": "https://www.themoviedb.org/tv/512", "displayTitle": "Same"},
+                  {"url": "https://www.themoviedb.org/movie/512", "displayTitle": "Same"},
+                  {"url": "https://www.themoviedb.org/tv/513", "displayTitle": "Same"}]
+        self.assertEqual(picks.unique_candidates(remote, hidden), remote[1:])
+
+    def test_stale_dismissal_learns_current_linked_provider_identity(self):
+        app = self.app
+        key = self.key
+        linked = "manual:synthetic-late"
+        # This is what a previously delivered recommendation card would have
+        # contained before the linked entry was assigned provider metadata.
+        stale = {"identity": linked, "linkedKey": linked, "title": "Synthetic"}
+        view = dict(app._by_id[key], linkedId=linked, tmdbId=619, tmdbType="movie")
+        app._publish_views([view])
+        self.assertTrue(app.dismissPick(stale))
+        self.assertCountEqual(app.journal.options["hiddenPicks"], [key, linked, "tmdb:movie:619"])
+
+    def test_recommendation_genres_use_canonical_identity(self):
+        self.assertEqual(self.app.pickGenreChoices(
+            ["Драма", "драма", "Drama", "  фантастика ", "Science Fiction", "Comedy", "комедия", "Mystery", ""]),
+            ["Драма", "фантастика", "Comedy", "Mystery"])
 
     def test_collections_and_intersection(self):
         app = self.app
@@ -289,6 +388,25 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["title"], "Настоящий сериал")
         self.assertEqual(rows[0]["label"], "S01E01 · Настоящая серия")
+
+        with patch.object(app.tmdb, "episode_title", return_value="Episode title"):
+            self.assertEqual(app.history["rows"][0]["label"], "S01E01 · Episode title")
+            Path(self.paths[0]).unlink()
+            app._reload_library(True)
+            self.assertNotIn(normalize_key(self.paths[0]), app._episode_index)
+            self.assertEqual(app.history["rows"][0]["label"], "S01E01 · Episode title")
+
+    def test_only_selected_show_materializes_episodes(self):
+        app = self.app
+        app.tmdb.allow_downloads(False)
+        with patch("viewmodel.build_episode_view", side_effect=AssertionError("eager episode")):
+            app._reload_library(True)
+        self.assertNotIn("seasons", app._by_id[self.key])
+        app.openShow(self.key)
+        self.assertEqual(app.selectedEpisode(1, 0)["path"], self.paths[2])
+        self.assertNotIn("seasons", app._by_id[self.key])
+        app.navigate("library")
+        self.assertEqual(app.selectedShow, {})
 
     def test_movie_scan_metadata_dates_and_storage(self):
         from unittest.mock import patch

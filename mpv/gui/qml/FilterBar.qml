@@ -40,13 +40,17 @@ RowLayout {
                 delegate: UiButton {
                     required property int index
                     required property string modelData
+                    // Status comparisons in the bridge use the current locale;
+                    // genre/year/collection selections keep their actual value.
+                    readonly property string filterValue: facet.field === 'status' ? bar.tr(modelData) : modelData
+                    objectName: 'library-filter-option-' + facet.field + '-' + index
                     width: rows.width; height: 40
                     enabled: facet.choices.length > 0 || facet.checked
                     text: !enabled ? bar.tr('Нет данных TMDB') : index === 0 ? bar.tr('Сбросить') : bar.tr(modelData)
                     flatStyle: true; alignStart: true
-                    checked: index > 0 && app.filters[facet.field] === modelData
+                    checked: index > 0 && app.filters[facet.field] === filterValue
                     onClicked: {
-                        app.setFilter(facet.field, index ? modelData : '')
+                        app.setFilter(facet.field, index ? filterValue : '')
                         picker.close()
                     }
                 }

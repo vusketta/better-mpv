@@ -28,11 +28,13 @@ Column {
     }
     RowLayout {
         id: addRow
+        visible: libraryPage.saved || libraryPage.offline || libraryPage.scanFailed
         width: parent.width
         height: 42
         spacing: 10
         UiButton {
             objectName: 'manual-add'
+            visible: libraryPage.saved
             glyph: 'add'
             text: libraryPage.tr('Добавить без файла')
             onClicked: manualDialog.openFor('', libraryPage.saved)
@@ -71,7 +73,16 @@ Column {
             onClicked: app.rescan()
         }
     }
-    ManualEntryDialog { id: manualDialog }
+    ManualEntryDialog {
+        id: manualDialog
+        onAddedFromSearch: (title, kind) => {
+            // Search remains on the new card even if the user accepted a
+            // localized suggestion or changed the content type in the dialog.
+            if (['movie', 'series', 'anime'].includes(app.page) && app.page !== kind)
+                app.navigate('library')
+            app.setSearch(title)
+        }
+    }
     GridView {
         width: parent.width
         height: Math.max(0, parent.height
@@ -79,6 +90,7 @@ Column {
             - (kinds.visible ? kinds.height + parent.spacing : 0)
             - (bar.visible ? bar.height + parent.spacing : 0))
         id: root
+        objectName: 'library-grid'
         readonly property bool hasShows: app.librarySize > 0
         readonly property int gap: 16
         readonly property int columns: Math.max(2, Math.floor((width + gap) / (168 + gap)))
@@ -97,17 +109,122 @@ Column {
         bottomMargin: 20
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 7 }
 
+        // Tab can reach a delegate instantiated just outside the viewport.
+        // Follow keyboard focus, not mouse focus or every model publication.
+        property bool followKeyboardFocus: false
+        property bool disposing: false
+        onMovementStarted: stopKeyboardFollow()
+        onWidthChanged: if (followKeyboardFocus) scheduleKeyboardReveal(false)
+        onHeightChanged: if (followKeyboardFocus) scheduleKeyboardReveal(false)
+
+        // Loader may destroy this page during navigation. A child Timer
+        // coalesces pending work and cannot outlive this GridView's context.
+        Timer {
+            id: keyboardReveal
+            interval: 0
+            property bool needsSync: false
+            onTriggered: {
+                const updateFocus = needsSync
+                needsSync = false
+                if (root.disposing) return
+                if (updateFocus) root.followKeyboardFocus = root.revealKeyboardFocus()
+                else if (root.followKeyboardFocus) root.revealKeyboardFocus()
+            }
+        }
+        function scheduleKeyboardReveal(updateFocus) {
+            if (disposing || !keyboardReveal) return
+            keyboardReveal.needsSync = keyboardReveal.needsSync || updateFocus
+            keyboardReveal.restart()
+        }
+        function stopKeyboardFollow() {
+            followKeyboardFocus = false
+            if (keyboardReveal) {
+                keyboardReveal.stop()
+                keyboardReveal.needsSync = false
+            }
+        }
+        // The delegate may be repositioned during polish, after the viewport
+        // width binding has changed. Only recheck the currently focused row.
+        function focusedRowMoved(row) {
+            if (disposing || !followKeyboardFocus || root.moving || row.pooled) return
+            const win = root.Window.window
+            let item = win ? win.activeFocusItem : null
+            while (item && item !== row && item !== root.contentItem) item = item.parent
+            if (item === row) scheduleKeyboardReveal(false)
+        }
+        Connections {
+            target: root.disposing ? null : root.Window.window
+            function onActiveFocusItemChanged() { root.scheduleKeyboardReveal(true) }
+        }
+        Component.onDestruction: {
+            disposing = true
+            stopKeyboardFollow()
+            if (headerPosition) headerPosition.stop()
+        }
+        function revealKeyboardFocus() {
+            if (disposing) return false
+            const win = root.Window.window
+            const item = win ? win.activeFocusItem : null
+            // PosterCard is an Item and is focused by Tab, not by its mouse
+            // area (a mouse click opens the title). Controls expose visualFocus.
+            if (!item || !item.activeFocus || !item.enabled || !item.visible ||
+                    (item.objectName !== 'poster-card' && item.visualFocus !== true))
+                return false
+            let row = item
+            while (row && row !== root.contentItem && row.objectName !== 'library-poster-row')
+                row = row.parent
+            // Menu/popover focus lives outside the grid. Never move a recycled
+            // or invalid row and never disturb a control in an open popup.
+            if (!row || row.parent !== root.contentItem || row.pooled ||
+                    !row.visible || row.index < 0 || row.index >= root.count)
+                return false
+            const top = item.mapToItem(root, 0, 0).y
+            if (top < 0 || top + item.height > root.height) {
+                root.positionViewAtIndex(row.index, GridView.Contain)
+                // At a very small viewport, a poster may not fit as a whole,
+                // but the focused button still should. Keep the index-based
+                // position, then adjust only for that button's remaining edge.
+                if (item && win.activeFocusItem === item && item.activeFocus &&
+                        item.height <= root.height) {
+                    const y = item.mapToItem(root, 0, 0).y
+                    if (y < 0) root.contentY += y
+                    else if (y + item.height > root.height)
+                        root.contentY += y + item.height - root.height
+                    root.returnToBounds()
+                }
+            }
+            return true
+        }
+
         Connections {
             target: app
-            function onPageChanged() { root.positionViewAtBeginning() }
-            function onFilterSelectionChanged() { root.positionViewAtBeginning() }
-            function onSearchChanged() { root.positionViewAtBeginning() }
+            function onPageChanged() {
+                root.stopKeyboardFollow()
+                root.positionViewAtBeginning()
+            }
+            function onFilterSelectionChanged() {
+                root.stopKeyboardFollow()
+                root.positionViewAtBeginning()
+            }
+            function onSearchChanged() {
+                root.stopKeyboardFollow()
+                root.positionViewAtBeginning()
+            }
         }
 
         // Keep the original result card and its keyboard actions below the preview.
         header: app.searchPreview.backdropUrl ? preview : null
         // GridView initially follows its current delegate when the header is inserted.
-        onHeaderItemChanged: if (headerItem) Qt.callLater(root.positionViewAtBeginning)
+        onHeaderItemChanged: {
+            if (!headerPosition || disposing) return
+            if (headerItem) headerPosition.restart()
+            else headerPosition.stop()
+        }
+        Timer {
+            id: headerPosition
+            interval: 0
+            onTriggered: if (!root.disposing && root.headerItem) root.positionViewAtBeginning()
+        }
         Component {
             id: preview
             HeroBanner {
@@ -118,11 +235,18 @@ Column {
         }
 
         delegate: Item {
+            id: delegateRow
+            objectName: 'library-poster-row'
             required property int index
             required property var showCard
             property bool pooled: false
+            visible: !pooled
+            enabled: !pooled && !!showCard && !!showCard.id
+            Accessible.ignored: pooled
             width: root.cellWidth
             height: root.cellHeight
+            onYChanged: root.focusedRowMoved(delegateRow)
+            onHeightChanged: root.focusedRowMoved(delegateRow)
             GridView.onPooled: pooled = true
             GridView.onReused: pooled = false
             PosterCard {
@@ -167,13 +291,20 @@ Column {
             width: root.width
             y: 16
             iconName: 'search'
+            centerActions: !libraryPage.saved
             title: libraryPage.tr('Ничего не найдено')
             text: libraryPage.tr('По запросу «') + app.search.trim() + libraryPage.tr('» ничего не найдено.')
-            actions: [
+            actions: (libraryPage.saved ? [] : [
+                { label: libraryPage.tr('Добавить без файла'), glyph: 'add', primary: true,
+                  action: 'add', objectName: 'library-add-missing', enabled: !app.scanActive }
+            ]).concat([
                 { label: libraryPage.tr('Сбросить поиск'), glyph: 'close', action: 'clear' }
-            ]
+            ])
             onActionTriggered: function (action) {
                 if (action === 'clear') app.clearSearch()
+                else if (action === 'add' && !libraryPage.saved && !app.loading && !app.scanActive &&
+                         !root.filtered && !root.hasShows && app.search.trim())
+                    manualDialog.openFor('', false, app.search.trim(), app.page)
             }
         }
 

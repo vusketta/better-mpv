@@ -112,6 +112,47 @@ class EpisodeRatingsMetadataTests(unittest.TestCase):
             self.assertFalse(self.meta.request_episode_ratings(self.show, [2]))
             http.assert_not_called()
 
+    def test_roster_request_preserves_queued_local_stills(self):
+        requests = []
+        def fetch(key, season, meta, epoch):
+            requests.append(meta["local_episodes"])
+            return {"episodes": {}, "source": "omdb", "titles_checked": True, "stills_checked": True}
+
+        with patch.object(self.meta, "_fetch_combined_episode_ratings", side_effect=fetch):
+            with self.meta._lock:  # Both requests arrive before the worker can pop the season.
+                self.assertTrue(self.meta.request_episode_ratings(self.show, [2]))
+                self.meta.request_episode_ratings({"folder": "GOT"}, [2], priority=True)
+            self.wait_idle()
+            self.assertFalse(self.meta.request_episode_ratings(self.show, [2]))
+        self.assertEqual(requests, [[1, 2, 3, 4]])
+        season = json.loads(self.meta.meta_path.read_text(encoding="utf-8"))["episode_ratings"]["got"]["seasons"]["2"]
+        self.assertEqual(season["stills_for"], [1, 2, 3, 4])
+        self.assertNotIn("local_episodes", season)
+
+    def test_remote_heatmap_roster_keeps_real_dates_without_downloading_stills(self):
+        self.meta._omdb_key = lambda: ""
+        show = {"folder": "GOT", "episodes": []}
+        def fetch(url, headers=None, timeout=8.0):
+            self.assertIn("/season/4", url)
+            return {"episodes": [
+                {"episode_number": 1, "name": "First", "vote_average": 9.1, "vote_count": 20,
+                 "air_date": "2020-01-01", "still_path": "/unused.jpg"},
+                {"episode_number": 2, "name": "Future", "vote_average": 0, "vote_count": 0,
+                 "air_date": "2099-01-02"},
+                {"episode_number": 4, "name": "Unknown", "vote_average": 0, "vote_count": 0,
+                 "air_date": "not-a-date"},
+            ]}
+        with patch("tmdb.http_json", side_effect=fetch), patch.object(self.meta, "_collect_stills") as stills:
+            self.assertTrue(self.meta.request_episode_ratings(show, [4]))
+            self.wait_idle()
+            stills.assert_not_called()
+        reloaded = MetadataService(self.settings)
+        snapshot = reloaded.episode_season_snapshot(show, 4)
+        self.assertEqual(snapshot["roster"], {"1": "2020-01-01", "2": "2099-01-02", "4": ""})
+        self.assertEqual(snapshot["episodes"]["1"], {"rating": 9.1, "votes": 20, "source": "TMDB"})
+        self.assertNotIn("3", snapshot["roster"])
+        self.assertIsNone(reloaded.episode_rating(show, 4, 2))
+
     def test_imdb_id_resolved_via_title_search_and_cached(self):
         show = {
             "folder": "GOT",
@@ -307,7 +348,7 @@ class EpisodeRatingsMetadataTests(unittest.TestCase):
                 return {"episodes": [
                     {"episode_number": 1, "still_path": "/one.jpg", "vote_average": 8.0, "vote_count": 10},
                     {"episode_number": 2, "still_path": "/two.jpg"},
-                    {"episode_number": 3, "still_path": None},
+                    {"episode_number": 3, "still_path": "/three.jpg"},
                 ]}
             self.fail("unexpected request to " + urlparse(url).netloc)
 
@@ -335,6 +376,11 @@ class EpisodeRatingsMetadataTests(unittest.TestCase):
         self.assertEqual(season["episodes"]["1"]["still"], "still_1399_2_1.jpg")
         reloaded = MetadataService(self.settings)
         self.assertEqual(reloaded.still_file(show, 2, 1), first)
+        show["episodes"].append({"season": 2, "episode": 3})
+        with patch("tmdb.http_json", side_effect=fake_http), patch.object(self.meta, "_download_image", fake_download):
+            self.assertTrue(self.meta.request_episode_ratings(show, [2]))
+            self.wait_idle()
+        self.assertIsNotNone(self.meta.still_file(show, 2, 3))
         first.unlink()
         self.assertIsNone(self.meta.still_file(show, 2, 1))
         with patch("tmdb.http_json") as http:
@@ -386,6 +432,21 @@ class EpisodeRatingsMetadataTests(unittest.TestCase):
         with patch("tmdb.http_json") as http:
             self.assertFalse(self.meta.request_episode_ratings(show, [1]))
             http.assert_not_called()
+
+    def test_movie_skips_season_lookup(self):
+        movie = {"folder": "Example", "kind": "movie"}
+        self.assertFalse(self.meta.request_episode_ratings(movie, [0]))
+        self.assertFalse(self.meta._rating_pending)
+
+    def test_disabling_downloads_discards_active_lookup(self):
+        def fetch(show, epoch):
+            self.meta.allow_downloads(False)
+            return {"title": "Stale"}
+
+        with patch.object(self.meta, "_fetch_metadata", side_effect=fetch):
+            self.meta.ensure_show({"folder": "Example"})
+        self.assertIsNone(self.meta.cached({"folder": "Example"}))
+        self.assertFalse(self.meta.meta_path.exists())
 
     def test_offline_mode_stops_rating_and_still_requests(self):
         self.meta.allow_downloads(False)

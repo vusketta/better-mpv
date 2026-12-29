@@ -6,7 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -228,7 +228,7 @@ class ThumbnailServiceTests(unittest.TestCase):
         svc.request(str(self.video), 40.0, 4)
         self.assertTrue(self.results.wait_for(lambda r: r["token"] == 4 and r["ok"]))
         self.assertEqual(len(self.helpers), 2)
-        # Несуществующий файл отклоняется сразу, без рабочего потока.
+        # Несуществующий файл отклоняется в том же фоновом worker.
         svc.request(str(self.root / "missing.mkv"), 1.0, 5)
         missing = self.results.wait_for(lambda r: r["token"] == 5)
         self.assertFalse(missing["ok"])
@@ -300,6 +300,141 @@ class ThumbnailServiceTests(unittest.TestCase):
         svc.request(str(self.video), 30.0, 3)
         time.sleep(0.05)
         self.assertEqual(len(self.results.items), count)
+
+    def test_slow_stat_is_background_and_cancelled_validation_does_not_start_helper(self):
+        started = threading.Event()
+        release = threading.Event()
+        real_stat = os.stat
+        gui = threading.current_thread()
+
+        def slow_stat(path, *args, **kwargs):
+            if str(path) == str(self.video):
+                self.assertIsNot(threading.current_thread(), gui)
+                started.set()
+                if not release.wait(2):
+                    raise OSError("test deadline")
+            return real_stat(path, *args, **kwargs)
+
+        svc = self.make_service()
+        try:
+            with patch("thumbs.os.stat", side_effect=slow_stat):
+                now = time.monotonic()
+                svc.request(str(self.video), 10.0, 1)
+                self.assertLess(time.monotonic() - now, .20)
+                self.assertTrue(started.wait(1))
+                svc.cancel(reset=True)
+                svc.request(str(self.video2), 20.0, 2)
+                release.set()
+                result = self.results.wait_for(lambda r: r["token"] == 2 and r["ok"])
+                self.assertEqual(result["path"], str(self.video2))
+                self.assertEqual([h.path for h in self.helpers], [str(self.video2)])
+                self.assertFalse(any(row["token"] == 1 for row in self.results.items))
+        finally:
+            release.set()
+
+    def test_shutdown_can_reap_a_helper_that_is_still_stopping(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class StuckStop(FakeHelper):
+            def __init__(self, path, start):
+                super().__init__(path, start)
+                self.process = Mock()
+                self.process.poll.return_value = None
+                self.process.kill.side_effect = release.set
+
+            def stop(self):
+                entered.set()
+                release.wait(8)
+                super().stop()
+
+        helper = StuckStop(str(self.video), 10)
+        svc = self.make_service(lambda path, start: helper)
+        try:
+            svc.request(str(self.video), 10.0, 1)
+            self.results.wait_for(lambda r: r["token"] == 1 and r["ok"])
+            svc.cancel(reset=True)
+            self.assertTrue(entered.wait(1))
+            self.assertIs(svc._active_helper, helper)
+            worker = svc._worker
+            svc.shutdown()
+            helper.process.kill.assert_called_once()
+            helper.process.wait.assert_called_once_with(timeout=.5)
+            self.assertFalse(worker.is_alive())
+            self.assertTrue(helper.stopped)
+            self.assertIsNone(svc._active_helper)
+        finally:
+            release.set()
+
+    def test_disposable_decoder_stops_by_owned_process_without_ipc_write(self):
+        process = Mock()
+        process.poll.return_value = None
+        ipc = Mock()
+        raw = self.control / "fake.bgra"
+        helper = thumbs._Helper(process, ipc, "fake-pipe", raw, str(self.video), 0, 2, 2)
+        helper.stop()
+        process.terminate.assert_called_once()
+        process.wait.assert_called_once_with(timeout=1.0)
+        ipc.send.assert_not_called()
+        ipc.close.assert_called_once()
+
+    def test_failed_stop_retains_ownership_and_retries_before_another_helper(self):
+        failed = threading.Event()
+        release = threading.Event()
+
+        class RetryStop(FakeHelper):
+            def stop(self):
+                if not failed.is_set():
+                    failed.set()
+                    return False
+                release.wait(3)
+                super().stop()
+                return True
+
+        first = RetryStop(str(self.video), 10)
+        svc = self.make_service(lambda path, start: first if path == str(self.video) else FakeHelper(path, start))
+        try:
+            svc.request(str(self.video), 10.0, 1)
+            self.results.wait_for(lambda r: r["token"] == 1 and r["ok"])
+            svc.cancel(reset=True)
+            self.assertTrue(failed.wait(1))
+            self.assertIs(svc._active_helper, first)
+            svc.request(str(self.video2), 20.0, 2)
+            self.assertEqual(len(self.helpers), 1)
+            release.set()
+            result = self.results.wait_for(lambda r: r["token"] == 2 and r["ok"])
+            self.assertEqual(result["path"], str(self.video2))
+            self.assertTrue(first.stopped)
+            self.assertEqual(len(self.helpers), 2)
+        finally:
+            release.set()
+
+    def test_idle_retirement_hands_pending_request_to_exactly_one_successor(self):
+        retiring, release = threading.Event(), threading.Event()
+        svc = self.make_service(helper_idle=.1, worker_idle=.2)
+        original = svc._drop_helper
+
+        def slow_retirement():
+            if svc._helper is None and not svc._closed and not retiring.is_set():
+                retiring.set()
+                release.wait(3)
+            return original()
+
+        try:
+            with patch.object(svc, "_drop_helper", side_effect=slow_retirement):
+                svc.request(str(self.video), 10.0, 1)
+                self.results.wait_for(lambda r: r["token"] == 1 and r["ok"])
+                self.assertTrue(retiring.wait(2))
+                old = svc._worker
+                svc.request(str(self.video2), 20.0, 2)
+                self.assertIs(svc._worker, old)
+                release.set()
+                self.assertTrue(self.results.wait_for(lambda r: r["token"] == 2 and r["ok"])["ok"])
+                self.assertEqual([h.path for h in self.helpers], [str(self.video), str(self.video2)])
+                self.assertTrue(self.helpers[0].stopped)
+                self.assertFalse(self.helpers[1].stopped)
+        finally:
+            release.set()
 
     def test_resolve_mpv_failure_is_reported(self):
         self.service = ThumbnailService(self.control, mpv_exe="", on_result=self.results, fail_cooldown=0.0)

@@ -21,24 +21,36 @@ def require_clean(commit):
         raise RuntimeError("Use a clean checkout of the same commit")
 
 
+# Keep path rules in sync with install.ps1. The source archive can be
+# extracted to any Windows directory, including non-ASCII user paths;
+# distributed file names themselves use a portable ASCII subset.
+MANIFEST_ENTRY = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)(?: ([0-9a-f]{64}))?")
+WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.IGNORECASE)
+
+
 def manifest():
     files = {}
     seen = set()
     for line in MANIFEST.read_text(encoding="utf-8").splitlines():
-        name, _, digest = line.partition(" ")
+        match = MANIFEST_ENTRY.fullmatch(line)
+        if not match:
+            raise ValueError(f"Invalid distribution manifest entry: {line}")
+        name, digest = match.group(1), match.group(2) or ""
         path = PurePosixPath(name)
-        if (path.is_absolute() or path.as_posix() != name or ".." in path.parts
-                or "\\" in name or ":" in name or name.lower() in seen
-                or any(part.startswith(".") or part in {"cache", "tests", "__pycache__", "mpv.local"}
+        key = name.lower()
+        suffix = path.suffix.lower()
+        if (key in seen
+                or any(part.endswith(".") or WINDOWS_DEVICE.match(part)
+                       or part.lower() in {"cache", "tests", "__pycache__", "mpv.local"}
                        for part in path.parts)
-                or path.suffix.lower() in {".sqlite3", ".log", ".db", ".jsonl", ".mkv", ".mp4", ".pyc"}):
+                or suffix in {".sqlite3", ".log", ".db", ".jsonl", ".mkv", ".mp4", ".pyc"}):
             raise ValueError(f"Unsafe distribution path: {name}")
-        if path.suffix == ".conf" or path.name == "mappings.json":
-            if not re.fullmatch("[0-9a-f]{64}", digest):
+        if suffix == ".conf" or path.name.lower() == "mappings.json":
+            if not digest:
                 raise ValueError(f"Expected reviewed template checksum: {name}")
-        elif path.suffix == ".json" and not name.startswith("mpv/scripts/uosc/"):
+        elif suffix == ".json" and not key.startswith("mpv/scripts/uosc/"):
             raise ValueError(f"Unexpected JSON: {name}")
-        seen.add(name.lower())
+        seen.add(key)
         files[name] = digest
     return files
 
@@ -84,7 +96,11 @@ def verify_startup(archive):
         env = os.environ.copy()
         env.pop("PYTHONPATH", None)
         env["TMDB_BEARER_TOKEN"] = ""
-        subprocess.run([ROOT / ".venv/Scripts/python.exe", "-B", "-X", "utf8",
+        env["OMDB_API_KEY"] = ""
+        # Same explicit interpreter override as check.bat, so sibling worktrees
+        # can use one already prepared environment without installing again.
+        python = ROOT / os.environ.get("BETTER_MPV_CHECK_PYTHON", ".venv/Scripts/python.exe")
+        subprocess.run([python.resolve(), "-B", "-X", "utf8",
                         ROOT / "mpv/gui/tests/startup_check.py"],
                        cwd=Path(folder) / "mpv/gui", env=env, check=True, timeout=110)
 

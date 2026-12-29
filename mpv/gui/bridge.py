@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from dataclasses import dataclass
 import logging
 import math
 import os
@@ -16,22 +17,23 @@ import threading
 import time
 from typing import Any
 
-from PySide6.QtCore import Property, QDateTime, QObject, QTimer, QTimeZone, QUrl, Signal, Slot
+from PySide6.QtCore import Property, QDateTime, QObject, Qt, QTimer, QTimeZone, QUrl, Signal, Slot
 
-from backup import BackupStore, write_atomic
+from backup import BackupBusyError, BackupConflictError, BackupRecoveryError, BackupStore, write_atomic
 import links
 import card_links
 import backlog
 import storage_delete
 import matching
 import spoilers
+import rating_heatmap
 import viewmodel as vm
 import release_calendar
 from release_notifications import ReleaseAlerts
 from release_discovery import Discovery
 import anilist
 from i18n import tr
-from library_model import LibraryIndex, LibraryRows, card_at
+from library_model import LibraryIndex, LibraryRows, card_at, catalog_kind, index_shows, update_episode_indices
 from playback_bridge import PlaybackBridge
 from config import APP_VERSION, load_settings, save_library_folders
 from media import (
@@ -77,6 +79,19 @@ def setup_logger(control_dir: str) -> logging.Logger:
     return logger
 
 
+@dataclass(frozen=True)
+class _MetadataJob:
+    number: int
+    mode: str
+    show_id: str
+    identity: tuple
+    raw: dict[str, Any]
+    epoch: int
+    query: str = ""
+    tmdb_id: int = 0
+    title: str = ""
+
+
 class ControlBridge(PlaybackBridge):
     # --- сигналы свойств ---
     pageChanged = Signal()
@@ -86,6 +101,7 @@ class ControlBridge(PlaybackBridge):
     continueShowsChanged = Signal()
     libraryShowsChanged = Signal()
     calendarChanged = Signal()
+    calendarStatusChanged = Signal()
     animeResults = Signal(int, "QVariantList", bool)
     storageChanged = Signal()
     countsChanged = Signal()
@@ -95,6 +111,11 @@ class ControlBridge(PlaybackBridge):
     statusChanged = Signal()
     metaChanged = Signal()
     titleSuggestionsReady = Signal(str, str, "QVariantList")
+    backupRecoveryRequired = Signal(bool)
+    _titleSuggestionsResult = Signal(int, int, str, str, object)
+    metadataSearchReady = Signal(int, str, str, "QVariantList", str)
+    metadataBindReady = Signal(int, str, bool, str)
+    _metadataJobResult = Signal(object, object, str)
     loadingChanged = Signal()
     libraryErrorChanged = Signal()
     busyChanged = Signal()
@@ -128,7 +149,8 @@ class ControlBridge(PlaybackBridge):
         self.logger = logger or setup_logger(self.settings["control_dir"])
         self.library = MediaLibrary(self.settings)
         self._init_personal()
-        self.backups = BackupStore(self.journal)
+        self.backups = BackupStore(self.journal, self.settings, guard=self._backup_quiescent,
+                                   executable=mpv_exe, sync_journal=self._sync_backup_journal)
         self.tmdb = MetadataService(self.settings)
         self.player_manager = PlayerManager(
             self.settings, mpv_exe=mpv_exe, extra_args=[
@@ -177,6 +199,17 @@ class ControlBridge(PlaybackBridge):
         self._media_title_seq = 0
         self._media_title_sent: tuple[str, str] | None = None
         self._media_title_pending: tuple[str, str] | None = None
+        self._title_suggestion_lock = threading.Lock()
+        self._title_suggestion_number = 0
+        self._title_suggestion_pending = None
+        self._title_suggestion_running = False
+        self._titleSuggestionsResult.connect(self._finish_title_suggestions, Qt.QueuedConnection)
+        self._metadata_job_lock = threading.RLock()
+        self._metadata_job_number = 0
+        self._metadata_latest_job = None
+        self._metadata_job_pending = {}
+        self._metadata_job_running = {}
+        self._metadataJobResult.connect(self._finish_metadata_job, Qt.QueuedConnection)
 
         # Флаги
         self._loading = True
@@ -224,11 +257,19 @@ class ControlBridge(PlaybackBridge):
         self.anilist = anilist.Client(self)
         self.anilist.results.connect(self.animeResults)
         self.anilist.changed.connect(self.calendarChanged)
+        # Provider queue transitions are independent of data arrival.
+        self.anilist.statusChanged.connect(self.calendarStatusChanged)
+        self.calendarChanged.connect(self.calendarStatusChanged)
+        self.metaChanged.connect(self.calendarStatusChanged)
+        self._calendar_next_refresh = 0.0
+        self._calendar_refresh_cursor = 0
         self._anime_clock = QTimer(self)
         self._anime_clock.setInterval(30000)
         self._anime_clock.timeout.connect(self._check_anime)
         self._anime_time = None
         self._anime_check = 0
+        self.optionsChanged.connect(self.calendarChanged)
+        self.calendarChanged.connect(self._discovery.sync)
 
     # ------------------------------------------------------------------
     # Инициализация
@@ -388,6 +429,27 @@ class ControlBridge(PlaybackBridge):
         return spoilers.protected_episode(episodes[index], self._selected_view.get("kind"),
                                           self.features.get("spoilers"), self._revealed_spoilers)
 
+    @Slot(int, int, result="QVariantMap")
+    def selectedRatingHeatmap(self, season_offset: int, episode_offset: int) -> dict[str, Any]:
+        raw = self._built_by_id.get(self._selected_id)
+        if not raw or raw.get("kind") == "movie":
+            return {}
+        return rating_heatmap.matrix(raw, self._selected_view, self.tmdb, season_offset, episode_offset,
+                                     self.features.get("spoilers"), self._revealed_spoilers)
+
+    @Slot(int)
+    def requestRatingHeatmap(self, season_offset: int) -> None:
+        if not self.features.get("online", True):
+            return
+        raw = self._built_by_id.get(self._selected_id)
+        if not raw or raw.get("kind") == "movie":
+            return
+        seasons = rating_heatmap.season_numbers(raw, self.tmdb.cached(raw))
+        offset = max(0, season_offset)
+        visible = seasons[offset:offset + rating_heatmap.SEASONS_PER_PAGE]
+        if visible:
+            self.tmdb.request_episode_ratings(raw, visible)
+
     @Property("QVariantMap", notify=thumbnailPreviewChanged)
     def thumbnailPreview(self) -> dict[str, Any]:
         """Последний готовый кадр для превью таймлайна."""
@@ -456,14 +518,17 @@ class ControlBridge(PlaybackBridge):
 
     def _deletion_snapshot(self, key: str):
         show = self._built_by_id.get(key)
-        if self._page != "storage" or not show or show.get("missing") or self._player_busy or self._rescan_busy:
+        if (self._page != "storage" or not show or show.get("missing")
+                or self._player_busy or self._rescan_busy or self._scan_active):
             raise ValueError(tr("Обновите библиотеку и повторите попытку"))
         if not self.features.get("storage"):
             raise ValueError(tr("Хранилище отключено"))
         roots = tuple(Path(root) for root in self.settings["library_roots"])
+        return roots, storage_delete.snapshot(show, roots, self._deletion_playing_path())
+
+    def _deletion_playing_path(self):
         state = self.player_manager.state()
-        active = state.get("path") if state.get("running") and not state.get("idle") else None
-        return roots, storage_delete.snapshot(show, roots, active)
+        return state.get("path") if state.get("running") and not state.get("idle") else None
 
     @Slot(str, result="QVariantMap")
     def prepareDeletion(self, key: str) -> dict[str, Any]:
@@ -500,6 +565,7 @@ class ControlBridge(PlaybackBridge):
                 for file in files:
                     if storage_delete.inspect_video(file.path, roots) != file:
                         raise ValueError(tr("Файл изменился. Проверьте список снова."))
+                    storage_delete.check_playing(file.path, self._deletion_playing_path())
                     storage_delete.recycle(file.path)
                     deleted += 1
         except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
@@ -656,55 +722,13 @@ class ControlBridge(PlaybackBridge):
 
     def _build_episode_index(self, built: dict[str, Any]) -> None:
         if self._built_by_id:
-            self._set_episode_index(*self._updated_indices(built))
+            self._set_episode_index(*update_episode_indices(built, self._built_by_id, self._episode_index))
             return
-        self._set_episode_index(*self._index_shows(built))
-
-    @staticmethod
-    def _index_shows(built: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        index: dict[str, dict[str, Any]] = {}
-        by_id: dict[str, dict[str, Any]] = {}
-        for show in built.get("shows") or []:
-            by_id[show["id"]] = show
-            if show.get("missing"):
-                continue
-            previous = None
-            skipped = set()
-            for ep in show.get("episodes") or []:
-                if ep.get("missing"):
-                    if previous and ep["season"] == previous["episode"]["season"]:
-                        skipped.add(ep["episode"])
-                    continue
-                if previous:
-                    previous["next"] = ep
-                    # Autoplay may cross a known missing episode, never an unexplained gap.
-                    start = previous["episode"]["episode"]
-                    end = ep["episode"]
-                    if skipped and start and end and end > start + 1:
-                        previous["known_gap"] = sum(start < n < end for n in skipped) == end - start - 1
-                skipped.clear()
-                previous = {"show": show, "episode": ep, "next": None}
-                index[normalize_key(ep["path"])] = previous
-        return by_id, index
+        self._set_episode_index(*index_shows(built))
 
     def _set_episode_index(self, by_id: dict[str, Any], index: dict[str, Any]) -> None:
         self._built_by_id = by_id
         self._episode_index = index
-
-    def _updated_indices(self, built: dict[str, Any]) -> tuple[dict, dict]:
-        # MediaLibrary заменяет все снимки при обходе диска. Между обходами
-        # пути неизменны, а новые объекты получают только шоу с новым прогрессом.
-        shows = built["shows"]
-        before = self._built_by_id
-        changed = [s for s in shows if before.get(s["id"]) is not s]
-        if (len(before) != len(shows) or len(changed) == len(shows)
-                or any(s["id"] not in before or s.get("missing") != before[s["id"]].get("missing")
-                       for s in changed)):
-            return self._index_shows(built)
-        if not changed:
-            return before, self._episode_index
-        by_id, index = self._index_shows({"shows": changed})
-        return before | by_id, self._episode_index | index
 
     def _updated_views(self, built: dict[str, Any], generation: int) -> list[dict[str, Any]]:
         # Фоновый проход читает предыдущий опубликованный снимок целиком.
@@ -723,7 +747,7 @@ class ControlBridge(PlaybackBridge):
             if reuse and sources.get(key) is show and key in views:
                 result.append(views[key])
             else:
-                result.append(vm.build_show_view(show, self.tmdb))
+                result.append(vm.build_show_card(show, self.tmdb))
         return result
 
     def enable_async_scans(self) -> None:
@@ -756,7 +780,10 @@ class ControlBridge(PlaybackBridge):
             mtime = self._file_mtime()
             if "folders" in reasons:
                 self.library.expire_scan()
-            built = self.library.build(force_scan=bool(reasons & {"initial", "rescan", "deletion", "language"}))
+            if reasons == {"progress"}:
+                built = self.library.build(reuse_scan=True)
+            else:
+                built = self.library.build(force_scan=bool(reasons & {"initial", "rescan", "deletion", "language"}))
             if not self._closing and self.features["online"]:
                 shows = built.get("shows") or []
                 if reasons == {"folders"}:
@@ -768,12 +795,12 @@ class ControlBridge(PlaybackBridge):
             generation = self.tmdb.generation
             if self._view_sources:
                 updated = self._updated_views(built, generation)
-                result = built, updated, mtime, generation, self._updated_indices(built)
+                result = built, updated, mtime, generation, update_episode_indices(built, self._built_by_id, self._episode_index)
                 if not self._closing:
                     self._scanFinished.emit(reasons, result, "")
                 return
-            views = [vm.build_show_view(show, self.tmdb) for show in built["shows"]]
-            result = built, views, mtime, generation, self._index_shows(built)
+            views = [vm.build_show_card(show, self.tmdb) for show in built["shows"]]
+            result = built, views, mtime, generation, index_shows(built)
         except Exception as exc:
             self.logger.exception("library scan failed")
             error = tr("Не удалось обновить библиотеку. Проверьте доступ к папкам.")
@@ -839,6 +866,7 @@ class ControlBridge(PlaybackBridge):
         self._finish_synchronous_scan(built, initial)
 
     def _install_library(self, built: dict[str, Any]) -> None:
+        self._last_scan = max(self._last_scan, self.library.last_scan_finished)
         self._built = built
         self._library_snapshot = built.get("catalog_revision")
         self._views_pending = True
@@ -908,7 +936,7 @@ class ControlBridge(PlaybackBridge):
         if self._view_sources and (self._views_pending or self._async_scans):
             self._publish_views(self._updated_views(self._built, self.tmdb.generation))
             return
-        views = [vm.build_show_view(show, self.tmdb) for show in self._built.get("shows") or []]
+        views = [vm.build_show_card(show, self.tmdb) for show in self._built.get("shows") or []]
         self._publish_views(views)
 
     def _publish_views(self, views: list[dict[str, Any]]) -> None:
@@ -932,11 +960,15 @@ class ControlBridge(PlaybackBridge):
         if self._facets != facets:
             self._facets = facets
             self.filtersChanged.emit()
+        previous_selected = self._by_id.get(self._selected_id)
         self._by_id = {view["id"]: view for view in views}
+        aliases = {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
+        # Learn stable aliases before an updated catalogue row can disappear,
+        # even when the Recommendations screen has never been opened.
+        self._learn_hidden_pick_aliases(aliases)
         if self.journal.options.get("anime_links"):
             self._check_anime()
         self.calendarChanged.emit()
-        aliases = {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
         if aliases != getattr(self, "_linked_ids", {}):
             self._linked_ids = aliases
             self.optionsChanged.emit()
@@ -947,13 +979,13 @@ class ControlBridge(PlaybackBridge):
         self._continue_views = [view for view in views if view["canContinue"]]
         self.continueShowsChanged.emit()
 
-        series_count = sum(1 for view in views if view.get("kind") == "series")
-        anime_count = sum(1 for view in views if view.get("kind") == "anime")
+        series_count = sum(1 for view in views if catalog_kind(view) == "series")
+        anime_count = sum(1 for view in views if catalog_kind(view) == "anime")
         counts = {
             "continue": len(self._continue_views),
             "series": series_count,
             "anime": anime_count,
-            "movie": sum(1 for view in views if view.get("kind") == "movie"),
+            "movie": sum(1 for view in views if catalog_kind(view) == "movie"),
             "missing": sum(1 for view in views if view["kind"] == "movie" and view.get("missing") and not view.get("offline")),
             "all": len(views),
         }
@@ -963,7 +995,8 @@ class ControlBridge(PlaybackBridge):
 
         if self._selected_id:
             selected = self._by_id.get(self._selected_id, {})
-            self._selected_view = selected
+            if selected is not previous_selected:
+                self._selected_view = self._show_details(selected)
             if not selected and self._page == "show":
                 # Сериал исчез из библиотеки — возвращаемся на список.
                 target = self._return_page if self._return_page in LIST_PAGES + ("player", "history", "stats", "picks", "calendar", "storage") else "continue"
@@ -1042,16 +1075,16 @@ class ControlBridge(PlaybackBridge):
         self.calendarChanged.emit()
         return True
 
-    def _release_rows(self, shows, preferences=None):
+    def _release_rows(self, shows, *, detail=False):
         zone = QTimeZone.systemTimeZone()
-        return release_calendar.rows(shows, self._by_id, self.tmdb.cached, preferences,
+        return release_calendar.rows(shows, self._by_id, self.tmdb.cached,
                                      local_time=lambda t: QDateTime.fromSecsSinceEpoch(int(t), zone).toPython(),
-                                     links=self.journal.options.get("anime_links"), cache=self.anilist.cache,
-                                     failed=self.anilist.failed)
+                                     options=self.journal.options, cache=self.anilist.cache,
+                                     failed=self.anilist.failed, detail=detail)
 
     @Property("QVariantList", notify=calendarChanged)
     def calendarRows(self):
-        return self._release_rows(self._built_by_id, self.journal.options.get("release_tracking"))
+        return self._release_rows(self._built_by_id)
 
     @Slot(str, result="QVariantMap")
     def releaseInfo(self, key):
@@ -1059,35 +1092,87 @@ class ControlBridge(PlaybackBridge):
         if not show or show.get("kind") not in ("series", "anime"):
             return {}
         meta = self.tmdb.cached(show) or {}
-        preferences = self.journal.options.get("release_tracking", {})
         link = release_calendar.link_for(show, self.journal.options.get("anime_links")) or {}
-        return dict(tracked=release_calendar.tracked(show, meta, preferences),
-                    rows=self._release_rows({key: show}), anime=show.get("kind") == "anime",
+        return dict(tracked=bool(release_calendar.interest_reason(show, meta, self.journal.options,
+                                                                  view=self._by_id.get(key))),
+                    rows=self._release_rows({key: show}, detail=True), anime=show.get("kind") == "anime",
                     link=link, animeError=link.get("media") in self.anilist.failed,
                     query=meta.get("original_title") or meta.get("title") or show.get("folder") or "",
                     season=meta.get("next_season") or meta.get("last_season") or 1,
                     ended=meta.get("status") in ("Ended", "Canceled"),
                     matched=bool(meta.get("tmdb_id")))
 
-    @Slot(str, bool)
+    @Slot(str, bool, result=bool)
     def setReleaseTracking(self, key, enabled):
         show = self._built_by_id.get(key)
         if not show or show.get("kind") not in ("series", "anime"):
-            return
+            return False
         preferences = dict(self.journal.options.get("release_tracking", {}))
-        for alias in release_calendar.tracking_keys(show, self.tmdb.cached(show) or {}):
+        for alias in release_calendar.tracking_keys(show, self.tmdb.cached(show) or {},
+                                                     self.journal.options.get("anime_links")):
             preferences[alias] = enabled
-        if self._save("release_tracking", preferences):
-            self.calendarChanged.emit()
+        return self._save("release_tracking", preferences)
+
+    def _calendar_candidates(self):
+        options = release_calendar.interest_options(self.journal.options)
+        return [s for s in self._built_by_id.values() if s.get("kind") in ("series", "anime")
+                and (meta := self.tmdb.cached(s) or {}).get("status") not in ("Ended", "Canceled")
+                and release_calendar.interest_reason(s, meta, options,
+                                                     view=self._by_id.get(s.get("id")))]
+
+    @Property("QVariantMap", notify=calendarStatusChanged)
+    def calendarStatus(self):
+        """For the personal calendar only; a marked title may have no dated rows."""
+        candidates = self._calendar_candidates()
+        now = time.time()
+        today = QDateTime.currentDateTime().date().toPython().isoformat()
+        upcoming = {r["showId"] for r in self._release_rows({s["id"]: s for s in candidates})
+                    if r.get("day") and (r.get("timestamp", 0) > now
+                       or (not r.get("timestamp") and r["day"] >= today and not r.get("aired")))}
+        states = {kind: dict(tracked=0, undated=0, loading=False, errors=0)
+                  for kind in ("series", "anime")}
+        links = self.journal.options.get("anime_links") or {}
+        working = self.anilist.working
+        for show in candidates:
+            entry = states[show["kind"]]
+            entry["tracked"] += 1
+            if show["id"] not in upcoming:
+                entry["undated"] += 1
+            meta = self.tmdb.cached(show) or {}
+            tmdb = self.tmdb.calendar_work_state(show)
+            link = release_calendar.link_for(show, links)
+            entry["loading"] = entry["loading"] or bool(tmdb.get("loading") or (link and working))
+            if meta.get("schedule_error") or tmdb.get("failed") or (link and link["media"] in self.anilist.failed):
+                entry["errors"] += 1
+        return states
+
+    @Slot()
+    def refreshCalendarIfNeeded(self):
+        # Calendar page entry and its visible timer run ordinary, TTL-aware work.
+        # Rotate a bounded batch rather than making every navigation a force refresh.
+        if not self.features["online"] or time.monotonic() < self._calendar_next_refresh:
+            self.calendarStatusChanged.emit()
+            return
+        self._calendar_next_refresh = time.monotonic() + 300
+        self._check_anime()
+        shows = [s for s in self._calendar_candidates() if self.tmdb.needs_refresh(s)]
+        shows.sort(key=lambda s: s["id"])
+        if shows:
+            start = self._calendar_refresh_cursor % len(shows)
+            batch = (shows[start:] + shows[:start])[:24]
+            self._calendar_refresh_cursor = start + len(batch)
+            self.tmdb.prefetch(batch)
+        self.calendarStatusChanged.emit()
 
     @Slot()
     def refreshCalendar(self):
         if self.features["online"]:
-            shows = [s for s in self._built_by_id.values() if s.get("kind") in ("series", "anime")
-                     and (self.tmdb.cached(s) or {}).get("status") not in ("Ended", "Canceled")]
+            self._calendar_next_refresh = time.monotonic() + 300
+            shows = self._calendar_candidates()
             self._check_anime(force=True)
             if not self.tmdb.prefetch(shows, force=True) and not self.animeIds():
                 self.toast.emit(tr("Нет тайтлов для обновления или не настроен TMDB"), "info")
+            self.calendarStatusChanged.emit()
 
     def _link_metadata(self, show):
         meta = self.tmdb.cached(show) or {}
@@ -1148,7 +1233,7 @@ class ControlBridge(PlaybackBridge):
         if self._page == "watchlist":
             saved = self.watchlist
             kind = self.watchlistKind
-            views = [v for v in views if v["id"] in saved and (kind == "all" or v["kind"] == kind)]
+            views = [v for v in views if v["id"] in saved and (kind == "all" or catalog_kind(v) == kind)]
             if self.watchlistSort == "priority":
                 priorities = self.watchlistPriorities
                 views.sort(key=lambda v: -backlog.rank(priorities.get(v["id"], backlog.DEFAULT)))
@@ -1316,7 +1401,7 @@ class ControlBridge(PlaybackBridge):
         if not seasons:
             return
         try:
-            self.tmdb.request_episode_ratings(raw, seasons)
+            self.tmdb.request_episode_ratings(raw, seasons[:1])
         except Exception:  # noqa: BLE001
             self.logger.exception("episode ratings request failed")
 
@@ -1450,9 +1535,6 @@ class ControlBridge(PlaybackBridge):
         built = self._built
         views = self._all_views
         total = len(views)
-        episodes = int((built or {}).get("episode_count") or 0)
-        if self._page in ("series", "anime"):
-            episodes = sum(v["episodeCount"] for v in views if v["kind"] == self._page)
 
         if self._page == "continue":
             title = tr("Продолжить просмотр")
@@ -1463,24 +1545,21 @@ class ControlBridge(PlaybackBridge):
             else:
                 n = len(self._continue_views)
                 subtitle = tr("Начато: {} · В библиотеке: {}").format(n, total)
-        elif self._page == "series":
-            title = tr("Сериалы")
+        elif self._page in ("series", "anime"):
+            title = tr("Сериалы") if self._page == "series" else tr("Аниме")
             query = self._search.strip()
             if query:
                 subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
             else:
-                subtitle = tr("{} {} · {} {} в библиотеке").format(
-                    self._counts['series'], vm.plural(self._counts['series'], tr('сериал'), tr('сериала'), tr('сериалов')),
-                    episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
-        elif self._page == "anime":
-            title = tr("Аниме")
-            query = self._search.strip()
-            if query:
-                subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
-            else:
-                subtitle = tr("{} {} · {} {} в библиотеке").format(
-                    self._counts['anime'], vm.plural(self._counts['anime'], tr('сериал'), tr('сериала'), tr('сериалов')),
-                    episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
+                count = self._counts[self._page]
+                episodes = sum(v["episodeCount"] for v in views if v["kind"] == self._page)
+                films = sum(1 for v in views if catalog_kind(v) == self._page and v["kind"] == "movie")
+                if films:
+                    subtitle = tr("Тайтлов: {} · Фильмов: {} · Серий: {}").format(count, films, episodes)
+                else:
+                    subtitle = tr("{} {} · {} {} в библиотеке").format(
+                        count, vm.plural(count, tr('сериал'), tr('сериала'), tr('сериалов')),
+                        episodes, vm.plural(episodes, tr('серия'), tr('серии'), tr('серий')))
         elif self._page == "movie":
             title, subtitle = tr("Фильмы"), tr("В библиотеке: {}").format(self._counts['movie'])
         elif self._page == "recent":
@@ -1497,13 +1576,14 @@ class ControlBridge(PlaybackBridge):
             if query:
                 subtitle = tr("Поиск «{}» · найдено {}").format(query, len(self._library_views))
             else:
+                episodes = int((built or {}).get("episode_count") or 0)
                 subtitle = tr("В библиотеке: {}  ·  Видеофайлов: {}").format(total, episodes)
         elif self._page == "picks":
             title, subtitle = tr("Рекомендации"), ""
         elif self._page == "history":
             title, subtitle = tr("История просмотра"), tr("По дням · первый запуск и общее время просмотра")
         elif self._page == "calendar":
-            title, subtitle = tr("Календарь"), tr("Оригинальные премьеры · Время на этом компьютере")
+            title, subtitle = tr("Календарь"), tr("Личные и связанные релизы · Местное время")
         elif self._page == "stats":
             title, subtitle = tr("Статистика"), tr("Время просмотра без пауз и перемоток")
         elif self._page == "show":
@@ -1605,6 +1685,12 @@ class ControlBridge(PlaybackBridge):
         self._selected_view = {}
         self.selectedShowChanged.emit()
 
+    def _show_details(self, card: dict[str, Any]) -> dict[str, Any]:
+        if not card:
+            return {}
+        raw = self._built_by_id[card["id"]]
+        return dict(card, seasons=vm.build_seasons(raw, self.tmdb))
+
     @Slot(str)
     def openShow(self, show_id: str) -> None:
         view = self._by_id.get(show_id)
@@ -1615,7 +1701,7 @@ class ControlBridge(PlaybackBridge):
         elif self._page in ("player", "status", "history", "stats", "picks", "calendar", "storage", "settings"):
             self._return_page = self._page
         self._selected_id = show_id
-        self._selected_view = view
+        self._selected_view = self._show_details(view)
         self.selectedShowChanged.emit()
         self._set_page_internal("show")
         self._update_header()
@@ -1631,7 +1717,7 @@ class ControlBridge(PlaybackBridge):
             return
         self._return_page = "player"
         self._selected_id = show_id
-        self._selected_view = self._by_id[show_id]
+        self._selected_view = self._show_details(self._by_id[show_id])
         self.selectedShowChanged.emit()
         self._set_page_internal("show")
         self._update_header()
@@ -1729,19 +1815,30 @@ class ControlBridge(PlaybackBridge):
         """Открыть поиск RuTracker по текущему Playing-элементу (или его названию)."""
         return self.openTrackerSearch(self._tracker_current_query())
 
-    def _tracker_show_query(self, show_id: str) -> str:
-        view = self._by_id.get(str(show_id or ""))
-        if isinstance(view, dict):
-            return str(view.get("displayTitle") or view.get("originalTitle") or view.get("folder") or "")
-        return ""
+    def _search_for_view(self, view, provider, *, card=False):
+        if not view:
+            return ""
+        raw = self._built_by_id.get(view["id"]) or {}
+        link = release_calendar.link_for(raw, self.journal.options.get("anime_links"))
+        record = self.anilist.cache.get(str(link["media"])) if link else None
+        bound = record.get("titles") if isinstance(record, dict) else None
+        query, fallback = card_links.search_query(view, provider, card=card, bound=bound)
+        if fallback == "empty":
+            self.toast.emit(tr("Перевод названия не найден. Введите запрос на сайте."), "info")
+        elif fallback == "alternate":
+            self.toast.emit(tr("Перевод названия не найден. Используется доступное название."), "info")
+        return query
 
-    def _tracker_current_query(self) -> str:
+    def _tracker_show_query(self, show_id: str, provider="rutracker") -> str:
+        return self._search_for_view(self._by_id.get(str(show_id or "")), provider)
+
+    def _tracker_current_query(self, provider="rutracker") -> str:
         current = self._player_view.get("current") or {}
         if not isinstance(current, dict):
             return ""
         show_id = current.get("showId")
         if show_id and show_id in self._by_id:
-            return self._tracker_show_query(show_id)
+            return self._tracker_show_query(show_id, provider)
         if current.get("inLibrary"):
             title = current.get("showTitle") or current.get("episodeTitle")
         elif "://" not in str(current.get("path") or ""):
@@ -1758,12 +1855,12 @@ class ControlBridge(PlaybackBridge):
 
     @Slot(str, result=bool)
     def openPirateBayForShow(self, show_id: str) -> bool:
-        query = self._tracker_show_query(show_id)
+        query = self._tracker_show_query(show_id, "piratebay")
         return self.openPirateBaySearch(query if links.clean_query(query) else "")
 
     @Slot(result=bool)
     def openPirateBayForCurrent(self) -> bool:
-        query = self._tracker_current_query()
+        query = self._tracker_current_query("piratebay")
         return self.openPirateBaySearch(query if links.clean_query(query) else "")
 
     @Slot(str, result="QVariantMap")
@@ -1804,7 +1901,7 @@ class ControlBridge(PlaybackBridge):
         custom = card_links.custom_url(view, self.journal.options)
         if custom:
             return self._open_tracker_url(custom)
-        query = card_links.search_title(view, self.downloadSource)
+        query = self._search_for_view(view, self.downloadSource, card=True)
         factory = links.rutracker_search_url if self.downloadSource == "rutracker" else links.piratebay_search_url
         return self._open_tracker_url(factory(query))
 
@@ -1851,6 +1948,150 @@ class ControlBridge(PlaybackBridge):
         info["kindLabel"] = str(view.get("kindLabel") or "")
         return info
 
+    @staticmethod
+    def _metadata_identity(raw):
+        # Progress changes can replace the dict while preserving the title.
+        # A renamed/replaced/relinked title must not receive an old request.
+        if not isinstance(raw, dict):
+            return ()
+        return tuple(raw.get(key) for key in ("id", "kind", "folder", "title", "show_dir",
+                                              "linked_id", "manual_url", "manual"))
+
+    def _metadata_job_matches(self, job):
+        # No service lock or disk access under this bridge lock. The service
+        # validates its epoch/revision separately at the actual commit point.
+        with self._metadata_job_lock:
+            return (not self._closing and self._metadata_latest_job is job
+                    and self._metadata_identity(self._built_by_id.get(job.show_id)) == job.identity)
+
+    @Slot()
+    @Slot(int)
+    def cancelMetadataRequests(self, number=0):
+        with self._metadata_job_lock:
+            if number and (self._metadata_latest_job is None or self._metadata_latest_job.number != number):
+                return
+            self._metadata_latest_job = None
+            self._metadata_job_pending.clear()
+
+    def _submit_metadata_job(self, mode, show_id, *, query="", tmdb_id=0, title=""):
+        show_id = str(show_id or "")
+        raw = self._built_by_id.get(show_id)
+        identity = self._metadata_identity(raw)
+        if not identity or self._closing:
+            return 0
+        epoch = self.tmdb.cache_epoch
+        with self._metadata_job_lock:
+            previous = self._metadata_latest_job
+            if (previous is not None and
+                    (previous.mode, previous.show_id, previous.identity, previous.epoch,
+                     previous.query, previous.tmdb_id, previous.title) ==
+                    (mode, show_id, identity, epoch, query, tmdb_id, title)):
+                return previous.number
+            self._metadata_job_number += 1
+            job = _MetadataJob(self._metadata_job_number, mode, show_id, identity,
+                               raw, epoch, query, tmdb_id, title)
+            self._metadata_latest_job = job
+            self._metadata_job_pending.clear()
+            self._metadata_job_pending[mode] = job
+            self._start_metadata_worker_locked(mode)
+            return job.number
+
+    def _start_metadata_worker_locked(self, mode):
+        running = self._metadata_job_running.get(mode, 0)
+        # One stale provider search may still be blocked in urllib. A second
+        # bounded search slot permits a new query; bindings are serialized.
+        if self._closing or running >= (2 if mode == "search" else 1):
+            return
+        self._metadata_job_running[mode] = running + 1
+        threading.Thread(target=self._metadata_job_worker, args=(mode,),
+                         name="metadata-" + mode, daemon=True).start()
+
+    @Slot(str, str, result=int)
+    def requestMetadataSearch(self, show_id, query):
+        query = str(query or "").strip()[:200]
+        return self._submit_metadata_job("search", show_id, query=query) if query else 0
+
+    @Slot(str, int, str, result=int)
+    def requestMetadataBind(self, show_id, tmdb_id, title):
+        if tmdb_id <= 0:
+            return 0
+        return self._submit_metadata_job("bind", show_id, tmdb_id=tmdb_id, title=str(title or "").strip()[:200])
+
+    def _metadata_job_worker(self, mode):
+        try:
+            while True:
+                with self._metadata_job_lock:
+                    job = self._metadata_job_pending.pop(mode, None)
+                    if job is None or self._closing:
+                        return
+                error = ""
+                result = None
+                fallback = ("Не удалось выполнить поиск в TMDB" if mode == "search" else
+                            "Не удалось обновить метаданные")
+                try:
+                    if not self._metadata_job_matches(job) or self.tmdb.cache_epoch != job.epoch:
+                        raise ProviderError(tr(fallback))
+                    if mode == "search":
+                        result = self.tmdb.search_titles(
+                            job.query, str(job.raw.get("kind") or "series"),
+                            should_continue=lambda: self._metadata_job_matches(job)
+                            and self.tmdb.cache_epoch == job.epoch)
+                    else:
+                        prepared = self.tmdb.prepare_override(
+                            job.raw, job.tmdb_id, job.title, expected_epoch=job.epoch,
+                            should_continue=lambda: self._metadata_job_matches(job))
+                        self.tmdb.commit_override(prepared, authorize=lambda: self._metadata_job_matches(job))
+                        result = True
+                except ProviderError as exc:
+                    error = str(exc) or tr(fallback)
+                except Exception as exc:
+                    self.logger.warning("metadata job failed (%s)", type(exc).__name__)
+                    error = tr(fallback)
+                with self._metadata_job_lock:
+                    latest = self._metadata_latest_job is job and not self._closing
+                if latest:
+                    try:
+                        self._metadataJobResult.emit(job, result, error)
+                    except RuntimeError:
+                        return
+        finally:
+            # Atomically retire; a request arriving while this thread exits
+            # must not be stranded in the replaceable pending slot.
+            with self._metadata_job_lock:
+                running = self._metadata_job_running[mode] - 1
+                if running:
+                    self._metadata_job_running[mode] = running
+                else:
+                    self._metadata_job_running.pop(mode, None)
+                if mode in self._metadata_job_pending:
+                    self._start_metadata_worker_locked(mode)
+
+    @Slot(object, object, str)
+    def _finish_metadata_job(self, job, result, error):
+        with self._metadata_job_lock:
+            if self._closing or self._metadata_latest_job is not job:
+                return
+            same_title = self._metadata_job_matches(job)
+            self._metadata_latest_job = None
+        if not same_title or self.tmdb.cache_epoch != job.epoch:
+            error = tr("Не удалось выполнить поиск в TMDB" if job.mode == "search" else
+                       "Не удалось обновить метаданные")
+            result = None
+        if job.mode == "search":
+            self.metadataSearchReady.emit(job.number, job.show_id, job.query, result or [], error)
+        else:
+            success = bool(result) and not error
+            if success:
+                self._apply_metadata_bind(job.show_id)
+            self.metadataBindReady.emit(job.number, job.show_id, success, error)
+
+    def _apply_metadata_bind(self, show_id):
+        self._sync_metadata_state(self.tmdb.generation)
+        self._rebuild_views_only()
+        self._refresh_player_view()
+        self._request_show_ratings(show_id)
+        self.toast.emit(tr('Метаданные обновлены'), "success")
+
     @Slot(str, str, result="QVariantList")
     def searchMetadata(self, show_id: str, query: str) -> list[dict[str, Any]]:
         raw = self._built_by_id.get(str(show_id or ""))
@@ -1870,6 +2111,7 @@ class ControlBridge(PlaybackBridge):
         raw = self._built_by_id.get(str(show_id or ""))
         if not isinstance(raw, dict):
             return False
+        self.cancelMetadataRequests()
         try:
             self.tmdb.bind_override(raw, tmdb_id, title)
         except ProviderError as exc:
@@ -1879,11 +2121,7 @@ class ControlBridge(PlaybackBridge):
             self.logger.exception("metadata bind failed")
             self.toast.emit(tr('Не удалось обновить метаданные'), "error")
             return False
-        self._sync_metadata_state(self.tmdb.generation)
-        self._rebuild_views_only()
-        self._refresh_player_view()
-        self._request_show_ratings(show_id)
-        self.toast.emit(tr('Метаданные обновлены'), "success")
+        self._apply_metadata_bind(show_id)
         return True
 
     @Slot(str, str, result=bool)
@@ -1891,6 +2129,7 @@ class ControlBridge(PlaybackBridge):
         raw = self._built_by_id.get(str(show_id or ""))
         if not isinstance(raw, dict):
             return False
+        self.cancelMetadataRequests()
         try:
             self.tmdb.set_override_title(raw, title)
         except ProviderError as exc:
@@ -1911,6 +2150,7 @@ class ControlBridge(PlaybackBridge):
         raw = self._built_by_id.get(str(show_id or ""))
         if not isinstance(raw, dict):
             return False
+        self.cancelMetadataRequests()
         try:
             self.tmdb.clear_override(raw)
         except ProviderError as exc:
@@ -1956,39 +2196,74 @@ class ControlBridge(PlaybackBridge):
         kind = str(kind or "series")
         if kind not in ("series", "anime", "movie"):
             kind = "series"
+        with self._title_suggestion_lock:
+            self._title_suggestion_number += 1
+            number = self._title_suggestion_number
+            self._title_suggestion_pending = None
+        if self._closing:
+            return
         if not query:
             self.titleSuggestionsReady.emit("", kind, [])
             return
         local = self._local_title_suggestions(query, kind)
         self.titleSuggestionsReady.emit(query, kind, list(local))
-        if len(query) < 2:
+        # The merged list has four slots, with local matches first.
+        if len(query) < 2 or len(local) >= 4 or not self.features["online"]:
             return
+        with self._title_suggestion_lock:
+            if number != self._title_suggestion_number or self._closing or not self.features["online"]:
+                return
+            self._title_suggestion_pending = (number, self.tmdb.cache_epoch, query, kind, local)
+            if self._title_suggestion_running:
+                return
+            self._title_suggestion_running = True
+            threading.Thread(target=self._title_suggestions_worker,
+                             name="title-suggestions", daemon=True).start()
 
-        def worker() -> None:
+    def _title_suggestions_worker(self) -> None:
+        # A slow provider never creates a thread per keystroke. Keep at most
+        # one active call and one replaceable request for the latest input.
+        while True:
+            with self._title_suggestion_lock:
+                job = self._title_suggestion_pending
+                self._title_suggestion_pending = None
+                if job is None or self._closing:
+                    self._title_suggestion_running = False
+                    return
+            number, epoch, query, kind, local = job
+            if (number != self._title_suggestion_number or not self.features["online"]
+                    or epoch != self.tmdb.cache_epoch):
+                continue
             try:
                 remote = self.tmdb.search_titles(query, kind)
-            except Exception:  # noqa: BLE001
-                remote = []
-            merged = []
-            seen = set()
-            for item in list(local) + list(remote):
-                title = str(item.get("title") or "").strip()
-                key = title.casefold()
-                if not title or key in seen:
-                    continue
-                seen.add(key)
-                merged.append({
-                    "title": title,
-                    "year": str(item.get("year") or ""),
-                    "originalTitle": str(item.get("originalTitle") or ""),
-                    "source": str(item.get("source") or "tmdb"),
-                })
-                if len(merged) >= 4:
-                    break
-            if merged != local and not self._closing:
-                self.titleSuggestionsReady.emit(query, kind, merged)
+                merged = []
+                seen = set()
+                for item in list(local) + list(remote or []):
+                    if not isinstance(item, dict):
+                        continue
+                    title = str(item.get("title") or "").strip()
+                    key = title.casefold()
+                    if not title or key in seen:
+                        continue
+                    seen.add(key)
+                    merged.append({
+                        "title": title,
+                        "year": str(item.get("year") or ""),
+                        "originalTitle": str(item.get("originalTitle") or ""),
+                        "source": str(item.get("source") or "tmdb"),
+                    })
+                    if len(merged) >= 4:
+                        break
+                if merged != local and not self._closing:
+                    self._titleSuggestionsResult.emit(number, epoch, query, kind, merged)
+            except Exception:  # Provider or QObject teardown must not strand the worker.
+                continue
 
-        threading.Thread(target=worker, name="title-suggestions", daemon=True).start()
+    @Slot(int, int, str, str, object)
+    def _finish_title_suggestions(self, number, epoch, query, kind, items):
+        if (not self._closing and number == self._title_suggestion_number
+                and self.features["online"] and epoch == self.tmdb.cache_epoch):
+            self.titleSuggestionsReady.emit(query, kind, items)
 
     @staticmethod
     def _manual_url(raw: str) -> str | None:
@@ -2092,10 +2367,62 @@ class ControlBridge(PlaybackBridge):
             return ""
         return os.path.abspath(os.path.expanduser(text))
 
+    def _backup_quiescent(self) -> bool:
+        # A player with idle playback still holds the whole Lua state in memory.
+        if (self._closing or self._scan_active or self._player_busy or self._command_active
+                or self._pending_commands or self._player_raw.get("running")
+                or self._player_raw.get("connected") or self._deletion):
+            return False
+        manager = self.player_manager
+        if not manager._lock.acquire(blocking=False):
+            return False
+        try:
+            process, ipc = manager._process, manager._ipc
+            return (process is None or process.poll() is not None) and (ipc is None or ipc.closed.is_set())
+        finally:
+            manager._lock.release()
+
+    def _sync_backup_journal(self) -> None:
+        # Never consume unread events against an unbuilt/stale episode index.
+        if self._built is None or self._scan_active:
+            raise BackupBusyError("Wait for the library scan before making a copy")
+        # Include the last playable session and complete ledger lines written
+        # just before mpv closed. Record/progress flags still govern ingestion.
+        self.journal.flush()
+        def cursor():
+            with self.journal.db() as db:
+                return db.execute("SELECT offset,ino,tail FROM ledger_state WHERE path=?",
+                                  (str(self.journal.ledger_path),)).fetchone()
+        for _ in range(32):
+            before = cursor()
+            self.journal.ingest_ledger(self._resolve_watch_time,
+                                       record=bool(self.features.get("record", True)),
+                                       progress=bool(self.features.get("progress", True)))
+            if cursor() == before:
+                return
+        raise ValueError("Too many pending watch-time events; retry after background synchronization")
+
+    def _block_backup_recovery(self, committed=False):
+        # A durable pending marker prevents safe library/ledger writes until
+        # startup reconciliation. Do not flush, terminate an unrelated player,
+        # or continue scanning an uncertain profile in this process.
+        self._closing = True
+        if self._timer is not None:
+            self._timer.stop()
+        if self._reload_timer is not None:
+            self._reload_timer.stop()
+        self.backupRecoveryRequired.emit(bool(committed))
+
     @Slot(str, result=bool)
     def exportBackup(self, path: str) -> bool:
         try:
             self.backups.export(self._local_export_path(path))
+        except BackupBusyError:
+            self.toast.emit(tr("Дождитесь завершения обновления библиотеки перед созданием копии."), "error")
+            return False
+        except BackupRecoveryError as exc:
+            self._block_backup_recovery(exc.committed)
+            return False
         except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
             self.logger.exception("backup export failed")
             self.toast.emit(tr("Не удалось сохранить копию. Проверьте путь и ограничения размера."), "error")
@@ -2107,7 +2434,13 @@ class ControlBridge(PlaybackBridge):
     def previewBackup(self, path):
         try:
             counts = self.backups.preview(self._local_export_path(path))
-        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        except BackupRecoveryError as exc:
+            self._block_backup_recovery(exc.committed)
+            return ""
+        except BackupConflictError as exc:
+            self.toast.emit(tr("В копии {} записей прогресса не соответствуют текущим файлам. Обновите библиотеку и проверьте копию.").format(exc.count), "error")
+            return ""
+        except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
             self.toast.emit(tr("Не удалось прочитать резервную копию"), "error")
             return ""
         return tr("Коллекции: {} · Прогресс: {} · Сеансы: {} · Ручные записи: {}").format(*counts)
@@ -2116,6 +2449,15 @@ class ControlBridge(PlaybackBridge):
     def importBackup(self, path: str) -> bool:
         try:
             self.backups.restore(self._local_export_path(path))
+        except BackupRecoveryError as exc:
+            self._block_backup_recovery(exc.committed)
+            return False
+        except BackupBusyError:
+            self.toast.emit(tr("Закройте все экземпляры mpv и дождитесь завершения обновления библиотеки."), "error")
+            return False
+        except BackupConflictError as exc:
+            self.toast.emit(tr("В копии {} записей прогресса не соответствуют текущим файлам. Обновите библиотеку и проверьте копию.").format(exc.count), "error")
+            return False
         except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, RecursionError):
             self.logger.exception("backup import failed")
             self.toast.emit(tr("Не удалось восстановить данные из резервной копии"), "error")
@@ -2124,7 +2466,7 @@ class ControlBridge(PlaybackBridge):
             self._restore_backup_state()
         except Exception:  # noqa: BLE001
             self.logger.exception("backup state apply failed")
-            self.toast.emit(tr("Не удалось применить восстановленные настройки"), "error")
+            self._block_backup_recovery(True)
             return False
         self.toast.emit(tr("Данные восстановлены"), "success")
         return True
@@ -2164,12 +2506,15 @@ class ControlBridge(PlaybackBridge):
         self._filters = {}
         self._facets = {}
         self._track_path = ""
+        self._reset_series_tracks(invalidate=True)
         self._style_path = ""
         self._level_path = ""
         self._history_limit = 100
         self._history_from = ""
         self._history_to = ""
         self._history_kind = "all"
+        # Do not keep a cached pre-restore JSON snapshot on a failed or delayed read.
+        self.library.invalidate()
         self.tmdb.allow_downloads(features.get("online", True))
         self._check_anime()
         self._apply_style()
@@ -2234,6 +2579,10 @@ class ControlBridge(PlaybackBridge):
         target = str(target or "").strip().lower()
         if target not in ("intro_skip", "posters", "all"):
             return
+        if target in ("posters", "all"):
+            self.cancelPicks()
+            if self._picks_engine is not None:
+                self._picks_engine.forget_cache()
         self._cache_busy = target
         self.busyChanged.emit()
         if self._async_scans:
@@ -2458,10 +2807,19 @@ class ControlBridge(PlaybackBridge):
         if self._closing:
             return
         self._closing = True
+        self.cancelMetadataRequests()
+        with self._title_suggestion_lock:
+            self._title_suggestion_number += 1
+            self._title_suggestion_pending = None
         self.alerts.pending.stop()
         self._discovery.cancel()
+        if self._picks_engine is not None:
+            self._picks_engine.close()
         self.anilist.invalidate()
         self._anime_clock.stop()
+
+        self.tmdb.allow_downloads(False)
+        self.tmdb.flush_cache()
         self._thumb_seq += 1
         with self._media_title_lock:
             self._media_title_seq += 1

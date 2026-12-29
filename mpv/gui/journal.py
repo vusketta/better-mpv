@@ -93,6 +93,8 @@ class Journal:
                     title TEXT, label TEXT, started REAL, seconds REAL, day TEXT, finished INT,
                     source_id TEXT, eof_confirmed INT NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS removed_sessions (source_id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS backup_restore_state (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), txid TEXT NOT NULL, cutoff REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS calendar ON sessions(day);
                 CREATE TABLE IF NOT EXISTS ledger_state (path TEXT PRIMARY KEY, offset INTEGER,
                     size INTEGER, mtime REAL, ino INTEGER, tail BLOB);
@@ -224,13 +226,18 @@ class Journal:
                              "FROM manual WHERE id = ?", (entry_id,)).fetchone()
         return self._manual_row(row)
 
-    def ensure_catalog_entry(self, entry_id, kind, title, *, watched=False):
+    def ensure_catalog_entry(self, entry_id, kind, title, *, watched=False, bookmark=False):
         """Insert a provider-keyed entry once; never replace the user's URL or marks."""
         now = time.time()
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO manual(id, kind, title, url, added, watched, watched_at) "
                        "VALUES (?, ?, ?, '', ?, ?, ?)",
                        (entry_id, kind, title, now, int(bool(watched)), now if watched else 0.0))
+            if bookmark:
+                members = list(dict.fromkeys([*self.options.get("watchlist", []), entry_id]))
+                db.execute("INSERT OR REPLACE INTO options VALUES ('watchlist',?)", (json.dumps(members),))
+        if bookmark:
+            self.options["watchlist"] = members
         return entry_id
 
     def add_manual(self, kind, title, url="", watched=False, bookmark=False):
@@ -415,11 +422,7 @@ class Journal:
             removed_rating = ratings.pop(entry_id, None) is not None
             if removed_rating:
                 db.execute("INSERT OR REPLACE INTO options VALUES ('myRatings',?)", (json.dumps(ratings),))
-            hidden = self.options.get("hiddenPicks", [])
-            remaining_hidden = [key for key in hidden if key != entry_id]
-            if remaining_hidden != hidden:
-                db.execute("INSERT OR REPLACE INTO options VALUES ('hiddenPicks',?)",
-                           (json.dumps(remaining_hidden),))
+            # Recommendation dislikes survive removing/re-adding a manual title.
             downloads = card_links.saved_links(self.options)
             removed_download = entry_id in downloads
             if removed_download:
@@ -428,8 +431,6 @@ class Journal:
                            (card_links.PREFERENCES, json.dumps(downloads)))
         if removed_rating:
             self.options["myRatings"] = ratings
-        if remaining_hidden != hidden:
-            self.options["hiddenPicks"] = remaining_hidden
         if removed_download:
             self.options[card_links.PREFERENCES] = downloads
         if changed:
@@ -609,6 +610,8 @@ class Journal:
     def _apply_ledger_events(self, db, events, resolve, record, progress):
         changed = False
         now = time.time()
+        restore = db.execute("SELECT cutoff FROM backup_restore_state WHERE singleton=1").fetchone()
+        restore_cutoff = restore[0] if restore else None
         # A rotated mpv ledger can replay old sessions after a movie is restored.
         with self.db() as ledger_db:
             cleared = dict(ledger_db.execute("SELECT id, cleared FROM cleared_movies"))
@@ -642,6 +645,19 @@ class Journal:
             label = str(info.get("label") or "")
             at = epoch_seconds(event.get("at"), now)
             started = epoch_seconds(event.get("started"), at)
+            if restore_cutoff is not None:
+                # The player was stopped for replacement. Cumulative pre-restore
+                # events (including late midnight segments) must not resurrect
+                # progress or deleted sessions when the ledger rotates/replays.
+                origin = epoch_seconds(event.get("started"), None)
+                first = session_id.split("-", 1)[0]
+                loaded = epoch_seconds(first, None) if first.isdecimal() else None
+                if origin is None:
+                    continue
+                if loaded is not None:
+                    origin = min(origin, loaded)
+                if origin <= restore_cutoff:
+                    continue
             if started <= cleared.get(series, 0):
                 continue
             position = max(0.0, finite_number(event.get("position"), 0.0))
@@ -781,11 +797,11 @@ class Journal:
             self.current.update(removed=True, id=None)
         return True
 
-    def history(self, views, limit, date_from=None, date_to=None, kind="all", *, spoiler_reveals=None):
+    def history(self, views, limit, date_from=None, date_to=None, kind="all", *, spoiler_reveals=None, resolve=None):
         """One card per file and recorded local day, newest activity first."""
         views = views or {}
         library = {}
-        for view in views.values():
+        for view in views.values() if resolve is None else ():
             for season in view.get("seasons") or []:
                 for ep in season.get("episodes") or []:
                     library[normalize_key(ep.get("path"))] = (view, ep)
@@ -806,13 +822,13 @@ class Journal:
                     continue
                 if end_day and parsed_day > end_day:
                     continue
-                view, ep = library.get(normalize_key(path), ({}, {}))
+                file_key = normalize_key(path)
+                view, ep = resolve(file_key) if resolve else library.get(file_key, ({}, {}))
                 if wanted_kind != "all" and view.get("kind") != wanted_kind:
                     continue
                 if limit is not None and len(groups) >= limit and day != last_day:
                     more = True
                     break
-                file_key = normalize_key(path)
                 key = (day, file_key)
                 if key not in groups:
                     if limit is not None and len(groups) >= limit:
@@ -1000,7 +1016,7 @@ class Journal:
 
     validate_backup = staticmethod(backup.validate_backup)
 
-    def restore(self, payload, *, before_replace):
+    def restore(self, payload, *, before_replace, transaction=None, before_commit=None):
         options, progress, sessions, manual = self.validate_backup(payload)
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -1033,6 +1049,11 @@ class Journal:
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 manual,
             )
+            if transaction is not None:
+                txid, cutoff = transaction
+                db.execute("INSERT OR REPLACE INTO backup_restore_state VALUES (1, ?, ?)", (txid, cutoff))
+            if before_commit is not None:
+                before_commit()
             rows = db.execute("SELECT name, value FROM options").fetchall()
         self.options = {str(name): json.loads(value) for name, value in rows}
         self.current = None

@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from i18n import tr
 from media import show_id_for
-from release_calendar import tracked
+from release_calendar import interest_options, interest_reason
 
 CHANNELS = ("notifyRelease", "notifyMove", "notifyFile")
 STATE = "release_alert_state"
@@ -21,7 +21,7 @@ def compare_schedule(previous, rows, today, features):
     since = (today - timedelta(days=1)).isoformat()
     for row in rows:
         day = row["day"]
-        if not day or day < since or row.get("finished"):
+        if not day or day < since or row.get("finished") or row.get("related") or row.get("seasonPremiere"):
             continue
         key = f'{row["showId"]}/{row["season"]}/{row["episode"]}'
         stamp = row.get("timestamp") or 0
@@ -29,6 +29,9 @@ def compare_schedule(previous, rows, today, features):
         old = previous.get(key)
         # A provider fallback or change of PC time zone isn't a postponement.
         source = row.get("animeId", 0) if stamp else row.get("tmdbId", 0)
+        if row.get("animePremiere"):
+            # A date-only AniList premiere is not a TMDB date, even with the same numeric ID.
+            source = f"anilist:{row['animeId']}"
         if old and len(old) > 3 and bool(stamp) == bool(old[1]) and old[3] != source:
             old = None
         value = [day, stamp, aired, source]
@@ -52,12 +55,13 @@ def compare_schedule(previous, rows, today, features):
     return current, changes
 
 
-def compare_files(previous, built, views, cached, preferences):
+def compare_files(previous, built, views, cached, options=None):
     # A newly configured directory, or one first seen after being offline, starts quietly.
     roots = {show_id_for(r["path"]) for r in built["roots"] if r.get("exists")}
     before = set(previous.get("roots", []))
     known = set(previous.get("files", []))
     changes = []
+    options = interest_options(options)
     for show in built["shows"]:
         if show.get("manual") or show.get("offline") or show.get("missing"):
             continue
@@ -65,16 +69,20 @@ def compare_files(previous, built, views, cached, preferences):
         if not view:
             continue
         root = show_id_for(show["root"])
+        movie = show["kind"] == "movie"
+        interested = True if movie else None
         for ep in show["episodes"]:
             if ep.get("offline") or ep.get("missing") or ep["id"] in known:
                 continue
             known.add(ep["id"])
             if root not in before or (ep.get("progress") or {}).get("finished"):
                 continue
-            if show["kind"] != "movie" and preferences and not tracked(show, cached(show) or {}, preferences):
+            if interested is None:
+                interested = bool(interest_reason(show, cached(show) or {}, options, view=view))
+            if not interested:
                 continue
             title = view["displayTitle"]
-            if show["kind"] != "movie" and ep.get("episode"):
+            if not movie and ep.get("episode"):
                 title += f' · S{ep["season"]} E{ep["episode"]}'
             changes.append(("notifyFile", title))
     return dict(roots=sorted(before | roots), files=sorted(known)), changes
@@ -133,7 +141,7 @@ class ReleaseAlerts(QObject):
                 state["library"] = previous["library"]
             else:
                 state["library"], files = compare_files(previous.get("library", {}), app._built, app._by_id,
-                                                        app.tmdb.cached, app.journal.options.get("release_tracking"))
+                                                        app.tmdb.cached, app.journal.options)
                 changes.extend(files)
         if state != previous:
             try:

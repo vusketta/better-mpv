@@ -12,6 +12,7 @@ import math
 import os
 import secrets
 import subprocess
+import stat
 import threading
 import time
 from pathlib import Path
@@ -167,43 +168,33 @@ class _Helper:
             time.sleep(0.01)
         raise _ThumbError("frame timeout")
 
-    def stop(self) -> None:
-        try:
-            if not self.ipc.closed.is_set():
-                try:
-                    self.ipc.send(["quit"], timeout=0.4)
-                except Exception:  # noqa: BLE001
-                    pass
-        except Exception:  # noqa: BLE001
-            pass
+    def stop(self) -> bool:
+        # This is our disposable, scriptless decoder, not the user's mpv.
+        # Do not send a synchronous "quit" over a potentially wedged pipe.
+        # Stop/reap the Popen first; its exit also releases blocked IPC.
+        stopped = False
         try:
             if self.process.poll() is None:
-                self.process.wait(timeout=1.5)
-        except Exception:  # noqa: BLE001
-            try:
                 self.process.terminate()
-            except Exception:  # noqa: BLE001
-                pass
+            self.process.wait(timeout=1.0)
+            stopped = True
+        except (OSError, subprocess.TimeoutExpired):
             try:
-                self.process.wait(timeout=1.0)
-            except Exception:  # noqa: BLE001
-                try:
-                    self.process.kill()
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    self.process.wait(timeout=0.5)
-                except Exception:  # noqa: BLE001
-                    pass
+                self.process.kill()
+                self.process.wait(timeout=0.5)
+                stopped = True
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         try:
             self.ipc.close()
         except Exception:  # noqa: BLE001
             pass
-        try:
-            self.raw_path.unlink()
-        except OSError:
-            pass
-
+        if stopped:
+            try:
+                self.raw_path.unlink()
+            except OSError:
+                pass
+        return stopped
 
 class ThumbnailService:
     """Очередь запросов превью (последний побеждает) и один mpv-помощник."""
@@ -238,7 +229,8 @@ class ThumbnailService:
         self.preview_limit = max(1, int(preview_limit))
         self._tag = f"{os.getpid()}_{secrets.token_hex(3)}"
         self._cond = threading.Condition()
-        self._pending: tuple[str, float, int] | None = None
+        self._pending: tuple[str, float, int, int] | None = None
+        self._request_generation = 0
         self._closed = False
         self._reset_requested = False
         self._worker: threading.Thread | None = None
@@ -268,29 +260,33 @@ class ThumbnailService:
         if not path or "://" in path or not math.isfinite(value):
             self._deliver({"token": int(token or 0), "path": path, "time": 0.0, "url": "", "ok": False})
             return
-        try:
-            valid_file = os.path.isfile(path) and os.path.getsize(path) > 0
-        except OSError:
-            valid_file = False
-        if not valid_file:
-            self._deliver({"token": int(token or 0), "path": path, "time": 0.0, "url": "", "ok": False})
-            return
+        # Never touch a local/remote drive from the QML hover slot.
+        # Validation and decoding share one replaceable background request.
         value = max(0.0, value)
         now = time.monotonic()
         with self._cond:
             if self._closed:
                 return
-            self._pending = (path, value, int(token or 0))
+            self._request_generation += 1
+            self._pending = (path, value, int(token or 0), self._request_generation)
             self._last_request_at = now
             self._last_activity_at = now
-            if self._worker is None or not self._worker.is_alive():
-                self._worker = threading.Thread(target=self._worker_loop, name="thumb-worker", daemon=True)
-                self._worker.start()
+            self._start_worker_locked()
             self._cond.notify_all()
+
+    def _start_worker_locked(self):
+        if self._worker is None:
+            self._worker = threading.Thread(target=self._worker_loop, name="thumb-worker", daemon=True)
+            self._worker.start()
+
+    def _is_current(self, generation):
+        with self._cond:
+            return not self._closed and generation == self._request_generation
 
     def cancel(self, reset: bool = False) -> None:
         """Снять ожидающий запрос; reset — также забыть последний кадр и помощника."""
         with self._cond:
+            self._request_generation += 1
             self._pending = None
             if reset:
                 self._reset_requested = True
@@ -304,7 +300,6 @@ class ThumbnailService:
             self._pending = None
             worker = self._worker
             starting = self._starting_process
-            active = self._active_helper
             self._cond.notify_all()
         # Разблокировать ожидание IPC/кадра при выходе.
         if starting is not None:
@@ -314,23 +309,48 @@ class ThumbnailService:
                 pass
         if worker is not None and worker.is_alive():
             worker.join(timeout=3.0)
-            if worker.is_alive():
-                if active is not None:
-                    try:
-                        active.process.kill()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    try:
-                        active.ipc.close()
-                    except Exception:  # noqa: BLE001
-                        pass
-                if starting is not None:
-                    try:
-                        starting.kill()
-                    except Exception:  # noqa: BLE001
-                        pass
-                worker.join(timeout=0.5)
-        self._cleanup_own_files()
+        # Refresh references: the starter may already have handed off to a
+        # helper, or the helper may be blocked in/failed stopping.
+        with self._cond:
+            active = self._active_helper
+            starting = self._starting_process
+        processes = []
+        if active is not None:
+            processes.append(getattr(active, "process", None))
+        if starting is not None and starting not in processes:
+            processes.append(starting)
+        for process in processes:
+            if process is not None:
+                try:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=0.5)
+                except (OSError, subprocess.TimeoutExpired):
+                    self._warn_stop()
+        # Killing the owned child breaks pending pipe I/O. Avoid waiting on
+        # a pipe from the GUI shutdown path itself.
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=0.5)
+        if worker is None or not worker.is_alive():
+            # A failed stop never erases ownership until successful reaping.
+            with self._cond:
+                active = self._active_helper
+                starting = self._starting_process
+                process = getattr(active, "process", None)
+                if process is not None and process.poll() is not None:
+                    self._active_helper = None
+                if starting is not None and starting.poll() is not None:
+                    self._starting_process = None
+                safe = self._active_helper is None and self._starting_process is None
+            if safe:
+                self._cleanup_own_files()
+
+    def _warn_stop(self):
+        if self._logger is not None:
+            try:
+                self._logger.warning("thumbnail helper did not exit; retaining its owned process handle")
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Рабочий поток
@@ -339,20 +359,22 @@ class ThumbnailService:
     def _worker_loop(self) -> None:
         try:
             while True:
-                item: tuple[str, float, int] | None = None
+                item: tuple[str, float, int, int] | None = None
                 stop_helper: _Helper | None = None
                 with self._cond:
                     if self._closed:
-                        if self._worker is threading.current_thread():
-                            self._worker = None
                         break
-                    if self._reset_requested:
+                    if self._active_helper is not None and self._helper is None:
+                        # Previous terminate/kill did not complete. Retry
+                        # only that owned child, never start another decoder
+                        # over a live one.
+                        stop_helper = self._active_helper
+                    elif self._reset_requested:
                         self._reset_requested = False
                         self._last_result = None
                         if self._helper is not None:
                             stop_helper = self._helper
                             self._helper = None
-                            self._active_helper = None
                     elif self._pending is not None:
                         item = self._pending
                         self._pending = None
@@ -361,41 +383,60 @@ class ThumbnailService:
                         if self._helper is not None and now - self._last_request_at >= self.helper_idle:
                             stop_helper = self._helper
                             self._helper = None
-                            self._active_helper = None
                         elif (
                             self._helper is None
                             and self._starting_process is None
                             and now - self._last_activity_at >= self.worker_idle
                         ):
-                            if self._worker is threading.current_thread():
-                                self._worker = None
                             break
                         else:
                             self._cond.wait(0.25)
                             continue
                 if stop_helper is not None:
-                    stop_helper.stop()
+                    if not self._stop_helper(stop_helper):
+                        with self._cond:
+                            self._cond.wait(0.5)
                     continue
                 if item is not None:
                     self._handle_request(item)
         finally:
-            helper = self._helper
-            self._helper = None
-            with self._cond:
-                if self._worker is threading.current_thread():
-                    self._worker = None
-                if self._active_helper is helper:
-                    self._active_helper = None
-            if helper is not None:
-                helper.stop()
+            # Do not let a new worker take ownership until this worker
+            # has finished stopping its own helper. Requests arriving during
+            # retirement are handed to exactly one successor.
+            try:
+                self._drop_helper()
+            finally:
+                with self._cond:
+                    if self._worker is threading.current_thread():
+                        self._worker = None
+                    if not self._closed and self._pending is not None:
+                        self._start_worker_locked()
+                    cleanup = (self._closed and self._active_helper is None
+                               and self._starting_process is None)
+                # If shutdown timed out while stat or decoding was in
+                # flight, remove files only once that worker has finished.
+                if cleanup:
+                    self._cleanup_own_files()
 
-    def _handle_request(self, item: tuple[str, float, int]) -> None:
-        path, position, token = item
-        if self._closed:
+    def _handle_request(self, item: tuple[str, float, int, int]) -> None:
+        path, position, token, generation = item
+        if not self._is_current(generation):
+            return
+        try:
+            info = os.stat(path)
+            valid_file = stat.S_ISREG(info.st_mode) and info.st_size > 0
+        except (OSError, ValueError):
+            valid_file = False
+        # A newer request, cancellation or close may have happened while
+        # the network/removable drive was answering stat().
+        if not self._is_current(generation):
+            return
+        if not valid_file:
+            self._deliver_current(generation, self._failure(token, path, position))
             return
         now = time.monotonic()
         if self._failed_until.get(path, 0.0) > now:
-            self._deliver(self._failure(token, path, position))
+            self._deliver_current(generation, self._failure(token, path, position))
             return
         if (
             self._last_result is not None
@@ -403,30 +444,36 @@ class ThumbnailService:
             and abs(self._last_result[1] - position) <= 0.05
             and self._last_result[3].is_file()
         ):
-            self._deliver(self._success(token, path, position, self._last_result[2]))
+            self._deliver_current(generation, self._success(token, path, position, self._last_result[2]))
             return
         try:
             self._ensure_dirs()
             helper = self._helper
             if helper is not None and helper.path != path:
-                self._drop_helper()
+                if not self._drop_helper():
+                    self._deliver_current(generation, self._failure(token, path, position))
+                    return
                 helper = None
             if helper is None:
-                helper = self._open_helper(path, position)
-                if self._closed:
-                    helper.stop()
+                if not self._is_current(generation):
                     return
+                helper = self._open_helper(path, position)
                 with self._cond:
                     self._helper = helper
                     self._active_helper = helper
+                if self._closed:
+                    self._drop_helper()
+                    return
                 data = helper.wait_first(self.start_timeout, self._is_closed)
             else:
+                if not self._is_current(generation):
+                    return
                 data = helper.seek(position, self.seek_timeout, self._is_closed)
-            if data is None or self._closed:
+            if data is None or not self._is_current(generation):
                 return
             url, file_path = self._save_frame(data)
             self._last_result = (path, position, url, file_path)
-            self._deliver(self._success(token, path, position, url))
+            self._deliver_current(generation, self._success(token, path, position, url))
         except _ThumbError as exc:
             self._failed_until[path] = time.monotonic() + self.fail_cooldown
             self._drop_helper()
@@ -435,7 +482,7 @@ class ThumbnailService:
                     self._logger.debug("thumbnail failed (%s @ %.1fs): %s", os.path.basename(path), position, exc)
                 except Exception:  # noqa: BLE001
                     pass
-            self._deliver(self._failure(token, path, position))
+            self._deliver_current(generation, self._failure(token, path, position))
         except Exception as exc:  # noqa: BLE001
             self._failed_until[path] = time.monotonic() + self.fail_cooldown
             self._drop_helper()
@@ -444,19 +491,35 @@ class ThumbnailService:
                     self._logger.debug("thumbnail error: %s", exc)
                 except Exception:  # noqa: BLE001
                     pass
-            self._deliver(self._failure(token, path, position))
+            self._deliver_current(generation, self._failure(token, path, position))
 
     def _is_closed(self) -> bool:
         return self._closed
 
-    def _drop_helper(self) -> None:
+    def _deliver_current(self, generation, result):
+        if self._is_current(generation):
+            self._deliver(result)
+
+    def _stop_helper(self, helper):
+        # Keep the handle visible until stop completes, so shutdown can kill
+        # a stuck owned process while its worker waits. Failure also retains
+        # the handle and prevents another helper from starting.
+        try:
+            stopped = helper.stop() is not False
+        except Exception:
+            stopped = False
+        if stopped:
+            with self._cond:
+                if self._active_helper is helper:
+                    self._active_helper = None
+        else:
+            self._warn_stop()
+        return stopped
+
+    def _drop_helper(self) -> bool:
         helper = self._helper
         self._helper = None
-        with self._cond:
-            if self._active_helper is helper:
-                self._active_helper = None
-        if helper is not None:
-            helper.stop()
+        return self._stop_helper(helper) if helper is not None else True
 
     def _open_helper(self, path: str, start: float) -> _Helper:
         exe = resolve_mpv_exe(self.mpv_exe)
@@ -477,30 +540,23 @@ class ThumbnailService:
         except OSError as exc:
             raise _ThumbError(f"mpv helper launch failed: {exc}") from exc
         ipc = MpvIpc(pipe, name="thumb")
+        helper = _Helper(process, ipc, pipe, raw_path, path, start, self.width, self.height)
         try:
             with self._cond:
                 self._starting_process = process
                 if self._closed:
                     raise _ThumbError("closed")
             ipc.connect(timeout=4.0)
-            if self._closed:
-                raise _ThumbError("closed")
-            return _Helper(process, ipc, pipe, raw_path, path, start, self.width, self.height)
+            with self._cond:
+                if self._closed:
+                    raise _ThumbError("closed")
+                # Publish the helper before retiring _starting_process.
+                self._active_helper = helper
+            return helper
         except Exception as exc:
-            try:
-                ipc.close()
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                if process.poll() is None:
-                    process.kill()
-                process.wait(timeout=1.0)
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                raw_path.unlink()
-            except OSError:
-                pass
+            with self._cond:
+                self._active_helper = helper
+            self._stop_helper(helper)
             if isinstance(exc, _ThumbError):
                 raise
             raise _ThumbError(f"mpv helper ipc failed: {exc}") from exc

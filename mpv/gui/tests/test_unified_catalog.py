@@ -13,6 +13,7 @@ class UnifiedCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def open_app():
                 bridge = ControlBridge(tmp, tmp, logger=logging.getLogger("test-unified"))
+                bridge.backups.process_check = lambda: False  # isolated temporary profile
                 bridge.settings["library_roots"] = []
                 bridge.tmdb.prefetch = lambda shows: False
                 bridge.tmdb.cached = lambda show: {}
@@ -24,9 +25,18 @@ class UnifiedCatalogTests(unittest.TestCase):
             key = "manual:pick-tv-42"
             app = open_app()
             try:
-                app.discovery.state = {"rows": [dict(kind="series", ref=42, title="Offline Calendar Title")]}
-                self.assertTrue(app.discovery.plan("series", 42))
-                self.assertTrue(app.toggleWatchlist(key))
+                # Unrelated public listings are no longer a valid way to inject a title.
+                app.discovery.state = {"rows": [dict(kind="series", ref=42, title="Unrelated")]}
+                self.assertFalse(app.discovery.plan("series", 42))
+                self.assertEqual(app.addPick("series", "Offline Calendar Title", catalog, False, True), key)
+                # The new Picks bookmark action creates one stable catalog record
+                # and makes it eligible for the personalized calendar immediately.
+                self.assertIn(key, app.watchlist)
+                self.assertTrue(app.releaseInfo(key)["tracked"])
+                self.assertTrue(app.setReleaseTracking(key, False))
+                self.assertFalse(app.releaseInfo(key)["tracked"])
+                self.assertTrue(app.setReleaseTracking(key, True))
+                self.assertTrue(app.releaseInfo(key)["tracked"])
                 self.assertTrue(app.setWatchlistPriority(key, "high"))
                 self.assertTrue(app.setTitleDownloadUrl(key, download))
                 self.assertEqual(app.addPick("series", "Different locale", catalog, True), key)

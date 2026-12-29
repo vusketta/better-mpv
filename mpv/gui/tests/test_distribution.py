@@ -1,4 +1,5 @@
 """Check release inputs and gating without requiring Git or real user files."""
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,11 +23,12 @@ class DistributionTests(unittest.TestCase):
 
     def test_only_reviewed_assets_are_shipped(self):
         files = release.manifest()
-        for name in ("setup.bat", "install.ps1", "mpv/gui/main.py", "mpv/gui/qml/Main.qml",
+        for name in ("setup.bat", "install.ps1", "tools/distribution.txt", "mpv/gui/main.py", "mpv/gui/qml/Main.qml",
                      "mpv/gui/qml/media/LICENSE", "mpv/gui/requirements.txt",
                      "mpv/gui/qml/media/tmdb-blue-short.svg",
-                     "mpv/gui/picture.py", "mpv/gui/qml/PicturePicker.qml",
-                     "mpv/gui/qml/PicksPage.qml", "mpv/gui/qml/RatingDialog.qml"):
+                     "mpv/gui/progress_view.py", "mpv/gui/picture.py", "mpv/gui/qml/PicturePicker.qml",
+                     "mpv/gui/qml/PicksPage.qml", "mpv/gui/qml/RatingDialog.qml",
+                     "mpv/gui/picks.py", "mpv/gui/qml/PickCard.qml", "mpv/gui/qml/PickFilters.qml"):
             self.assertIn(name, files)
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
@@ -52,6 +54,40 @@ class DistributionTests(unittest.TestCase):
         for pattern in ("*.py", "qml/*.qml", "qml/*.js"):
             for path in gui.glob(pattern):
                 self.assertIn(path.relative_to(release.ROOT).as_posix(), files)
+
+    def test_manifest_rejects_windows_aliases_traversal_and_unreviewed_state(self):
+        invalid = ("../main.py", "/main.py", "mpv//gui/main.py", "mpv/gui/../main.py",
+                   "mpv/gui/name.py.", "mpv/gui/NUL.txt", "mpv/gui/AuX.py", "mpv/gui/COM1.py",
+                   "mpv/gui/main.py:secret", "mpv/gui/with space.txt", "mpv/gui/.env",
+                   "mpv/gui/TESTS/file.py", "mpv/gui/private.sqlite3", "mpv/gui/local.json",
+                   "mpv/mpv.conf", "mpv/gui/a.py not-a-checksum", "mpv/gui/Main.py\nmpv/gui/main.py")
+        with tempfile.TemporaryDirectory() as temp:
+            manifest = Path(temp) / "manifest.txt"
+            with patch.object(release, "MANIFEST", manifest):
+                for name in invalid:
+                    with self.subTest(path=name):
+                        manifest.write_text(name + "\n", encoding="utf-8")
+                        with self.assertRaises(ValueError):
+                            release.manifest()
+
+    def test_packaged_startup_uses_explicit_check_interpreter(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            archive = folder / "release.zip"
+            python = folder / "shared env" / "Scripts" / "python.exe"
+            with ZipFile(archive, "w") as built:
+                built.writestr("mpv/gui/main.py", "pass")
+            with patch.dict(os.environ, {"BETTER_MPV_CHECK_PYTHON": str(python),
+                                         "PYTHONPATH": "outside", "TMDB_BEARER_TOKEN": "synthetic",
+                                         "OMDB_API_KEY": "synthetic"}), \
+                    patch.object(release.subprocess, "run") as run:
+                release.verify_startup(archive)
+            self.assertEqual(run.call_args.args[0][0], python.resolve())
+            self.assertEqual(run.call_args.kwargs["cwd"].name, "gui")
+            env = run.call_args.kwargs["env"]
+            self.assertNotIn("PYTHONPATH", env)
+            self.assertEqual(env["TMDB_BEARER_TOKEN"], "")
+            self.assertEqual(env["OMDB_API_KEY"], "")
 
     def test_failed_checks_stop_packaging(self):
         failure = subprocess.CalledProcessError(1, ["check.bat", "--ci"])

@@ -17,7 +17,19 @@ Row {
         enabled: !!row.info.tmdbAvailable
         implicitWidth: 68
         implicitHeight: 32
-        text: 'TMDB'
+        // Preserve the bundled wordmark's aspect ratio; keep the whole button focusable.
+        text: tmdbLogo.status === Image.Error ? 'TMDB' : ''
+        Image {
+            id: tmdbLogo
+            objectName: 'card-tmdb-logo-' + row.showKey
+            anchors.centerIn: parent
+            width: parent.width - 12
+            height: parent.height - 8
+            source: 'media/tmdb-blue-short.svg'
+            fillMode: Image.PreserveAspectFit
+            readonly property bool ready: status === Image.Ready
+            Accessible.ignored: true
+        }
         hint: row.tr('Открыть на TMDB')
         flatStyle: true
         ToolTip.visible: (hovered || visualFocus) && hint.length > 0

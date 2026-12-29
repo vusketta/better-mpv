@@ -4,7 +4,9 @@ import QtQuick.Controls.Basic
 IconButton {
     id: button
     required property string showKey
-    readonly property string priority: app.watchlistPriorities[showKey] || 'normal'
+    readonly property var host: Window.window
+    readonly property string priority: host && host.bookmarkPriorities
+                                       ? (host.bookmarkPriorities[showKey] || 'normal') : 'normal'
     readonly property var values: ['low', 'normal', 'high']
     readonly property var captions: ['Низкий', 'Обычный', 'Высокий']
     readonly property var glyphs: ['keyboard_arrow_down', 'remove', 'keyboard_arrow_up']
@@ -13,7 +15,7 @@ IconButton {
     glyph: glyphs[values.indexOf(priority)]
     hint: tr('Приоритет') + ': ' + tr(captions[values.indexOf(priority)])
     ink: priority === 'high' ? app.theme.colors.gold : app.theme.colors.ink2
-    enabled: !!app.watchlist[showKey]
+    enabled: !!host && !!host.bookmarks && !!host.bookmarks[showKey]
     ToolTip.visible: (hovered || visualFocus) && !picker.visible
     onClicked: picker.open()
     onShowKeyChanged: if (picker.opened) picker.close()

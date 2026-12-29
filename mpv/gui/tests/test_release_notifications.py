@@ -25,6 +25,13 @@ class NotificationTests(TestCase):
                          "notifyRelease")
         self.assertFalse(self.events({"a/2/1": ["2030-01-08", 0, True]}, tmdbId=12, aired=True)[1])
 
+    def test_date_only_anilist_premiere_is_not_a_tmdb_reschedule(self):
+        before, _ = self.events({}, animeId=42, tmdbId=42, animePremiere=True)
+        changed = dict(day="2030-01-09", animeId=43, tmdbId=42, animePremiere=True)
+        self.assertFalse(self.events(before, **changed)[1])
+        self.assertFalse(self.events(before, day="2030-01-09", animeId=42, tmdbId=42)[1])
+        self.assertEqual(self.events(before, **dict(changed, animeId=42))[1][0][0], "notifyMove")
+
     def test_move_then_release_once(self):
         before, changes = self.events({}, day="2030-01-11")
         self.assertEqual(changes, [])
@@ -48,10 +55,10 @@ class NotificationTests(TestCase):
 
     def test_returning_drive_and_new_root(self):
         ep = dict(id="one", season=1, episode=1)
-        show = dict(root="Example", kind="series", id="a", episodes=[ep])
+        show = dict(root="Example", kind="series", id="a", episodes=[ep], watched_count=1)
         built = dict(roots=[dict(path="Example", exists=True)], shows=[show])
         def scan(previous, prefs=None):
-            return compare_files(previous, built, {"a": dict(displayTitle="Title")}, lambda _: {}, prefs)
+            return compare_files(previous, built, {"a": dict(displayTitle="Title")}, lambda _: {}, {"release_tracking": prefs or {}})
         known, changes = scan({})
         self.assertFalse(changes)
         ep["offline"] = True
@@ -62,6 +69,22 @@ class NotificationTests(TestCase):
         show["episodes"].append(dict(id="two", season=1, episode=2))
         self.assertFalse(scan(known, {"a": False})[1])
         self.assertEqual(scan(known)[1], [("notifyFile", "Title · S1 E2")])
+        show["watched_count"] = 0
+        self.assertEqual(scan(known)[1], [])
+        self.assertFalse(self.events({}, related=True)[0])
+
+    def test_batch_of_new_episodes_checks_interest_once_per_show(self):
+        from unittest.mock import Mock
+        episodes = [dict(id="new", season=1, episode=1)]
+        built = dict(roots=[dict(path="Example", exists=True)], shows=[
+            dict(root="Example", id="a", kind="series", episodes=episodes, watched_count=1)])
+        views = {"a": dict(displayTitle="Title")}
+        known, _ = compare_files({}, built, views, lambda _: {})
+        episodes.extend(dict(id=f"new-{n}", season=1, episode=n) for n in range(2, 102))
+        metadata = Mock(return_value={})
+        _, events = compare_files(known, built, views, metadata)
+        self.assertEqual(len(events), 100)
+        self.assertEqual(metadata.call_count, 1)
 
     def test_multiple_changes_form_one_short_message(self):
         title, text = summary([("notifyFile", "Episode")] * 10)

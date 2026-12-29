@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from i18n import tr
 import picture
+import series_tracks
 import copy
 import ctypes
 import json
@@ -33,7 +34,7 @@ SUB_DEFAULTS = {"sub-font": "Segoe UI", "sub-font-size": 40, "sub-color": "#FFFF
 # Cold D3D11 shader compilation may hold up mpv's IPC for many seconds.
 # Limit the extended budget to a picture preset command and its confirmation.
 SHADER_COMMAND_TIMEOUT = 45.0
-FILE_ACTIONS = frozenset({"picture_preset", "picture_deband", "levels", "sub_style", "sub_delay", "seek", "seek_by", "speed", "speed_hold_start", "audio", "subtitle", "night_plan", "visibility", "subtitles_toggle", "skip_accept", "skip_cancel", "next_episode"})
+FILE_ACTIONS = frozenset({"series_track", "series_restore_tracks", "picture_preset", "picture_deband", "levels", "sub_style", "sub_delay", "seek", "seek_by", "speed", "speed_hold_start", "audio", "subtitle", "night_plan", "visibility", "subtitles_toggle", "skip_accept", "skip_cancel", "next_episode"})
 # Общий канал вручную запущенного mpv: его открывает open_gui.lua при F9,
 # чтобы центр мог подключиться к уже идущему просмотру.
 EXTERNAL_IPC_PIPE = r"\\.\pipe\better-mpv-gui"
@@ -62,6 +63,10 @@ class PlayerError(Exception):
     pass
 
 
+class StaleTrackError(PlayerError):
+    """A track command belongs to a file which is no longer loaded."""
+
+
 class IpcError(PlayerError):
     pass
 
@@ -82,6 +87,11 @@ class MpvIpc:
         self._pending_lock = threading.Lock()
         self._pending: dict[int, dict[str, Any]] = {}
         self._counter = 0
+        self._file_lock = threading.Lock()
+        self._file_token = secrets.token_hex(8)
+        self._file_generation = 0
+        # A newly attached IPC may already be watching an open external mpv.
+        self._file_loaded = None
         self._wake_reader = threading.Event()
         self.closed = threading.Event()
         self.last_error: str | None = None
@@ -109,6 +119,10 @@ class MpvIpc:
         self._reader = threading.Thread(target=self._read_loop, name=f"ipc-{self.name}-reader", daemon=True)
         self._reader.start()
 
+    def file_state(self):
+        with self._file_lock:
+            return f"{self._file_token}:{self._file_generation}", self._file_loaded
+
     def _consume(self, buffer: bytes, chunk: bytes) -> bytes:
         buffer += chunk
         while b"\n" in buffer:
@@ -122,6 +136,12 @@ class MpvIpc:
                 continue
             if not isinstance(message, dict):
                 continue
+            event = message.get("event")
+            if event in ("start-file", "file-loaded", "end-file"):
+                with self._file_lock:
+                    if event == "start-file":
+                        self._file_generation += 1
+                    self._file_loaded = event == "file-loaded"
             request_id = message.get("request_id")
             if type(request_id) is int:
                 with self._pending_lock:
@@ -308,6 +328,8 @@ def default_state() -> dict[str, Any]:
         "vid": "no",
         "sub_visibility": False,
         "tracks": [],
+        "tracks_ready": None,
+        "file_token": None,
         "vf_active": False,
         "pictureSupported": False,
         "picturePresets": [],
@@ -426,9 +448,12 @@ class PlayerManager:
         initial = self._query_state(ipc)
         self._send_language(ipc)
         pid = initial["pid"]
+        # A reconnected private pipe still belongs to the existing child.
+        # Keep the Popen handle; a saved/external address is not ownership.
+        owned = self._process if self._pipe_path == pipe else None
+        self._process = owned if owned is not None and owned.poll() is None else None
         self._ipc = ipc
         self._pipe_path = pipe
-        self._process = None
         self._expected_exit = False
         self._mpv_pid = int(pid) if isinstance(pid, (int, float)) else (saved or {}).get("pid")
         self._generation += 1
@@ -454,10 +479,25 @@ class PlayerManager:
                 return False
             if self._ipc is not None and not self._ipc.closed.is_set():
                 return True
-            # Attaching a standalone session would discard the live embedded handle.
-            if self.video_handle is not None and self._process is not None and self._process.poll() is None:
+            if self._ipc is not None:
+                self._disconnect_locked(self._ipc)
+            owned = self._process
+            if owned is not None and owned.poll() is not None:
+                if self._pipe_path is not None:
+                    self._remove_player_json(self._pipe_path)
+                self._process = None
+                self._pipe_path = None
+                self._mpv_pid = None
+                owned = None
+            # The live embedded child still owns the surface. Launch/quit
+            # must release it, not attach to an unrelated standalone player.
+            if owned is not None and self.video_handle is not None:
                 return False
-            saved = self._read_player_json()
+            # Prefer the exact live child we started. Never attach a second
+            # (possibly unrelated) session just because its private pipe
+            # suffered a transient failure.
+            saved = ({"pipe": self._pipe_path, "pid": self._mpv_pid}
+                     if owned is not None else self._read_player_json())
             saved_pipe = ""
             if saved and isinstance(saved.get("pipe"), str) and saved["pipe"] and "\x00" not in saved["pipe"]:
                 saved_pipe = saved["pipe"]
@@ -465,7 +505,7 @@ class PlayerManager:
             if saved_pipe:
                 candidates.append((saved_pipe, saved, False))
             external = self.external_pipe
-            if external and external != saved_pipe:
+            if owned is None and external and external != saved_pipe:
                 candidates.append((external, None, True))
             for pipe, meta, is_external in candidates:
                 ipc = MpvIpc(pipe, name="mpv-reconnect")
@@ -476,8 +516,12 @@ class PlayerManager:
                     if launching and not is_external:
                         raise
                     continue
-                except PlayerError:
+                except PlayerError as exc:
                     ipc.close()
+                    if owned is not None and owned.poll() is None:
+                        if launching:
+                            raise PlayerError(tr('mpv не ответил. Повторите попытку подключения.')) from exc
+                        return False
                     if not is_external:
                         self._remove_player_json(pipe)
                     continue
@@ -490,6 +534,8 @@ class PlayerManager:
                     if launching and not is_external:
                         raise PlayerError(tr('mpv не ответил. Повторите попытку подключения.')) from exc
                     continue
+            if launching and owned is not None and owned.poll() is None:
+                raise PlayerError(tr('mpv не ответил. Повторите попытку подключения.'))
             return False
 
     # ---------- запуск ----------
@@ -596,11 +642,21 @@ class PlayerManager:
                 initial["embedded"] = self.video_handle is not None
             except PlayerError as exc:
                 ipc.close()
-                self._remove_player_json(pipe)
                 try:
-                    process.terminate()
-                except OSError:
-                    pass
+                    if process.poll() is None:
+                        process.terminate()
+                    process.wait(timeout=2.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    # Retain the handle and private address for a later quit
+                    # or reconnect if the process has not exited.
+                    if process.poll() is None:
+                        self._process = process
+                        self._pipe_path = pipe
+                        self._mpv_pid = process.pid
+                    else:
+                        self._remove_player_json(pipe)
+                else:
+                    self._remove_player_json(pipe)
                 raise PlayerError(tr('mpv запущен, но IPC недоступен: {}').format(exc)) from exc
 
             self._process = process
@@ -625,6 +681,7 @@ class PlayerManager:
             self._state_revision += 1
 
     def _query_state(self, ipc: MpvIpc, *, timeout: float = 3.0) -> dict[str, Any]:
+        before = ipc.file_state() if isinstance(ipc, MpvIpc) else (None, None)
         prop = ipc.get_properties((
             "sub-delay", "user-data/night-next", "path", "filename", "media-title", "idle-active", "time-pos", "duration",
             "volume", "speed", "track-list", "user-data/better_mpv/sleep_remaining",
@@ -634,6 +691,8 @@ class PlayerManager:
             "user-data/better_mpv/watch_time", "current-vo", "glsl-shaders", "deband",
         ), timeout=timeout).get
 
+        after = ipc.file_state() if isinstance(ipc, MpvIpc) else before
+        track_ready = before == after and after[1] is not False
         path = prop("path")
         if not isinstance(path, str):
             path = ""
@@ -664,6 +723,9 @@ class PlayerManager:
                     "default": bool(track.get("default")),
                     "forced": bool(track.get("forced")),
                     "codec": track.get("codec") or "",
+                    "hearing-impaired": bool(track.get("hearing-impaired")),
+                    "visual-impaired": bool(track.get("visual-impaired")),
+                    "commentary": bool(track.get("commentary")),
                 })
 
         sleep_remaining = prop("user-data/better_mpv/sleep_remaining")
@@ -701,6 +763,8 @@ class PlayerManager:
             "vid": vid if vid is not None else "no",
             "sub_visibility": bool(prop("sub-visibility")),
             "tracks": tracks,
+            "tracks_ready": track_ready and isinstance(tracks_raw, list),
+            "file_token": after[0],
             "vf_active": _has_label(prop("vf"), "censor_blur"),
             "levels": _has_label(prop("af"), LEVEL_LABEL),
             "delay": _number(prop("sub-delay")),
@@ -723,6 +787,8 @@ class PlayerManager:
 
     def _monitor_loop(self, ipc: MpvIpc, generation: int) -> None:
         failures = 0
+        idle_ticks = 0
+        idle_snapshot = None
         reason = "loop finished"
         try:
             while not self._closed.is_set() and self._generation == generation and not ipc.closed.is_set():
@@ -736,6 +802,15 @@ class PlayerManager:
                     continue
                 with self._state_lock:
                     revision = self._state_revision
+                # Poll idle settings once a second, but check for file events
+                # and command refreshes every tick. Sample before querying so
+                # a start-file during the batch also invalidates the shortcut.
+                file_state = ipc.file_state()
+                if idle_ticks and idle_snapshot == (revision, file_state):
+                    idle_ticks -= 1
+                    self._closed.wait(0.25)
+                    continue
+                idle_ticks = 0
                 try:
                     state = self._query_state(ipc)
                 except PlayerError as exc:
@@ -763,6 +838,9 @@ class PlayerManager:
                             and self._generation == generation):
                         self._state = state
                         self._state_revision += 1
+                        if state["idle"] and not state["path"]:
+                            idle_snapshot = (self._state_revision, file_state)
+                            idle_ticks = 3
                 self._closed.wait(0.25)
             if reason == "loop finished":
                 reason = "ipc closed: " + str(ipc.last_error or "EOF")
@@ -779,14 +857,20 @@ class PlayerManager:
             pipe = self._pipe_path
             ipc.close()
             self._ipc = None
-            # A broken pipe does not mean the embedded child exited. Keep
-            # its Popen handle for quit/shutdown even after the monitor exits.
-            if self.video_handle is None or self._process is None or self._process.poll() is not None:
+            # Losing IPC is not evidence that the child exited. A live
+            # standalone child retains both ownership and its private
+            # reconnect address. A live embedded child retains ownership
+            # so quit/shutdown can release its surface.
+            alive = (not self._expected_exit and self._process is not None
+                     and self._process.poll() is None)
+            reconnect_owned = alive and self.video_handle is None
+            if not alive:
                 self._process = None
-            self._pipe_path = None
-            self._mpv_pid = None
+            if not reconnect_owned:
+                self._pipe_path = None
+                self._mpv_pid = None
             self._expected_exit = False
-            if not keep_address:
+            if not keep_address and not reconnect_owned:
                 self._remove_player_json(pipe)
             self._store_state(default_state())
             self._generation += 1
@@ -898,7 +982,10 @@ class PlayerManager:
             ipc = self._require_ipc()
             shader_deadline = None
             try:
-                if action in FILE_ACTIONS:
+                if action in ("series_track", "series_restore_tracks"):
+                    params = {**params, "_expected_path": path}
+                    self._check_track_file(ipc, params)
+                elif action in FILE_ACTIONS:
                     self._check_path(ipc, path)
                 if action in ('picture_preset', 'picture_deband'):
                     params = {**params, '_expected_path': path}
@@ -953,6 +1040,50 @@ class PlayerManager:
         # File-local options revert automatically on the next file.
         self._speed_hold = None
 
+    def _check_track_file(self, ipc, params):
+        try:
+            self._check_path(ipc, params["_expected_path"])
+        except IpcError:
+            raise
+        except PlayerError as exc:
+            raise StaleTrackError(str(exc)) from exc
+        if isinstance(ipc, MpvIpc):
+            token, loaded = ipc.file_state()
+            if loaded is False or (params.get("file_token") is not None and token != params["file_token"]):
+                raise StaleTrackError(tr("Файл в плеере уже сменился"))
+
+    def _series_track_options(self, ipc, action, params):
+        # Resolve against the live demuxer catalog rather than an old numeric ID.
+        self._check_track_file(ipc, params)
+        props = ipc.get_properties(("track-list", "aid", "sid", "sub-visibility"))
+        tracks = props.get("track-list")
+        if not isinstance(tracks, list):
+            raise StaleTrackError(tr("Файл в плеере уже сменился"))
+        if action == "series_restore_tracks":
+            selected = series_tracks.choices(tracks, params.get("preferences"), props.get("aid"))
+        else:
+            kind = params.get("kind")
+            if kind == "visibility":
+                selected = {"visibility": not bool(props.get("sub-visibility"))}
+            elif kind in ("audio", "sub"):
+                identity = series_tracks.preference_for(tracks, kind, params.get("id"))
+                if not identity or identity != params.get("preference"):
+                    raise StaleTrackError(tr("Файл в плеере уже сменился"))
+                selected = {kind: params["id"]}
+                if kind == "sub" and params["id"] != "no":
+                    selected["visibility"] = True
+            else:
+                raise ValueError("Invalid series track kind")
+        for kind, value in selected.items():
+            name = {"audio": "aid", "sub": "sid", "visibility": "sub-visibility"}[kind]
+            self._check_track_file(ipc, params)
+            # Do not let a numeric stream ID become the default for another title.
+            ipc.command(["set_property", "file-local-options/" + name, value])
+            self._check_track_file(ipc, params)
+            actual = ipc.get_property(name)
+            if value != "auto" and actual != value and not (value == "no" and actual is False):
+                raise PlayerError(tr("Не удалось выбрать дорожку"))
+
     def _dispatch(self, ipc: MpvIpc, action: str, params: dict[str, Any], *,
                   shader_deadline: float | None = None) -> None:
         if action == "language":
@@ -999,6 +1130,8 @@ class PlayerManager:
             ipc.command(["set_property", "volume", round(value, 2)])
         elif action == "mute_toggle":
             ipc.command(["cycle", "mute"])
+        elif action in ("series_track", "series_restore_tracks"):
+            self._series_track_options(ipc, action, params)
         elif action == "audio":
             track_id = int(_number(params.get("id"), 0))
             if track_id <= 0:
@@ -1123,7 +1256,9 @@ class PlayerManager:
             ipc = self._ipc
             process = self._process
             if ipc is None:
-                if process is not None and self.video_handle is not None:
+                if process is not None:
+                    # Explicit quit may follow an IPC failure. Terminate
+                    # only our own tracked subprocess, never a saved PID.
                     try:
                         if process.poll() is None:
                             process.terminate()
@@ -1131,6 +1266,12 @@ class PlayerManager:
                     except (OSError, subprocess.TimeoutExpired) as exc:
                         raise PlayerError(tr("Не удалось закрыть mpv")) from exc
                     self._process = None
+                    if self._pipe_path is not None:
+                        self._remove_player_json(self._pipe_path)
+                    self._pipe_path = None
+                    self._mpv_pid = None
+                    self._expected_exit = False
+                    self._store_state(default_state())
                 return
             self._expected_exit = True
             try:

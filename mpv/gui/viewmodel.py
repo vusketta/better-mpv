@@ -4,16 +4,16 @@
 """
 from __future__ import annotations
 
-from functools import lru_cache
 import os
-import re
 import time
 from pathlib import Path
 from typing import Any
 
 from config import APP_NAME, APP_VERSION, INTRO_DEFAULTS, parse_int
 from i18n import language, tr
+from progress_view import build_progress_model, fmt_human, fmt_time
 import card_links
+import age_ratings
 import series_status
 import spoilers
 from media import (
@@ -31,24 +31,6 @@ KIND_LABELS = {
 # ---------------------------------------------------------------------------
 # Форматирование
 # ---------------------------------------------------------------------------
-
-def fmt_time(seconds: Any) -> str:
-    total = max(0, int(float(seconds or 0)))
-    h, rem = divmod(total, 3600)
-    m, s = divmod(rem, 60)
-    return f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m}:{s:02d}"
-
-
-def fmt_human(seconds: Any) -> str:
-    total = max(0, int(float(seconds or 0)))
-    if total < 60:
-        return tr("меньше минуты")
-    mins = int(round(total / 60.0))
-    if mins < 60:
-        return tr('{} мин').format(mins)
-    h, m = divmod(mins, 60)
-    return tr('{} ч {} мин').format(h, m) if m else tr('{} ч').format(h)
-
 
 def fmt_bytes(value: Any) -> str:
     size = max(0.0, float(value or 0))
@@ -144,168 +126,6 @@ def lang_label(lang: Any, external: bool = False, track_type: str = "audio") -> 
 # ---------------------------------------------------------------------------
 # Прогресс и серии
 # ---------------------------------------------------------------------------
-
-def _episode_by_path(show: dict[str, Any], path: Any) -> dict[str, Any] | None:
-    if not path:
-        return None
-    for ep in show.get("episodes") or []:
-        if ep.get("path") == path:
-            return ep
-    return None
-
-
-def build_progress_model(show: dict[str, Any]) -> dict[str, Any] | None:
-    p = show.get("progress")
-    if not p:
-        return None
-
-    active_label = tr(p["active_label"])
-    active_path = p["active_path"]
-    active_season = p.get("active_season") or 0
-    next_path = p.get("next_path")
-    next_label = tr(p.get("next_label"))
-    resume_kind = p["resume_kind"]
-    resume_path = p["resume_path"]
-    resume_position = float(p.get("resume_position") or 0)
-    position = float(p.get("position") or 0)
-    duration = float(p.get("duration") or 0)
-    percent = max(0.0, min(1.0, float(p.get("percent") or 0)))
-    percent_int = int(round(percent * 100))
-    remaining = max(0.0, float(p.get("remaining") or 0))
-    finished = bool(p.get("finished"))
-    finished_count = int(p.get("finished_count") or 0)
-    if not finished:
-        percent_int = min(percent_int, 99)
-
-    next_ep = _episode_by_path(show, next_path) if next_path else None
-
-    primary_label = tr('Смотреть · {}').format(active_label)
-    primary_path = resume_path or active_path
-    primary_kind = "start"
-    short_primary = tr('Смотреть')
-    status_line = tr('Не начато · {}').format(active_label)
-    caption = tr('Серия ещё не начата')
-    percent_bar = 0
-    bar_green = False
-    remaining_seconds = 0.0
-    show_next = False
-    restart_label = ""
-    restart_path = ""
-    card_status = tr('{} · не начато').format(active_label)
-
-    if resume_kind == "continue":
-        primary_kind = "continue"
-        short_primary = tr('Продолжить')
-        primary_label = tr('Продолжить · {}').format(active_label)
-        primary_path = resume_path or active_path
-        percent_bar = percent_int
-        bar_green = False
-        caption = tr('{} из {}').format(fmt_time(position), fmt_time(duration))
-        remaining_seconds = remaining
-        status_line = tr('Осталось {} · {} из {}').format(fmt_human(remaining), fmt_time(position), fmt_time(duration)) if remaining > 0 else tr('{} из {}').format(fmt_time(position), fmt_time(duration))
-        show_next = bool(next_path)
-        restart_label = tr('Начать сначала')
-        restart_path = active_path
-        card_status = f"{active_label} · {percent_int}%" if position > 0 else tr('{} · не начато').format(active_label)
-    elif resume_kind == "unavailable":
-        primary_label = tr('Смотреть · {}').format(next_label) if next_label else tr('Смотреть')
-        primary_path = resume_path
-        active = _episode_by_path(show, active_path)
-        reason = tr('Папка недоступна') if active and active.get("offline") else tr('Нет на диске')
-        card_status = status_line = caption = f"{active_label} · {reason}"
-        percent_bar = percent_int
-    elif resume_kind == "next":
-        primary_kind = "next"
-        short_primary = tr('Следующая серия')
-        target_progress = next_ep.get("progress") if next_ep else None
-        partial = bool(target_progress and not target_progress.get("finished") and float(target_progress.get("position") or 0) > 0)
-        restart_label = tr('Пересмотреть {}').format(active_label)
-        restart_path = active_path
-        if partial:
-            dur = float(target_progress.get("duration") or 0)
-            pos = float(target_progress.get("position") or 0)
-            rem = max(0.0, dur - pos)
-            pct = min(99, int(round(max(0.0, min(1.0, float(target_progress.get("percent") or 0))) * 100)))
-            primary_label = tr('Продолжить · {}').format(next_label)
-            primary_path = next_ep["path"]
-            percent_bar = pct
-            bar_green = False
-            caption = tr('{} из {}').format(fmt_time(pos), fmt_time(dur))
-            remaining_seconds = rem
-            status_line = tr('{} досмотрена · осталось {}').format(active_label, fmt_human(rem))
-            card_status = tr('{} досмотрена · далее {}').format(active_label, next_label)
-        else:
-            primary_label = tr('Следующая серия · {}').format(next_label)
-            primary_path = resume_path or (next_ep["path"] if next_ep else active_path)
-            percent_bar = 100
-            bar_green = True
-            caption = tr('{} досмотрена · далее {}').format(active_label, next_label)
-            remaining_seconds = 0.0
-            status_line = tr('{} досмотрена · далее {}').format(active_label, next_label)
-            card_status = tr('{} досмотрена · далее {}').format(active_label, next_label)
-    elif resume_kind == "restart":
-        primary_kind = "restart"
-        short_primary = tr('Сначала')
-        primary_label = tr('Смотреть сначала · {}').format(active_label)
-        primary_path = resume_path or active_path
-        percent_bar = 100
-        bar_green = True
-        caption = status_line = card_status = tr("Все доступные серии просмотрены")
-        remaining_seconds = 0.0
-
-    if resume_kind == "continue" and duration <= 0:
-        caption = fmt_time(position)
-        status_line = tr('Продолжить с {}').format(caption)
-        card_status = f"{active_label} · {caption}"
-
-    if finished and resume_kind != "next" and resume_kind != "restart":
-        bar_green = True
-        percent_bar = 100
-    if resume_kind == "next" and not show_next and percent_bar == 0:
-        bar_green = True
-        percent_bar = 100
-
-    if remaining_seconds > 0:
-        remaining_label = tr('осталось {}').format(fmt_human(remaining_seconds))
-    else:
-        remaining_label = f"{percent_bar}%"
-        if resume_kind == "continue" and duration <= 0:
-            remaining_label = tr('Длительность неизвестна')
-
-    return {
-        "activePath": active_path,
-        "activeLabel": active_label,
-        "activeSeason": active_season,
-        "position": position,
-        "duration": duration,
-        "percent": percent,
-        "percentInt": percent_int,
-        "finished": finished,
-        "finishedCount": finished_count,
-        "remaining": remaining,
-        "remainingSeconds": remaining_seconds,
-        "resumeKind": resume_kind,
-        "resumePath": resume_path,
-        "resumePosition": resume_position,
-        "nextPath": next_path or "",
-        "nextLabel": next_label or "",
-        "primaryKind": primary_kind,
-        "primaryLabel": primary_label,
-        "primaryPath": primary_path or "",
-        "shortPrimary": short_primary,
-        "statusLine": status_line,
-        "cardStatus": card_status,
-        "caption": caption,
-        "remainingLabel": remaining_label,
-        "percentBar": percent_bar,
-        "barGreen": bar_green,
-        "showNext": show_next,
-        "restartLabel": restart_label,
-        "restartPath": restart_path,
-        "positionText": fmt_time(position),
-        "durationText": fmt_time(duration),
-    }
-
 
 def _episode_title(tmdb: Any, show: Any, season: Any, episode: Any) -> str:
     """Название эпизода из кэша метаданных (TMDB/OMDb), если оно уже загружено."""
@@ -415,15 +235,43 @@ def build_episode_view(ep: dict[str, Any], index: int) -> dict[str, Any]:
     }
 
 
-@lru_cache(maxsize=16384)
-def quality_labels(name):
-    labels = set()
-    for match in re.finditer(r"(?<!\d)(2160|1440|1080|720|576|480)(?:[pi]|(?!\d))|(?<![a-z0-9])4k(?![a-z0-9])", name, re.I):
-        labels.add((match.group(1) or "2160") + "p")
-    return frozenset(labels)
+def build_seasons(show: dict[str, Any], tmdb: Any) -> list[dict[str, Any]]:
+    # Серии по сезонам
+    is_movie = show.get("kind") == "movie"
+    by_season: dict[int, list[dict[str, Any]]] = {}
+    for idx, ep in enumerate(show.get("episodes") or []):
+        view = build_episode_view(ep, idx)
+        view.update(missing=bool(ep.get("missing")), offline=bool(ep.get("offline")))
+        view.update(_episode_rating_fields(tmdb, show, view["season"], view["episode"]))
+        view["stillUrl"] = _episode_still_url(tmdb, show, view["season"], view["episode"])
+        if not is_movie:
+            view["episodeTitle"] = _episode_title(tmdb, show, view["season"], view["episode"])
+        by_season.setdefault(view["season"], []).append(view)
+
+    seasons: list[dict[str, Any]] = []
+    for season_info in show.get("seasons") or []:
+        season_number = int(season_info.get("season") or 0)
+        eps = by_season.get(season_number, [])
+        label = tr(season_info.get("label") or "") or tr("Сезон {}").format(season_number)
+        if language() == "en" and label.startswith("Сезон "):
+            label = "Season " + label[len("Сезон "):]
+        seasons.append({
+            "season": season_number,
+            "label": label,
+            "episodeCount": int(season_info.get("episode_count") or len(eps)),
+            "watchedCount": int(season_info.get("watched_count") or 0),
+            "progressText": f"{int(season_info.get('watched_count') or 0)}/{int(season_info.get('episode_count') or len(eps))}",
+            "episodes": eps,
+        })
+
+    return seasons
 
 
 def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
+    return dict(build_show_card(show, tmdb), seasons=build_seasons(show, tmdb))
+
+
+def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
     title = show.get("folder") or ""
     entry = tmdb.cached(show) if tmdb is not None else None
     meta = entry or {}
@@ -448,36 +296,9 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
     poster_url = local_file_url(tmdb.poster_file(show)) if tmdb is not None else ""
     backdrop_url = local_file_url(tmdb.backdrop_file(show)) if tmdb is not None else ""
 
-    # Серии по сезонам
-    is_movie = show.get("kind") == "movie"
-    episode_views: list[dict[str, Any]] = []
-    for idx, ep in enumerate(show.get("episodes") or []):
-        view = build_episode_view(ep, idx)
-        view.update(missing=bool(ep.get("missing")), offline=bool(ep.get("offline")))
-        view.update(_episode_rating_fields(tmdb, show, view["season"], view["episode"]))
-        view["stillUrl"] = _episode_still_url(tmdb, show, view["season"], view["episode"])
-        if not is_movie:
-            view["episodeTitle"] = _episode_title(tmdb, show, view["season"], view["episode"])
-        episode_views.append(view)
-
-    seasons: list[dict[str, Any]] = []
-    for season_info in show.get("seasons") or []:
-        season_number = int(season_info.get("season") or 0)
-        eps = [ep for ep in episode_views if ep["season"] == season_number]
-        label = tr(season_info.get("label") or "") or tr("Сезон {}").format(season_number)
-        if language() == "en" and label.startswith("Сезон "):
-            label = "Season " + label[len("Сезон "):]
-        seasons.append({
-            "season": season_number,
-            "label": label,
-            "episodeCount": int(season_info.get("episode_count") or len(eps)),
-            "watchedCount": int(season_info.get("watched_count") or 0),
-            "progressText": f"{int(season_info.get('watched_count') or 0)}/{int(season_info.get('episode_count') or len(eps))}",
-            "episodes": eps,
-        })
-
     progress = build_progress_model(show)
-    first_ep = next((ep for season in seasons for ep in season["episodes"] if not ep["missing"]), None)
+    episodes = show.get("episodes") or []
+    first_ep = next((ep for ep in episodes if not ep.get("missing")), None)
 
     if progress:
         primary_label = progress["primaryLabel"]
@@ -492,6 +313,21 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         restart_path = ""
 
     movie = show.get("kind") == "movie"
+    japanese_animation = meta.get("japanese_animation")
+    if type(japanese_animation) is not bool or meta.get("media_type") != ("movie" if movie else "tv"):
+        japanese_animation = None
+    anime_film = movie and japanese_animation is True
+    catalog_kind = "anime" if anime_film else (show.get("kind") or "series")
+    provider_type = "movie" if movie else "tv"
+    provider_id = max(0, parse_int(meta.get("tmdb_id"), 0)) or card_links.pick_identity(show)
+    # GUI publication remains a cache-only read; never request individual
+    # age certificates, or open the recommendation DB, during library build.
+    age_cache = getattr(tmdb, "age_ratings", None)
+    if isinstance(age_cache, age_ratings.AgeRatings):
+        age_rating = age_cache.peek(provider_type, provider_id, meta)
+    else:
+        fact = age_ratings.metadata_record(meta, provider_type, provider_id)
+        age_rating = fact[0] if fact else None
     if movie:
         primary_label = tr('Смотреть')
         if progress:
@@ -500,9 +336,12 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
                             cardStatus=tr('Просмотрено') if progress["finished"] else tr('{}% фильма').format(progress['percentInt']),
                             caption=tr('Просмотрено') if progress["finished"] else progress["caption"],
                             statusLine=tr('Просмотрено') if progress["finished"] else progress["statusLine"])
-    newest = max(reversed(show.get("episodes") or []), key=lambda e: e.get("added", 0), default={})
-    newest_view = next((ep for ep in episode_views if newest and ep["path"] == newest.get("path")), None)
-    newest_title = str((newest_view or {}).get("episodeTitle") or "")
+    # Prefer the last episode for equal timestamps, as in the full episode view.
+    newest_index = max(reversed(range(len(episodes))), key=lambda i: episodes[i].get("added", 0), default=-1)
+    newest = episodes[newest_index] if newest_index >= 0 else {}
+    newest_label = (spoilers.safe_label(dict(newest, numberText=f"{newest_index + 1:02d}"))
+                    if newest and not movie else "")
+    newest_title = _episode_title(tmdb, show, newest.get("season"), newest.get("episode")) if newest and not movie else ""
     if movie:
         restart_label = progress["restartLabel"] if progress else ""
     missing = bool(show.get("missing"))
@@ -510,8 +349,8 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         primary_path = restart_path = restart_label = ""
         if progress:
             progress.update(primaryPath="", restartPath="", restartLabel="", showNext=False)
-    episode_count = int(show.get("episode_count") or len(episode_views))
-    season_count = len(seasons)
+    episode_count = int(show.get("episode_count") or len(episodes))
+    season_count = len(show.get("seasons") or [])
     rating_text = f"{float(rating):.1f}" if isinstance(rating, (int, float)) and rating else ""
     year_text = str(year) if year else ""
     manual = bool(show.get("manual"))
@@ -550,12 +389,20 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "canContinue": can_continue,
         "id": show["id"],
         "folder": title,
+        # Browsing facet only. Movie playback, typed provider IDs, external
+        # links, calendar and persisted watch state still use raw kind.
         "kind": show.get("kind") or "series",
+        "catalogKind": catalog_kind,
+        "japaneseAnimation": japanese_animation,
+        "ageRating": age_rating,
         "missing": missing,
         "offline": bool(show.get("offline")),
-        "kindLabel": {"movie": tr('Фильм'), "anime": tr('Аниме')}.get(show.get("kind"), tr('Сериал')),
+        "kindLabel": tr('Аниме-фильм') if anime_film else
+                     {"movie": tr('Фильм'), "anime": tr('Аниме')}.get(show.get("kind"), tr('Сериал')),
         "displayTitle": display_title,
         "originalTitle": original_title,
+        **({"searchTitles": meta.get("search_titles") or {}, "searchAliases": meta.get("search_aliases") or []}
+           if show.get("kind") == "anime" else {}),
         "overview": overview,
         "metaAvailable": meta_available,
         "tmdbId": max(0, parse_int(meta.get("tmdb_id"), 0)) or card_links.pick_identity(show),
@@ -579,8 +426,8 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "added": show.get("added", 0),
         "newestLabel": newest.get("label", ""),
         "newestTitle": newest_title,
-        "newestSpoilerLabel": spoilers.safe_label(newest_view or {}) if newest_view and not movie else "",
-        "newestUnfinished": bool(newest_view and not movie and not spoilers.finished(newest_view)),
+        "newestSpoilerLabel": newest_label,
+        "newestUnfinished": bool(newest and not movie and not spoilers.finished(newest)),
         "addedText": time.strftime("%d.%m.%Y", time.localtime(show["added"])) if show.get("added") else "",
         "episodeCountText": episode_count_text,
         "seasonCount": season_count,
@@ -590,7 +437,6 @@ def build_show_view(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "hasProgress": has_progress,
         "updated": float(show.get("updated") or 0),
         "progress": progress,
-        "seasons": seasons,
         "primaryLabel": primary_label,
         "primaryPath": primary_path,
         "restartLabel": restart_label,
@@ -946,8 +792,9 @@ def build_status_view(
     if progress.get("unresolved"):
         progress_parts.append(tr('не найдено: {}').format(int(progress['unresolved'])))
 
-    meta_info = tmdb.cache_info()
-    meta_pending = sum(1 for show in built_shows if tmdb.needs_refresh(show))
+    images: set[str] = set()
+    meta_info = tmdb.cache_info(images=images)
+    meta_pending = sum(1 for show in built_shows if tmdb.needs_refresh(show, images=images))
     intro_cfg = settings.get("intro") or {}
     intro_cache = read_intro_skip_cache(settings.get("intro_cache_file") or "")
     intro_entries = build_intro_entries(intro_cache)
@@ -1038,7 +885,6 @@ def storage_report(shows, views):
     """Logical video bytes, excluding duplicate paths and non-media cache files."""
     groups = {"movie": tr("Фильмы"), "series": tr("Сериалы"), "anime": tr("Аниме")}
     totals = dict.fromkeys(groups, 0)
-    quality = {}
     seen, rows = set(), []
     unavailable = 0
     for key, show in shows.items():
@@ -1061,9 +907,6 @@ def storage_report(shows, views):
             size += amount
             season = ep["season"]
             by_season[season] = by_season.get(season, 0) + amount
-            labels = quality_labels(ep["filename"]) or quality_labels(show["folder"])
-            label = next(iter(labels)) if len(labels) == 1 else tr("Без метки")
-            quality[label] = quality.get(label, 0) + amount
         if not count:
             continue
         totals[show["kind"]] += size
@@ -1081,5 +924,5 @@ def storage_report(shows, views):
         return [dict(label=groups.get(k, k), amount=fmt_bytes(n), fraction=n/max(1, total))
                 for k, n in values.items()]
     return dict(total=fmt_bytes(total), files=len(seen), unavailable=unavailable,
-                groups=segments(totals), qualities=segments(dict(sorted(quality.items(), key=lambda p: -p[1]))),
+                groups=segments(totals),
                 rows=rows)

@@ -67,7 +67,11 @@ git diff --no-index -- .\mpv\gui\player.py ..\previous-copy\mpv\gui\player.py
 |---|---|
 | Экраны и оформление | `mpv/gui/qml/`, `mpv/gui/theme.py`, `mpv/gui/qml/theme.js` |
 | Точка входа и привязки Qt | `mpv/gui/main.py`, `bridge.py`, `personal.py` |
-| Библиотека, метаданные, представления | `mpv/gui/media.py`, `tmdb.py`, `viewmodel.py`, `library_model.py` |
+| Библиотека, прогресс и представления | `mpv/gui/media.py`, `viewmodel.py`, `progress_view.py`, `library_model.py` |
+| Метаданные и оценки серий | `mpv/gui/tmdb.py`, `episode_metadata.py`, `rating_heatmap.py`, `spoilers.py` |
+| Рекомендации и ссылки карточек | `mpv/gui/picks.py`, `pick_cache.py`, `card_links.py`, `links.py` |
+| Персональный календарь и уведомления | `mpv/gui/anilist.py`, `release_calendar.py`, `release_discovery.py`, `release_notifications.py` |
+| Предпочтения аудио и субтитров | `mpv/gui/series_tracks.py` |
 | Управление плеером: Qt-слоты, создание сеанса и очередь команд | `mpv/gui/playback_bridge.py` |
 | Воспроизведение и автопереход | `mpv/gui/player.py`, `mpv/gui/night_next.lua` |
 | Установка скриптов и настройки | `install.ps1`, `mpv/mpv.conf`, `mpv/script-opts/`, `mpv/gui/config.py`, `mpv/gui/journal.py` |

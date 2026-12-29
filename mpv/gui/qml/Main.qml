@@ -23,6 +23,10 @@ ApplicationWindow {
     function tr(source) { return trMap[source] || source }
 
     readonly property var bookmarks: app.watchlist
+    // Resolve the whole priority map once for pages that show those controls.
+    // The regular library and recommendations do not use priorities.
+    readonly property var bookmarkPriorities: app.page === 'watchlist' || app.page === 'show'
+                                                   ? app.watchlistPriorities : ({})
     property bool cinema: false
     property bool miniPlayer: false
     property var miniController: null
@@ -261,6 +265,13 @@ ApplicationWindow {
         autoRepeat: false
         enabled: win.live && !!win.videoTarget && !win.speedMenuOpen && (win.cinema || win.miniPlayer || !bar.searchFocused)
         onActivated: win.setCinema(!win.cinema)
+    }
+    Shortcut {
+        sequence: 'Ctrl+T'
+        autoRepeat: false
+        enabled: win.live && !!win.videoTarget && !bar.searchFocused && !win.speedMenuOpen &&
+                 !win.pictureOpen && !win.episodesOpen && !win.tracksOpen
+        onActivated: app.videoKey('Ctrl+t')
     }
     Shortcut {
         sequence: 'Space'
@@ -647,6 +658,8 @@ ApplicationWindow {
         calendarState = {offset: 0, list: true, kind: '', target: target}
         app.navigate('calendar')
     }
+    // The recommendation filters live only for this window; no user settings are written.
+    property var picksState: null
     property var calendarState: ({offset: 0, list: false, kind: ''})
     Component { id: calendarPage; CalendarPage { stateStore: win.calendarState } }
     Component { id: stats; ScrollingPage { page: Component { StatsPage {} } } }

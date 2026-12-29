@@ -117,6 +117,7 @@ def installed(profile, phase):
                     assert app.languageId == "en"
                     assert app.previewBackup(str(profile / "original.json"))
                     app.setRewind(5)
+                    app.backups.process_check = lambda: False  # disposable profile only
                     assert app.importBackup(str(profile / "original.json"))
                     restored = app.journal.backup_data()
                     restored.pop("created_at")
@@ -142,21 +143,16 @@ def installed(profile, phase):
 
 
 def stage_files(source):
-    for name in ("setup.bat", "install.ps1", "check.bat", "start.bat"):
-        shutil.copy2(ROOT / name, source / name)
-    # Copy only distribution assets, excluding local credentials and state.
-    allowed = {".conf", ".json", ".lua", ".py", ".qml", ".js", ".ico", ".png", ".svg", ".jpg",
-               ".ttf", ".otf", ".bat", ".txt", ".md", ".glsl", ".license", ".lgpl"}
-    for file in (ROOT / "mpv").rglob("*"):
-        if file.suffix.lower() == ".json" and not (
-            file.name == "mappings.json" or "intl" in file.parts
-        ):
-            continue
-        if (file.is_file() and not file.is_symlink() and file.suffix.lower() in allowed
-                and file.name not in {"watch_progress.json", "last_watched.json", "intro_skip_cache.json"}):
-            dest = source / file.relative_to(ROOT)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(file, dest)
+    # Use the same shipping list as the archive builder and installer, instead
+    # of a second extension-based approximation (which omitted the uosc helper
+    # binary and some dictionaries, and accidentally included tests).
+    sys.path.insert(0, str(ROOT / "tools"))
+    from build_release import manifest
+
+    for name in manifest():
+        dest = source / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, dest)
 
 
 def exercise(profile, *, full, from_v1=False, package=None):
@@ -200,7 +196,9 @@ def exercise(profile, *, full, from_v1=False, package=None):
         result = subprocess.run(cmd, env=env, cwd=source, timeout=360, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE if expected_failure else None)
         if expected_failure:
-            assert result.returncode and b"Missing installation file" in result.stderr, result.returncode
+            marker = (expected_failure if isinstance(expected_failure, bytes)
+                      else b"Missing installation file")
+            assert result.returncode and marker in result.stderr, (result.returncode, result.stderr)
         else:
             result.check_returncode()
 
@@ -274,6 +272,13 @@ def exercise(profile, *, full, from_v1=False, package=None):
     if not from_v1:
         target.write_bytes(b"# stale release")
     (source / "mpv/gui/.env").write_bytes(b"TEST_ONLY=private")
+    # The installer must copy only shipped assets, even when run from a source
+    # checkout with local files. A matching unlisted source may not overwrite
+    # a user's existing file, either.
+    (source / "mpv/gui/plugin.txt").write_bytes(b"unlisted source plugin")
+    unlisted = ("gui/local_snapshot.json", "gui/local_module.py", "scripts/uosc/unreviewed.lua")
+    for name in unlisted:
+        (source / "mpv" / name).write_bytes(b"synthetic-only, never install")
     assert not (config / "gui/.env").exists()
     for folder in (state, config / "script-opts"):
         for path in folder.rglob("*"):
@@ -294,6 +299,13 @@ def exercise(profile, *, full, from_v1=False, package=None):
     assert target.read_bytes() == (source / "mpv/gui/main.py").read_bytes()
     assert not (config / "gui/.env").exists()
     assert (config / "gui/library_model.py").is_file()
+    assert (config / "gui/backup_progress.py").is_file()
+    assert (config / "scripts/uosc/bin/ziggy-windows.exe").is_file()
+    assert (config / "scripts/uosc/char-conv/zh.json").is_file()
+    for name in unlisted:
+        assert not (config / name).exists(), name
+    if not from_v1:
+        assert not (config / "gui/tests").exists()
     assert local_env.read_bytes() == b"TEST_ONLY=existing"
     text = launcher.read_text(encoding="utf-8-sig")
     assert "enabled=no" in text and "key=F5" in text and "server_script" not in text
@@ -313,16 +325,84 @@ def exercise(profile, *, full, from_v1=False, package=None):
                     else restored / "config" / original.relative_to(config))
             assert copy.read_bytes() == data, copy.name
         print("PASS offline rollback copy including database and options", flush=True)
-    # Missing release assets must fail before copying the first changed file.
-    bad = source / "mpv/gui/qml/Main.qml"
-    bad.rename(bad.with_suffix(".missing"))
-    initial = (config / "gui/main.py").read_bytes()
+    # Missing release assets, including a non-entry-point imported module and
+    # the uosc helper binary, must fail before writing anything to the profile.
+    def snapshot_config():
+        return {p.relative_to(config): p.read_bytes() for p in config.rglob("*") if p.is_file()}
+
+    before = snapshot_config()
+    initial = (source / "mpv/gui/main.py").read_bytes()
     (source / "mpv/gui/main.py").write_bytes(b"# incomplete release")
-    install(expected_failure=True)
-    assert (config / "gui/main.py").read_bytes() == initial
-    bad.with_suffix(".missing").rename(bad)
+    for name in ("gui/qml/Main.qml", "gui/backup_progress.py", "scripts/uosc/bin/ziggy-windows.exe"):
+        bad = source / "mpv" / name
+        missing = bad.with_suffix(".missing")
+        bad.rename(missing)
+        try:
+            install(expected_failure=True)
+            assert snapshot_config() == before, name
+        finally:
+            missing.rename(bad)
+    # A missing allowlist or malformed entry is not a reason to fall back to
+    # recursively copying unreviewed files from the checkout.
+    manifest_file = source / "tools/distribution.txt"
+    manifest = manifest_file.read_bytes()
+    manifest_file.unlink()
+    try:
+        install(expected_failure=True)
+        assert snapshot_config() == before
+    finally:
+        manifest_file.write_bytes(manifest)
+    for entry, marker in (("mpv/gui/../other.py", b"Invalid installation manifest entry"),
+                          ("mpv/gui/MAIN.py", b"Duplicate installation file"),
+                          ("mpv/gui/NUL.txt", b"Unsafe installation manifest path")):
+        manifest_file.write_bytes(manifest + entry.encode("ascii") + b"\n")
+        try:
+            install(expected_failure=marker)
+            assert snapshot_config() == before, entry
+        finally:
+            manifest_file.write_bytes(manifest)
+    # Reviewed templates and attributed logo bytes cannot be corrupted before
+    # an explicit configuration reset, either.
+    for name in ("mpv.conf", "script-opts/comfort.conf", "intro_skip/mappings.json",
+                 "gui/qml/media/tmdb-blue-short.svg"):
+        bad = source / "mpv" / name
+        data = bad.read_bytes()
+        bad.write_bytes(data + b"\n# synthetic corruption")
+        try:
+            install("-OverwriteConfig", expected_failure=b"Installation checksum mismatch")
+            assert snapshot_config() == before, name
+        finally:
+            bad.write_bytes(data)
+    # Windows Copy-Item treats an existing directory as a container, rather
+    # than rejecting a file destination of the same name. Avoid partial copy.
+    blocked = config / "gui/backup_progress.py"
+    previous = blocked.read_bytes()
+    blocked.unlink()
+    blocked.mkdir()
+    sentinel = blocked / "local.txt"
+    sentinel.write_bytes(b"local directory content")
+    try:
+        snapshot = snapshot_config()
+        install(expected_failure=b"Installation file is a directory")
+        assert snapshot_config() == snapshot
+    finally:
+        sentinel.unlink()
+        blocked.rmdir()
+        blocked.write_bytes(previous)
+    directory = config / "scripts/uosc/char-conv"
+    saved_directory = directory.with_name("char-conv-synthetic-saved")
+    directory.rename(saved_directory)
+    directory.write_bytes(b"blocked ancestor")
+    try:
+        snapshot = snapshot_config()
+        install(expected_failure=b"Installation directory is a file")
+        assert snapshot_config() == snapshot
+    finally:
+        directory.unlink()
+        saved_directory.rename(directory)
+    assert snapshot_config() == before
     (source / "mpv/gui/main.py").write_bytes(initial)
-    print("PASS incomplete package rejected", flush=True)
+    print("PASS incomplete package, checksum, unsafe manifest and profile conflicts rejected before changes", flush=True)
     if full:
         # A scripts-only update must keep the working F9 interpreter.
         previous_python = next(line for line in text.splitlines() if line.startswith("python_exe="))

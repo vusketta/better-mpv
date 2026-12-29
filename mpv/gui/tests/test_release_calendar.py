@@ -5,7 +5,7 @@ from release_calendar import rows
 
 class ReleaseCalendarTests(TestCase):
     def events(self, episodes, **meta):
-        show = dict(kind="anime", episodes=episodes)
+        show = dict(id="a", kind="anime", episodes=episodes, watched_count=1)
         view = dict(displayTitle="Example", posterUrl="")
         return rows({"a": show}, {"a": view}, lambda _: dict(ongoing=True, **meta))
 
@@ -51,8 +51,45 @@ class ReleaseCalendarTests(TestCase):
         self.assertEqual(len(calendar({})), 1)
         self.assertFalse(calendar({"manual": False}))
         self.assertFalse(calendar({"tv:33": False}))
-        self.assertEqual(len(calendar({"manual": False, "tv:33": True})), 1)
+        self.assertFalse(calendar({"manual": False, "tv:33": True}))
         self.assertFalse(calendar({"local": False}))
+
+    def test_interest_is_explicit_and_optout_beats_all_aliases(self):
+        meta = dict(tmdb_id=33, ongoing=True, next_season=1, next_episode=1, next_air_date="2099-01-01")
+        views = {"local": dict(displayTitle="Example", posterUrl=""), "other": dict(displayTitle="Same", posterUrl="")}
+        show = dict(id="local", kind="series", episodes=[])
+        other = dict(id="other", kind="series", episodes=[])
+        def calendar(options):
+            return rows({"local": show, "other": other}, views, lambda _: dict(meta, tmdb_id=33 if _ is show or _.get("id") == "local" else 44),
+                        options=options)
+        self.assertEqual(calendar({}), [])
+        self.assertEqual(len(calendar({"watchlist": ["local"]})), 1)
+        self.assertFalse(calendar({"watchlist": ["local"], "release_tracking": {"tv:33": False}}))
+        self.assertEqual(len(calendar({"release_tracking": {"local": True}})), 1)
+        self.assertEqual(len(calendar({"myRatings": {"local": 9}})), 1)
+        self.assertFalse(calendar({"myRatings": {"local": 2}}))
+        show["episodes"] = [dict(progress={"position": 60})]
+        self.assertEqual(len(calendar({})), 1)
+        show["linked_id"] = "manual:synthetic"
+        self.assertFalse(calendar({"release_tracking": {"local": True, "manual:synthetic": False}}))
+
+    def test_bulk_calendar_indexes_watchlist_only_once(self):
+        class Counted(list):
+            reads = 0
+            def __iter__(self):
+                self.reads += 1
+                return super().__iter__()
+
+        watchlist = Counted(("id-4", "id-7", "id-51"))
+        options = {"watchlist": watchlist}
+        shows = {f"id-{n}": dict(id=f"id-{n}", kind="series") for n in range(100)}
+        views = {k: dict(displayTitle=k, posterUrl="") for k in shows}
+        events = rows(shows, views, lambda _: dict(ongoing=True, next_season=1,
+                      next_episode=1, next_air_date="2099-01-01"), options=options)
+        self.assertCountEqual([e["showId"] for e in events], watchlist)
+        # One iteration to construct the index and one for the assertion.
+        self.assertEqual(watchlist.reads, 2)
+        self.assertIs(options["watchlist"], watchlist)
 
     def test_tracking_profile_and_backup(self):
         from tempfile import TemporaryDirectory

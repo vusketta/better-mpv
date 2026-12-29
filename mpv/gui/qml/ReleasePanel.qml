@@ -110,7 +110,7 @@ ColumnLayout {
                 padding: 10
                 focusPolicy: Qt.StrongFocus
                 hoverEnabled: true
-                readonly property string episode: 'S' + modelData.season + ' E' + modelData.episode
+                readonly property string episode: modelData.seasonPremiere ? 'S' + modelData.season + ' · ' + (app.translations['Премьера сезона'] || 'Премьера сезона') : 'S' + modelData.season + ' E' + modelData.episode
                 readonly property string dateText: panel.when(modelData.day) + (modelData.clock ? ' · ' + modelData.clock : '')
                 Accessible.name: modelData.title + ', ' + episode + ', ' + dateText
                 ToolTip.visible: hovered && !panel.detail && title.truncated

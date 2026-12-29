@@ -1,52 +1,71 @@
-from datetime import date
+from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlparse
 
 from PySide6.QtCore import QTimeZone
-from release_discovery import anime_page, bounds, series_page
+from release_discovery import fetch_relations, related_rows, FRESH, MAX_STALE
 from tmdb import MetadataService
 
 
 class DiscoveryTests(TestCase):
-    def test_premiere_dates_and_daily_filter(self):
-        day = date(2028, 2, 29)
-        data = {"results": [
-            dict(id=45, name="Example", first_air_date="2028-03-01"),
-            dict(id=46, name="Anime", genre_ids=[16], origin_country=["JP"]),
-            dict(id=47, name="No date"), dict(id=48, name="Adult", adult=True),
-            dict(id=49, name="Bad date", first_air_date="2028-04-31")
-        ], "total_pages": 2}
-        with patch("release_discovery.http_json", return_value=data) as get:
-            items, more = series_page(day, True, 1, "test", False)
-            params = parse_qs(urlparse(get.call_args.args[0]).query)
-            self.assertEqual(params["first_air_date.gte"], ["2028-02-29"])
-            self.assertEqual(params["first_air_date.lte"], ["2028-05-28"])
-            self.assertEqual([r["day"] for r in items], ["2028-03-01"])
-            self.assertTrue(more)
-            daily, more = series_page(day, False, 2, "test", False)
-            self.assertFalse(more)
-            self.assertEqual(daily[0]["day"], "2028-02-29")
-            self.assertFalse(daily[0]["premiere"])
-            self.assertEqual(parse_qs(urlparse(get.call_args.args[0]).query)["air_date.lte"], ["2028-02-29"])
+    stamp = int(datetime(2030, 1, 1, 22, 30, tzinfo=timezone.utc).timestamp())
 
-    def test_midnight_and_incomplete_dates(self):
-        day = date(2028, 2, 29)
-        zone = QTimeZone(7 * 3600)
-        start, end = bounds(day, zone)
-        media = dict(id=22, format="TV", title={"romaji": "Example"}, episodes=12)
-        response = dict(pageInfo={"hasNextPage": False}, airingSchedules=[
-            dict(episode=12, airingAt=start, media=media), dict(episode=1, airingAt=end, media=media),
-            dict(episode=1, airingAt=start, media=dict(media, isAdult=True))],
-            media=[dict(media, startDate=dict(year=2028, month=3, day=None)),
-                   dict(media, startDate=dict(year=2028, month=3, day=1))])
-        with patch("release_discovery.anilist.request", return_value={"Page": response}):
-            rows, _ = anime_page(day, False, 1, zone, False)
-            self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["clock"], "00:00")
-            self.assertTrue(rows[0]["finale"])
-            premieres, _ = anime_page(day, True, 1, zone, False)
-            self.assertEqual([r["day"] for r in premieres], ["2028-03-01"])
+    def media(self, ref, **overrides):
+        return dict(id=ref, type="ANIME", format="TV", isAdult=False, status="NOT_YET_RELEASED",
+                    title=dict(romaji="Related", english="English title"),
+                    nextAiringEpisode=dict(airingAt=self.stamp, episode=1)) | overrides
+
+    def edge(self, relation, ref, **overrides):
+        return dict(relationType=relation, node=self.media(ref, **overrides))
+
+    def test_only_confirmed_one_hop_relations(self):
+        edges = [self.edge("SEQUEL", 21), self.edge("PREQUEL", 22), self.edge("SIDE_STORY", 23),
+                 self.edge("SPIN_OFF", 24), self.edge("SAME_UNIVERSE", 25), self.edge("PARENT", 26),
+                 self.edge("CHARACTER", 27), self.edge("OTHER", 28), self.edge("ADAPTATION", 29),
+                 self.edge("SUMMARY", 30), self.edge("SEQUEL", 31, isAdult=True),
+                 self.edge("SEQUEL", 32, type="MANGA"), self.edge("SEQUEL", 33, format="MUSIC"),
+                 self.edge("SEQUEL", 34, status="FINISHED"),
+                 self.edge("SEQUEL", 35, nextAiringEpisode={}, startDate=dict(year=2030, month=2, day=None)),
+                 self.edge("SEQUEL", 36, nextAiringEpisode={}, startDate=dict(year=2030, month=2, day=31)),
+                 self.edge("SEQUEL", 37, nextAiringEpisode={}, startDate=dict(year=2030, month=2, day=1)),
+                 self.edge("SEQUEL", 1), self.edge("SEQUEL", True)]
+        payload = {"Page": {"media": [
+            {"id": 1, "relations": {"edges": edges}},
+            {"id": 99, "relations": {"edges": [self.edge("SEQUEL", 98)]}}
+        ]}}
+        with patch("anilist.request", return_value=payload) as get:
+            result = fetch_relations([1])
+            self.assertEqual(list(result), [1])
+            self.assertEqual([r["ref"] for r in result[1]], [21, 22, 23, 24, 25, 26, 37])
+            self.assertEqual(result[1][-1]["day"], "2030-02-01")
+            query, variables = get.call_args.args
+            self.assertEqual(variables, {"ids": [1]})
+            self.assertIn("id_in:$ids", query)
+            self.assertIn("relationType(version:3)", query)
+            self.assertNotIn("recommendations", query)
+            self.assertNotIn("airingSchedules(", query)
+            get.reset_mock()
+            self.assertEqual(fetch_relations([]), {})
+            get.assert_not_called()
+
+    def test_dates_timezone_dedup_optout_and_current_seeds(self):
+        item = dict(ref=21, names={"romaji": "Related", "english": "English"},
+                    relation="SEQUEL", stamp=self.stamp, episode=1, day="")
+        before = self.stamp - 3600
+        cache = {1:(before,[item]), 2:(before+1,[item]), 99:(before,[dict(item, ref=22)])}
+        def project(seeds, excluded=(), offset=7, now=before+1):
+            return related_rows(seeds, cache, excluded=excluded, zone=QTimeZone(offset*3600), language="en", now=now)
+        row, = project({1:"First", 2:"Second"})
+        self.assertEqual((row["ref"], row["title"], row["seedTitle"], row["day"], row["clock"]),
+                         (21, "English", "Second", "2030-01-02", "05:30"))
+        west, = project({1:"First"}, offset=-5)
+        self.assertEqual((west["day"], west["clock"]), ("2030-01-01", "17:30"))
+        self.assertEqual(project({1:"First"}, {21}), [])
+        self.assertEqual(project({}), [])
+        self.assertFalse(row["stale"])
+        stale, = project({1:"First"}, now=before+FRESH+1)
+        self.assertTrue(stale["stale"])
+        self.assertEqual(project({1:"First"}, now=before+MAX_STALE+1), [])
 
     def test_distinct_series_with_same_title(self):
         show = dict(folder="Example", manual=True, kind="series", manual_url="https://www.themoviedb.org/tv/45")

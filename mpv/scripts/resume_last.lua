@@ -67,6 +67,7 @@ local function option_path(value, default_path)
 end
 
 local STATE_FILE = option_path(options.state_file, "~~state/watch_progress.json")
+local RESTORE_PENDING_FILE = STATE_FILE .. ".bettermpv-restore-pending"
 local HISTORY_FILE = option_path(options.history_file, "~~state/watch_history.jsonl")
 
 local LEGACY_STATE_FILE = nil
@@ -451,6 +452,27 @@ end
 
 local entries = {}
 local legacy_migrated = false
+-- An explicit BetterMPV restore is authoritative over older watch-history
+-- fallback. Keep that fact when the script writes its next progress snapshot.
+local authoritative_restore = false
+local restore_blocked = false
+local restore_warned = false
+local function restore_pending()
+    -- This sibling belongs to the exact configured state file. Once a player
+    -- observes a pending restore, it must restart before using the resume DB,
+    -- even if the center finishes the transaction meanwhile.
+    if not restore_blocked and utils.file_info(RESTORE_PENDING_FILE) then
+        restore_blocked = true
+    end
+    if restore_blocked and not restore_warned then
+        restore_warned = true
+        local message = tr("Восстановление BetterMPV не завершено. Закройте mpv и запустите центр.",
+                           "BetterMPV restore is pending. Close mpv and restart the control center.")
+        mp.msg.warn(message)
+        mp.osd_message(message, 6000)
+    end
+    return restore_blocked
+end
 local current_path = nil
 local current_pos = nil
 local current_dur = nil
@@ -486,6 +508,9 @@ local function get_entry(path)
 end
 
 local function save_db()
+    if restore_pending() then
+        return false
+    end
     local limit = math.max(10, tonumber(options.max_entries) or 300)
     local list = {}
     for _, entry in pairs(entries) do
@@ -512,6 +537,7 @@ local function save_db()
     return write_json_file(STATE_FILE, {
         version = 2,
         legacy_migrated = legacy_migrated,
+        authoritative_restore = authoritative_restore,
         entries = entries,
     })
 end
@@ -545,6 +571,9 @@ local function migrate_entry_paths()
 end
 
 local function load_db()
+    if restore_pending() then
+        return
+    end
     local raw = read_json_file(STATE_FILE)
     if type(raw) == "table" then
         if type(raw.entries) == "table" then
@@ -554,6 +583,7 @@ local function load_db()
                 end
             end
             legacy_migrated = raw.legacy_migrated == true
+            authoritative_restore = raw.authoritative_restore == true
         elseif type(raw.path) == "string" then
             -- Старый одиночный формат last_watched.json.
             entries[normalize_path(raw.path)] = make_entry(raw.path, raw.position, raw.duration, raw.updated)
@@ -579,6 +609,9 @@ local function load_db()
 end
 
 local function update_progress(path, position, duration, finished_override)
+    if restore_pending() then
+        return false
+    end
     if type(path) ~= "string" or path == "" then
         return false
     end
@@ -689,7 +722,7 @@ local function load_episode(path, position, duration, notice)
     local _, err = mp.command_native({ "loadfile", path, "replace" })
     if err then
         pending_resume = nil
-        mp.msg.error("Failed to open video: " .. tostring(err))
+        mp.msg.error("Failed to open video")
         return false
     end
     return true
@@ -777,6 +810,9 @@ local function last_history_candidate()
 end
 
 local function startup_candidate()
+    if restore_pending() then
+        return nil
+    end
     local list = sorted_entries()
 
     -- 1. Последняя запись: если не досмотрена — продолжаем её.
@@ -795,6 +831,9 @@ local function startup_candidate()
                 if next_entry then
                     local npos, ndur = target_for_path(next_path)
                     return { path = next_path, position = npos, duration = ndur, from_state = true }
+                end
+                if authoritative_restore then
+                    return { path = next_path, position = 0, duration = 0, from_state = true }
                 end
                 return { path = next_path, position = nil, duration = nil, from_state = false }
             end
@@ -818,7 +857,7 @@ local function startup_candidate()
     end
 
     -- 5. Страница истории просмотров mpv (позицию подставит watch-later).
-    local history_path = last_history_candidate()
+    local history_path = not authoritative_restore and last_history_candidate() or nil
     if history_path then
         return { path = history_path, position = nil, duration = nil, from_state = false }
     end
@@ -1035,6 +1074,9 @@ local function add_menu_bindings()
 end
 
 local function toggle_menu()
+    if restore_pending() then
+        return
+    end
     if menu.visible then
         close_menu()
         return
@@ -1049,6 +1091,9 @@ end
 
 menu_actions = {
     play_selected = function()
+        if restore_pending() then
+            return
+        end
         local item = menu.items[menu.selected]
         if not item or not item.active then
             return
@@ -1077,7 +1122,7 @@ menu_actions = {
         local _, err = mp.command_native({ "loadfile", target, "replace" })
         if err then
             pending_resume = nil
-            mp.msg.error("Failed to open video: " .. tostring(err))
+            mp.msg.error("Failed to open video")
         end
     end,
 
@@ -1100,7 +1145,7 @@ menu_actions = {
         local _, err = mp.command_native({ "loadfile", next_path, "replace" })
         if err then
             pending_resume = nil
-            mp.msg.error("Failed to open video: " .. tostring(err))
+            mp.msg.error("Failed to open video")
         end
     end,
 
@@ -1185,7 +1230,7 @@ local function queue_next_if_needed()
     -- к ней после EOF и не успеет выйти из плеера.
     local _, err = mp.command_native({ "loadfile", next_path, "append" })
     if err then
-        mp.msg.error("Failed to queue next episode: " .. tostring(err))
+        mp.msg.error("Failed to queue next episode")
         return
     end
     queued_next_path = next_path
@@ -1309,7 +1354,7 @@ local function try_autoload()
     local _, err = mp.command_native({ "loadfile", candidate.path, "replace" })
     if err then
         pending_resume = nil
-        mp.msg.error("Failed to open previous video: " .. tostring(err))
+        mp.msg.error("Failed to open previous video")
     end
 end
 

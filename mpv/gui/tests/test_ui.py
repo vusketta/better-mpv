@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QUrl
-from PySide6.QtGui import QAccessible
+from PySide6.QtGui import QAccessible, QImage
 from PySide6.QtTest import QTest
 from media import normalize_key
 
@@ -309,6 +309,28 @@ class WindowTests(WindowTests):
         self.assertEqual(len(names), len(app.theme.themes))
         self.assertIn("theme-midnight", names)
 
+    def test_settings_backup_keyboard_and_resume_hint(self):
+        self.window.resize(1020, 700)
+        QTest.qWait(70)
+        self.click(self.find("section", "settings"))
+        self.click(self.find("objectName", "setting-resume"))
+        rewind = self.find("objectName", "setting-rewind")
+        self.assertFalse(rewind.isEnabled())
+        self.assertIn("Сначала включите", rewind.property("hint"))
+        self.click(self.find("objectName", "settings-tab-1"))
+        options = self.find("objectName", "settings-options")
+        progress = self.find("objectName", "setting-progress")
+        progress.forceActiveFocus(Qt.TabFocusReason)
+        for key, name in [(Qt.Key_Down, "exportButton"), (Qt.Key_Tab, "restoreButton"),
+                          (Qt.Key_Up, "setting-progress")]:
+            QTest.keyClick(self.window, key)
+            QTest.qWait(50)
+            item = self.window.activeFocusItem()
+            self.assertEqual(item.objectName(), name)
+            rect = item.mapRectToItem(options, item.boundingRect())
+            self.assertGreaterEqual(rect.top(), -1)
+            self.assertLessEqual(rect.bottom(), options.height() + 1)
+
     def test_settings_keyboard_focus_and_scaling(self):
         import i18n
         self.addCleanup(i18n.set_language, "ru")
@@ -412,8 +434,28 @@ class WindowTests(WindowTests):
         self.assertEqual(viewmodel.build_progress_model({"progress": data})["primaryLabel"],
                          "Продолжить · S01E01")
 
+    def test_settings_sidebar_access_at_minimum_window_height(self):
+        for theme in ("amber", "cinema"):
+            if self.app.theme.themeId != theme:
+                self.assertTrue(self.app.setTheme(theme))
+            self.window.resize(1020, self.window.minimumHeight())
+            QTest.qWait(70)
+            for section in ("recent", "calendar", "picks", "history", "stats",
+                            "player", "storage", "status", "settings"):
+                entry = self.find("section", section)
+                self.assertGreaterEqual(entry.mapToScene(entry.boundingRect().topLeft()).y(), 0)
+                self.assertLessEqual(entry.mapToScene(entry.boundingRect().bottomLeft()).y(), self.window.height())
+            self.click(self.find("section", "settings"))
+            self.assertEqual(self.app.page, "settings")
+
     def test_settings_toggles_and_subtitle_preview(self):
         app = self.app
+        def toggle(key):
+            row = self.find("objectName", "setting-" + key)
+            row.forceActiveFocus(Qt.TabFocusReason)
+            QTest.qWait(40)
+            QTest.keyClick(self.window, Qt.Key_Space)
+            QTest.qWait(40)
         self.click(self.find("section", "settings"))
         self.click(self.find("text", "Умное продолжение"))
         self.assertEqual(app.rewindSeconds, 0)
@@ -426,18 +468,18 @@ class WindowTests(WindowTests):
         self.assertTrue(app.features["custom"])
         self.assertEqual(app.subtitleStyle["sub-font"], "Georgia")
         self.assertIn(("sub_delay", {"delay": .1}), self.commands)
-        self.click(self.find("text", "Свой стиль субтитров"))
+        toggle("custom")
         self.assertFalse(app.features["custom"])
         self.click(self.find("text", "Данные"))
-        self.click(self.find("text", "Автоматический поиск файлов"))
+        toggle("autoScan")
         self.assertFalse(app.features["autoScan"])
-        self.click(self.find("text", "Записывать историю и статистику"))
+        toggle("record")
         self.assertFalse(app.features["record"])
         self.click(self.find("text", "Интерфейс"))
-        self.click(self.find("text", "Раздел «История»"))
+        toggle("history")
         self.assertFalse(app.features["history"])
         self.assertFalse(any(i.property("glyph") == "schedule" for i in walk(self.window.contentItem())))
-        self.click(self.find("text", "Раздел «История»"))
+        toggle("history")
         self.click(self.find("section", "history"))
 
     def test_movie_and_storage_pages(self):
@@ -459,8 +501,9 @@ class WindowTests(WindowTests):
         self.assertEqual(app.libraryCard(0)["kind"], "movie")
         self.click(self.find("section", "storage"))
         self.assertEqual(app.storage["total"], "2.0 КБ")
-        self.click(self.find("text", "По разрешению"))
-        self.find("text", "1080p")
+        self.assertFalse(any(item.property("text") == "По разрешению" for item in walk(self.window.contentItem())))
+        self.assertNotIn("qualities", app.storage)
+        self.assertEqual(next(row["amount"] for row in app.storage["groups"] if row["label"] == "Фильмы"), "2.0 КБ")
         self.click(self.find("hint", "Открыть"))
         self.assertEqual(app.page, "show")
         app.goBack()
@@ -548,6 +591,22 @@ class WindowTests(WindowTests):
         self.click(self.find("text", "Автопереход"))
         self.assertFalse(app.autoplay)
 
+    def test_progress_reuses_scan_without_postponing_folder_checks(self):
+        app = self.app
+        app.enable_async_scans()
+        app._last_scan -= 31
+        app.rescan()
+        self.wait_for(lambda: not app.scanActive)
+        last_scan = app._last_scan
+        app._tick()
+        self.assertFalse(app.scanActive)
+        app.library._raw_time -= 10
+        (Path(self.first).parent / "S01E02.mkv").touch()
+        app._request_scan("progress")
+        self.wait_for(lambda: not app.scanActive)
+        self.assertEqual(app._last_scan, last_scan)
+        self.assertEqual(app.libraryCard(0)["episodeCount"], 2)
+
     def test_auto_discovery_and_history(self):
         app = self.app
         app.enable_async_scans()
@@ -599,12 +658,35 @@ class WindowTests(WindowTests):
         app = self.app
         app.navigate("library")
         QTest.qWait(80)
+        grid = self.find("reuseItems", True)
+        normal = grid.mapRectToScene(grid.boundingRect())
         with patch.object(app.library, "build", side_effect=PermissionError("private-path")):
             app.rescan()
             self.assertNotIn("private-path", app.libraryError)
             self.assertIn("Проверьте доступ", app.libraryError)
-        self.click(self.find("objectName", "retry-library"))
-        self.wait_for(lambda: not app.libraryError)
+        retry = self.find("objectName", "retry-library")
+        warning = self.find("objectName", "library-recovery-message")
+
+        def recovery_laid_out():
+            # Visibility updates synchronously, but Qt positions the newly shown
+            # recovery row on polish. Before that it overlaps the filter bar.
+            button = retry.mapRectToScene(retry.boundingRect())
+            message = warning.mapRectToScene(warning.boundingRect())
+            shelf = grid.mapRectToScene(grid.boundingRect())
+            return (retry.isVisible() and retry.isEnabled() and warning.isVisible()
+                    and button.width() > 0 and button.height() > 0
+                    and button.left() >= message.right()
+                    and abs(button.right() - shelf.right()) <= 1
+                    and button.bottom() <= shelf.top()
+                    and shelf.top() > normal.top())
+
+        self.wait_for(recovery_laid_out)
+        with patch.object(app.library, "build", wraps=app.library.build) as build:
+            self.click(retry)
+            self.wait_for(lambda: not app.libraryError)
+            self.assertEqual(build.call_count, 1)
+        self.wait_for(lambda: not warning.isVisible()
+                      and grid.mapRectToScene(grid.boundingRect()) == normal)
 
     def test_library_folder_picker_and_cancel(self):
         self.app.navigate("library")
@@ -718,6 +800,24 @@ class WindowTests(WindowTests):
         self.app.goBack()
         self.assertEqual(self.app.search, "Sample 01")
         self.find("text", "Поиск")
+
+    def test_banner_limits_backdrop_and_fallback_poster(self):
+        app = self.app
+        app.tmdb.allow_downloads(False)
+        app.tmdb.image_dir.mkdir(parents=True, exist_ok=True)
+        app.navigate("continue")
+        show = app._built_by_id[app.latestCard["id"]]
+        self.window.resize(1800, 900)
+        for field, width, height in (("poster_file", 500, 750), ("backdrop_file", 1280, 720)):
+            image = QImage(width, height, QImage.Format_RGB32)
+            image.fill(Qt.blue)
+            path = app.tmdb.image_dir / (field + ".png")
+            self.assertTrue(image.save(str(path)))
+            app.tmdb._meta["shows"][app.tmdb.cache_key(show)] = {field: path.name}
+            app._rebuild_views_only()
+            self.wait_for(lambda: any(item.width() > 1280 and item.implicitWidth() == width
+                                      and item.property("source") == QUrl.fromLocalFile(str(path))
+                                      for item in walk(self.window.contentItem())))
 
     def test_clear_posters_does_not_trigger_download(self):
         app = self.app

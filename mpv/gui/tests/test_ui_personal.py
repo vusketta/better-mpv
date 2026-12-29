@@ -13,80 +13,146 @@ from PySide6.QtTest import QTest
 from bridge import ControlBridge
 from media import normalize_key
 from player import default_state
+from picks import BATCH
 
 
 class PersonalTests(WindowTests):
+    def start_local_picks(self):
+        # Exercise the user's explicit source selection without a real online cold start.
+        self.window.setProperty("picksState", {"external": False, "kind": "series"})
+        self.app.navigate("picks")
+
+    def pick_titles(self):
+        return [item.property("text") for item in walk(self.window.contentItem())
+                if item.objectName() == "pick-title" and item.property("text")]
+
+    def click_pick_action(self, name):
+        item = self.find("objectName", name)
+        item.forceActiveFocus()
+        QTest.qWait(40)
+        self.click(item)
+
     def test_recommendations_next_page(self):
         pages = []
-
         def discover(*args, page, **kwargs):
             pages.append(page)
-            ids = [1, 2, 3, 4] if page == 1 else [3, 4, 5, 6]
+            ids = range(1, BATCH + 1) if page == 1 else range(BATCH - 1, 2 * BATCH + 1)
             return [dict(displayTitle=f"Pick {i}", yearText="", genres=[],
                          url=f"https://www.themoviedb.org/tv/{i}") for i in ids], 2 if page == 1 else 0
-
-        self.app.navigate("picks")
+        self.start_local_picks()
         QTest.qWait(120)
         with patch.object(self.app.tmdb, "discover_picks", side_effect=discover):
-            self.click(self.find("text", "Найти новое"))
-            more = self.find("text", "Показать ещё")
+            self.click(self.find("objectName", "picks-online"))
+            more = self.find("objectName", "picks-next")
             back = self.find("objectName", "picks-back")
             self.assertFalse(back.isEnabled())
-            self.wait_for(lambda: pages and more.isEnabled())
+            self.wait_for(lambda: len(self.pick_titles()) == BATCH and more.isEnabled() and pages)
+            first = self.pick_titles()
             self.click(more)
-            self.wait_for(lambda: any(item.property("text") == "Pick 6"
-                                      for item in walk(self.window.contentItem())))
+            self.wait_for(lambda: len(self.pick_titles()) == BATCH and not set(first) & set(self.pick_titles()))
+            second = self.pick_titles()
+            self.assertEqual(len(set(first + second)), BATCH * 2)
             self.assertTrue(back.isEnabled())
             self.click(back)
-            self.assertFalse(back.isEnabled())
-            for i in (1, 2, 3):
-                self.find("text", f"Pick {i}")
+            self.assertEqual(self.pick_titles(), first)
             self.click(more)
-            for i in (4, 5, 6):
-                self.find("text", f"Pick {i}")
+            self.assertEqual(self.pick_titles(), second)
             self.assertEqual(pages, [1, 2])
             self.assertFalse(more.isEnabled())
-            self.assertNotIn("hiddenPicks", self.app.journal.options)
-            self.click(self.find("text", "Уже смотрел"))
+            self.click_pick_action("pick-more")
+            self.click(self.find("objectName", "pick-watched"))
             entry, = self.app.journal.manual_entries()
             self.assertTrue(entry["watched"])
-            self.assertEqual(entry["title"], "Pick 4")
+            self.assertEqual(entry["title"], second[0])
             self.click(self.find("objectName", "pick-rating-9"))
             self.assertEqual(self.app.myRatings, {entry["id"]: 9})
-            self.click(self.find("text", "Добавить в библиотеку"))
+            self.click_pick_action("pick-bookmark")
             saved = {row["title"]: row["watched"] for row in self.app.journal.manual_entries()}
-            self.assertEqual(saved, {"Pick 4": True, "Pick 5": False})
+            self.assertEqual(saved, {second[0]: True, second[1]: False})
+            added = next(row for row in self.app.journal.manual_entries() if not row["watched"])
+            self.assertIn(added["id"], self.app.journal.options["watchlist"])
+            self.assertFalse(added["url"])
             self.assertNotIn("hiddenPicks", self.app.journal.options)
 
     def test_recommendations_replace_hidden_card(self):
         template = self.app._all_views[0]
         self.app._all_views = [dict(template, id=str(i), kind="series", watchedCount=0,
                                     displayTitle="Очень длинное русское название сериала " + str(i))
-                               for i in range(6)]
-        self.app.navigate("picks")
-        QTest.qWait(150)
-        self.click(self.find("text", "Показать ещё"))
-        QTest.qWait(80)
-        self.assertNotIn("hiddenPicks", self.app.journal.options)
-        for label in ("Уже смотрел", "Не интересно"):
-            buttons = [item for item in walk(self.window.contentItem()) if item.property("text") == label
-                       and item.property("enabled") and item.inherits("QQuickAbstractButton")]
-            self.assertEqual(len(buttons), 3)
-            self.click(buttons[0])
-            if label == "Уже смотрел":
+                               for i in range(2 * BATCH)]
+        self.start_local_picks()
+        self.wait_for(lambda: len(self.pick_titles()) == BATCH)
+        first = self.pick_titles()
+        self.click(self.find("objectName", "picks-next"))
+        self.wait_for(lambda: len(self.pick_titles()) == BATCH and not set(first) & set(self.pick_titles()))
+        for action in ("pick-watched", "pick-hidden"):
+            self.click_pick_action("pick-more")
+            self.click(self.find("objectName", action))
+            if action == "pick-watched":
                 self.click(self.find("text", "Без оценки"))
                 self.assertEqual(self.app.myRatings, {})
-            QTest.qWait(80)
-        self.assertEqual(self.app.journal.options["hiddenPicks"], ["3", "4"])
+        hidden = self.app.journal.options["hiddenPicks"]
+        self.assertEqual(len(set(hidden)), 2)
         back = self.find("objectName", "picks-back")
-        self.click(back)
-        for i in (0, 1, 2):
-            self.find("text", "Очень длинное русское название сериала " + str(i))
-        self.assertFalse(back.isEnabled())
-        self.click(self.find("text", "Показать ещё"))
         self.assertTrue(back.isEnabled())
+        self.click(back)
+        self.assertEqual(self.pick_titles(), first)
+        self.click(self.find("objectName", "picks-next"))
+        self.assertEqual(len(self.pick_titles()), BATCH - 2)
         self.click(self.find("objectName", "picks-anime"))
+        self.wait_for(lambda: not self.pick_titles())
         self.assertFalse(back.isEnabled())
+
+    def test_recommendations_refresh_and_switch_while_provider_slow(self):
+        from PySide6.QtCore import QTimer
+        app = self.app
+        template = app._all_views[0]
+        app._all_views = [dict(template, id=f"synthetic-{i}", displayTitle=f"Local {i}",
+                               watchedCount=0, kind="series") for i in range(10000)]
+        self.start_local_picks()
+        self.wait_for(lambda: len(self.pick_titles()) == BATCH)
+        initial = self.pick_titles()
+        self.click(self.find("objectName", "picks-refresh"))
+        self.wait_for(lambda: len(self.pick_titles()) == BATCH and self.pick_titles() != initial)
+        self.assertFalse(set(initial) & set(self.pick_titles()))
+        current = self.pick_titles()
+        started = threading.Event()
+        release = threading.Event()
+        ticks = []
+        timer = QTimer()
+        timer.setInterval(20)
+        timer.timeout.connect(lambda: ticks.append(time.perf_counter()))
+        timer.start()
+
+        def provider(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return [dict(displayTitle="External late", genres=[], yearText="",
+                         url="https://www.themoviedb.org/tv/912")], 0
+
+        def slow_db():
+            time.sleep(.65)
+            return []
+        try:
+            # Opening and refreshing must not consult SQLite, even if an old
+            # full-manual query would have blocked 650ms.
+            with patch.object(app.journal, "manual_entries", side_effect=slow_db) as database, \
+                    patch.object(app.tmdb, "discover_picks", side_effect=provider):
+                self.click(self.find("objectName", "picks-online"))
+                self.wait_for(started.is_set)
+                self.assertEqual(self.pick_titles(), current)
+                QTest.qWait(160)
+                self.assertGreaterEqual(len(ticks), 4)
+                self.assertFalse(self.find("objectName", "pick-primary").isEnabled())
+                self.click(self.find("objectName", "picks-local"))
+                self.wait_for(lambda: self.find("objectName", "pick-primary").isEnabled())
+                self.assertTrue(all(t.startswith("Local ") for t in self.pick_titles()))
+                self.assertFalse(database.called)
+                release.set()
+                QTest.qWait(200)
+                self.assertNotIn("External late", self.pick_titles())
+        finally:
+            release.set()
+            timer.stop()
 
     def test_rating_from_detail(self):
         key = self.app.latestCard["id"]
@@ -99,6 +165,25 @@ class PersonalTests(WindowTests):
         self.click(self.find("text", "Сбросить"))
         self.assertNotIn(key, self.app.myRatings)
 
+    def test_recommendations_show_each_genre_only_once(self):
+        app = self.app
+        app.journal.save("favoriteGenres", ["Драма", "Drama", "комедия"])
+        app.optionsChanged.emit()
+        sample = app._all_views[0]
+        app._all_views = [dict(sample, id="genre-demo", kind="series", linkedId="",
+                               watchedCount=0, manualWatched=False,
+                               genres=["Драма", "Drama", "комедия"])]
+        app._by_id = {row["id"]: row for row in app._all_views}
+        self.window.resize(1400, 900)
+        self.start_local_picks()
+        self.click(self.find("objectName", "picks-genre-filter"))
+        keys = [item.property("genreKey") for item in walk(self.window.contentItem())
+                if item.objectName() == "pick-genre"]
+        self.assertTrue(keys)
+        self.assertEqual(len(keys), len(set(keys)))
+        self.assertEqual(keys.count("drama"), 1)
+        self.assertEqual(keys.count("comedy"), 1)
+
     def test_recommendations_page(self):
         self.app.navigate("library")
         for width, height in [(1020, 700), (1400, 900)]:
@@ -106,7 +191,7 @@ class PersonalTests(WindowTests):
             QTest.qWait(80)
             self.app.navigate("picks")
             QTest.qWait(120)
-            self.wait_for(lambda: self.find("text", "Любимые жанры").isVisible())
+            self.wait_for(lambda: self.find("objectName", "picks-genre-filter").isVisible())
             self.app.navigate("library")
             QTest.qWait(100)
 
@@ -314,8 +399,11 @@ class PersonalTests(WindowTests):
             QTest.qWait(30)
             self.click(self.find("text", "Найти"))
             self.assertTrue(app.metadataInfo(show_id)["hasOverride"] is False)
-            self.click(self.find("text", "Выбрать"))
-            QTest.qWait(50)
+            self.wait_for(lambda: any(item.objectName() == "metadata-select" and item.isEnabled()
+                                      for item in walk(self.window.contentItem())))
+            QTest.qWait(60)  # Let the asynchronous ListView delegate finish layout.
+            self.click(self.find("objectName", "metadata-select"))
+            self.wait_for(lambda: app.selectedOverview["displayTitle"] == "Правильный сериал")
             self.assertEqual(app.selectedOverview["displayTitle"], "Правильный сериал")
             self.assertEqual(app.selectedOverview["originalTitle"], "Right Show")
             self.assertTrue(app.metadataInfo(show_id)["hasOverride"])
@@ -597,11 +685,13 @@ class PersonalTests(WindowTests):
     def test_manual_library_entries_ui(self):
         app = self.app
         app.navigate("library")
+        app.setSearch("  Ручной сериал  ")
         QTest.qWait(50)
-        self.click(self.find("objectName", "manual-add"))
+        self.click(self.find("objectName", "library-add-missing"))
         QTest.qWait(50)
         title = self.find("placeholderText", "Название")
-        title.setProperty("text", "Ручной сериал")
+        self.assertEqual(title.property("text"), "Ручной сериал")
+        self.assertTrue(self.find("objectName", "manual-kind-series").property("checked"))
         url = self.find("placeholderText", "Ссылка для установки (необязательно)")
         url.setProperty("text", "example.com/install")
         self.click(self.find("text", "Добавить"))
@@ -611,8 +701,9 @@ class PersonalTests(WindowTests):
 
         app.setSearch("Ручной")
         QTest.qWait(50)
+        # GridView also keeps inactive pooled delegates after a no-hit query.
         card = next(item for item in walk(self.window.contentItem())
-                    if item.property("objectName") == "poster-card")
+                    if item.objectName() == "poster-card" and item.property("title") == "Ручной сериал")
         self.assertEqual(card.property("show")["id"], entry_id)
         self.click(card)
         QTest.qWait(50)
@@ -660,13 +751,16 @@ class PersonalTests(WindowTests):
         ]
         app.navigate("library")
         QTest.qWait(50)
-        self.click(self.find("objectName", "manual-add"))
-        QTest.qWait(40)
-        field = self.find("placeholderText", "Название")
-        field.forceActiveFocus()
-        QTest.qWait(30)
+        search = self.find("placeholderText", "Поиск по библиотеке")
+        search.forceActiveFocus()
         QTest.keyClick(self.window, Qt.Key_I)
         QTest.keyClick(self.window, Qt.Key_G)
+        self.assertEqual(app.search.casefold(), "ig")
+        QTest.qWait(45)
+        self.click(self.find("objectName", "library-add-missing"))
+        QTest.qWait(40)
+        field = self.find("placeholderText", "Название")
+        self.assertEqual(field.property("text").casefold(), "ig")
         deadline = time.monotonic() + 4
         while not any(item.property("text") == "Игра в кальмара"
                       for item in walk(self.window.contentItem())):
@@ -683,6 +777,88 @@ class PersonalTests(WindowTests):
         self.wait_for(lambda: any(
             entry["title"] == "Игра в кальмара" for entry in app.journal.manual_entries()
         ))
+        self.assertEqual(app.search, "Игра в кальмара")
+        self.assertEqual(app.librarySize, 1)
+
+    def test_add_without_file_only_for_unfiltered_library_miss(self):
+        app = self.app
+        app.navigate("library")
+
+        def no_missing_action():
+            return not any(
+                item.objectName() in {"library-add-missing", "manual-add"}
+                for item in walk(self.window.contentItem())
+            )
+
+        for query in ("", "  ", "Sample 01"):
+            app.setSearch(query)
+            QTest.qWait(60)
+            self.assertTrue(no_missing_action())
+
+        app.setFilter("status", "Просмотрено")
+        app.setSearch("Нет такого синтетического сериала")
+        QTest.qWait(60)
+        self.find("text", "Нет совпадений")
+        self.assertTrue(no_missing_action())
+        self.click(self.find("text", "Сбросить фильтры"))
+        self.assertFalse(app.filters)
+
+        for width, height in ((1020, 700), (1400, 900)):
+            self.window.resize(width, height)
+            QTest.qWait(65)
+            add = self.find("objectName", "library-add-missing")
+            self.assertTrue(add.isEnabled())
+            self.assertLessEqual(add.mapToScene(add.boundingRect().bottomRight()).y(), height)
+            self.assertFalse(any(item.objectName() == "manual-add"
+                                 for item in walk(self.window.contentItem())))
+            add.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key_Space)
+            QTest.qWait(40)
+            field = self.find("placeholderText", "Название")
+            self.assertEqual(field.property("text"), app.search)
+            self.assertTrue(field.hasActiveFocus())
+            self.click(self.find("text", "Отмена"))
+            self.assertFalse(app.journal.manual_entries())
+            self.assertEqual(app.search, "Нет такого синтетического сериала")
+
+    def test_missing_movie_defaults_to_movie_and_shows_changed_kind_after_save(self):
+        app = self.app
+        app.setFeature("online", False)
+        app.enable_async_scans()
+        app.navigate("movie")
+        app.setSearch("Fictional title for testing")
+        QTest.qWait(65)
+        self.click(self.find("objectName", "library-add-missing"))
+        QTest.qWait(45)
+        self.assertTrue(self.find("objectName", "manual-kind-movie").property("checked"))
+        self.click(self.find("objectName", "manual-kind-anime"))
+        # During the asynchronous library rebuild after a successful save, the
+        # empty result is temporary and must not invite another duplicate add.
+        entered, release = threading.Event(), threading.Event()
+        build = app.library.build
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return build(*args, **kwargs)
+
+        try:
+            with patch.object(app.library, "build", side_effect=delayed):
+                self.click(self.find("text", "Добавить"))
+                self.wait_for(entered.is_set)
+                self.assertTrue(app.scanActive)
+                self.assertFalse(self.find("objectName", "library-add-missing").isEnabled())
+                release.set()
+                self.wait_for(lambda: not app.scanActive)
+        finally:
+            release.set()
+        self.wait_for(lambda: len(app.journal.manual_entries()) == 1 and app.librarySize == 1)
+        entry, = app.journal.manual_entries()
+        self.assertEqual(entry["kind"], "anime")
+        self.assertEqual(entry["title"], "Fictional title for testing")
+        self.assertEqual(app.page, "library")
+        self.assertEqual(app.search, entry["title"])
+        self.assertEqual(app.libraryCard(0)["id"], entry["id"])
 
     def test_language_updates_open_settings_and_persists_per_profile(self):
         import i18n

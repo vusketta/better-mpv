@@ -1,7 +1,57 @@
 """Library ordering, title search and the lazy card model exposed to Qt Quick."""
+import re
+import unicodedata
+from functools import lru_cache
 from typing import Any
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt
+
+from media import normalize_key
+
+
+def index_shows(built: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    index: dict[str, dict[str, Any]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
+    for show in built.get("shows") or []:
+        by_id[show["id"]] = show
+        if show.get("missing"):
+            continue
+        previous = None
+        skipped = set()
+        for ep in show.get("episodes") or []:
+            if ep.get("missing"):
+                if previous and ep["season"] == previous["episode"]["season"]:
+                    skipped.add(ep["episode"])
+                continue
+            if previous:
+                previous["next"] = ep
+                # Autoplay may cross a known missing episode, never an unexplained gap.
+                start = previous["episode"]["episode"]
+                end = ep["episode"]
+                if skipped and start and end and end > start + 1:
+                    previous["known_gap"] = sum(start < n < end for n in skipped) == end - start - 1
+            skipped.clear()
+            previous = {"show": show, "episode": ep, "next": None}
+            index[normalize_key(ep["path"])] = previous
+    return by_id, index
+
+def update_episode_indices(built: dict[str, Any], before: dict, by_path: dict) -> tuple[dict, dict]:
+    # MediaLibrary заменяет все снимки при обходе диска. Между обходами
+    # пути неизменны, а новые объекты получают только шоу с новым прогрессом.
+    shows = built["shows"]
+    changed = [s for s in shows if before.get(s["id"]) is not s]
+    if (len(before) != len(shows) or len(changed) == len(shows)
+            or any(s["id"] not in before or s.get("missing") != before[s["id"]].get("missing")
+                   for s in changed)):
+        return index_shows(built)
+    if not changed:
+        return before, by_path
+    by_id, index = index_shows({"shows": changed})
+    return before | by_id, by_path | index
+
+def catalog_kind(view):
+    """Presentation category; raw playback kind remains authoritative elsewhere."""
+    return view.get("catalogKind") or view.get("kind")
 
 
 def card_at(views: list[dict[str, Any]], index: int) -> dict[str, Any]:
@@ -10,6 +60,43 @@ def card_at(views: list[dict[str, Any]], index: int) -> dict[str, Any]:
     card = views[index].copy()
     card.pop("seasons", None)
     return card
+
+
+_PLAIN = re.compile(r"[a-zа-яё0-9 \x00._-]*")
+_SEPARATORS = re.compile(r"[.,:;!?«»“”\"()/\\_–—‑-]")
+_LATIN = re.compile(r"[\u00c0-\u024f\u1e00-\u1eff]")
+_EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.\x60"
+_RU = "йцукенгшщзхъфывапролджэячсмитьбюё"
+_SWAP = str.maketrans(_EN + _RU, _RU + _EN)
+
+
+@lru_cache(maxsize=512)
+def _unaccent(letter: str) -> str:
+    return unicodedata.normalize("NFD", letter)[0]
+
+
+def _fold(text: str) -> str:
+    text = text.lower()
+    # Common titles and folder names need neither Unicode normalization nor accent lookup.
+    if _PLAIN.fullmatch(text):
+        text = text.replace("ё", "е").replace("-", " ").replace(".", " ").replace("_", " ")
+    else:
+        # Only decompose Latin letters so й stays distinct from и.
+        text = unicodedata.normalize("NFC", text).replace("ё", "е")
+        for letter in set(_LATIN.findall(text)):
+            text = text.replace(letter, _unaccent(letter))
+        text = _SEPARATORS.sub(" ", text)
+    return " ".join(text.split()) if "  " in text else text.strip()
+
+
+def _alternate_layout(query: str) -> str:
+    text = query.lower()
+    letters = [ch for ch in text if ch.isalpha()]
+    if len(letters) >= 3 and (all(ch in _EN for ch in letters) or all(ch in _RU for ch in letters)):
+        alternate = text.translate(_SWAP)
+        if sum(ch.isalpha() for ch in alternate) >= 3:
+            return alternate
+    return ""
 
 
 class LibraryIndex:
@@ -27,22 +114,42 @@ class LibraryIndex:
             self._searchable = None
 
         kind = page if page in ("series", "anime", "movie") else None
-        tokens = query.lower().split()
-        if tokens:
+        if query.strip():
             # Build search text only for snapshots that actually receive queries.
             if self._searchable is None:
-                self._searchable = [
-                    (" ".join((str(v.get("displayTitle") or ""), str(v.get("folder") or ""),
-                               str(v.get("originalTitle") or ""), v["kindLabel"])).lower(), v)
-                    for v in self._ordered
-                ]
-            # Test the longest token first, without creating an iterator per rejected card.
-            first, *rest = sorted(tokens, key=len, reverse=True)
-            return [view for text, view in self._searchable
-                    if first in text and (not kind or view.get("kind") == kind)
-                    and (not rest or all(t in text for t in rest))]
+                self._searchable = []
+                for v in self._ordered:
+                    raw = "\0".join((str(v.get("displayTitle") or ""), str(v.get("folder") or ""),
+                                    str(v.get("originalTitle") or ""), v["kindLabel"]))
+                    self._searchable.append((_fold(raw), raw, v))
+
+            def matches(value):
+                # Keep punctuation-only tokens literal and hyphenated phrases together.
+                terms = [_fold(word) for word in value.split()]
+                literal = not all(terms)
+                if literal:
+                    terms = value.lower().split()
+                first, *rest = sorted(terms, key=len, reverse=True)
+                result = []
+                for folded, raw, view in self._searchable:
+                    text = raw.lower() if literal else folded
+                    if first not in text or (kind and catalog_kind(view) != kind):
+                        continue
+                    if rest and rest[0] not in text:
+                        continue
+                    if len(rest) < 2 or all(t in text for t in rest[1:]):
+                        result.append(view)
+                return result
+
+            # Status and watchlist filters are applied by the bridge afterwards.
+            found = matches(query)
+            if not found:
+                alternate = _alternate_layout(query)
+                if alternate:
+                    return matches(alternate)
+            return found
         if kind:
-            return [v for v in self._ordered if v.get("kind") == kind]
+            return [v for v in self._ordered if catalog_kind(v) == kind]
         return self._ordered
 
 

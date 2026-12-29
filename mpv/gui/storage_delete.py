@@ -11,9 +11,23 @@ from media import is_video_path, normalize_key
 def confirm_missing_movies(files: list[tuple[Path, Path]]) -> bool:
     """Require both a missing path and a readable library before forgetting a card."""
     folders: dict[Path, dict[Path, set[str]]] = {}
+    checked = set()
     for root, path in files:
         if path.parent != root and path.parent.parent != root:
             return False
+        for directory in (root, path.parent):
+            if directory in checked:
+                continue
+            try:
+                info = directory.lstat()
+            except FileNotFoundError:
+                if directory == root:
+                    return False
+                continue
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return False
+            checked.add(directory)
         # A share can hide an existing file from directory listings.
         try:
             path.lstat()
@@ -59,12 +73,17 @@ def inspect_video(path, roots):
     return Video(path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
+def check_playing(path, playing):
+    if playing and normalize_key(path) == normalize_key(os.path.normpath(playing)):
+        raise ValueError(tr("Сначала закройте это видео в плеере"))
+
+
 def snapshot(show, roots, playing):
     paths = dict.fromkeys(Path(ep["path"]) for ep in show["episodes"] if not ep.get("missing"))
     if not paths or (show["kind"] == "movie" and len(paths) != 1):
         raise ValueError(tr("Список файлов изменился. Обновите библиотеку."))
-    if playing and any(normalize_key(path) == normalize_key(playing) for path in paths):
-        raise ValueError(tr("Сначала закройте это видео в плеере"))
+    for path in paths:
+        check_playing(path, playing)
     return tuple(inspect_video(path, roots) for path in paths)
 
 

@@ -9,6 +9,7 @@ Rectangle {
     property bool expandable: false
     signal toggleRequested()
     readonly property var playback: app.playerIndicator
+    readonly property bool shortRail: height < 620
     readonly property bool cinema: app.theme.themeId === 'cinema'
     color: app.theme.colors.side
 
@@ -27,7 +28,7 @@ Rectangle {
         readonly property bool chosen: app.navSection === section
         visible: app.features[section] !== false
         Layout.fillWidth: true
-        Layout.preferredHeight: rail.height < 760 ? 42 : 48
+        Layout.preferredHeight: rail.shortRail ? 32 : rail.height < 760 ? 42 : 48
         padding: 0
         hoverEnabled: true
         focusPolicy: Qt.StrongFocus
@@ -110,7 +111,7 @@ Rectangle {
         id: group
         required property string label
         Layout.fillWidth: true
-        Layout.preferredHeight: rail.height < 780 ? 20 : 29
+        Layout.preferredHeight: rail.shortRail ? 13 : rail.height < 780 ? 20 : 29
         spacing: 10
         Text {
             visible: !rail.compact
@@ -127,13 +128,13 @@ Rectangle {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: rail.cinema ? (rail.compact ? 10 : 14) : (rail.compact ? 11 : 17)
-        spacing: rail.cinema ? (rail.height < 780 ? 2 : 4) : (rail.height < 790 ? 4 : 7)
+        anchors.margins: rail.shortRail ? 7 : rail.cinema ? (rail.compact ? 10 : 14) : (rail.compact ? 11 : 17)
+        spacing: rail.shortRail ? 2 : rail.cinema ? (rail.height < 780 ? 2 : 4) : (rail.height < 790 ? 4 : 7)
 
         Row {
             Layout.alignment: Qt.AlignHCenter
-            Layout.topMargin: 13
-            Layout.bottomMargin: rail.cinema ? (rail.height < 780 ? 8 : 14) : (rail.height < 790 ? 9 : 22)
+            Layout.topMargin: rail.shortRail ? 4 : 13
+            Layout.bottomMargin: rail.shortRail ? 3 : rail.cinema ? (rail.height < 780 ? 8 : 14) : (rail.height < 790 ? 9 : 22)
             spacing: 9
             IconButton {
                 visible: rail.expandable
@@ -141,13 +142,13 @@ Rectangle {
                 hint: app.translations['Боковая панель'] || 'Боковая панель'
                 flatStyle: true
                 implicitWidth: 40
-                implicitHeight: 40
+                implicitHeight: rail.shortRail ? 32 : 40
                 onClicked: rail.toggleRequested()
             }
             Rectangle {
                 visible: !rail.expandable
-                height: 39
-                width: 39
+                height: rail.shortRail ? 32 : 39
+                width: rail.shortRail ? 32 : 39
                 radius: rail.cinema ? T.radius : 20
                 color: app.theme.colors.accent
                 UiIcon { anchors.centerIn: parent; glyph: 'play_arrow'; size: 29; color: app.theme.colors.bg }
@@ -168,10 +169,10 @@ Rectangle {
         Entry { section: 'calendar'; glyph: 'calendar_month'; text: app.translations['Календарь'] || 'Календарь' }
         GroupTitle { visible: rail.cinema && (app.features.history !== false || app.features.stats !== false); label: (app.translations['ПРОСМОТР'] || 'ПРОСМОТР') }
         Entry { section: 'picks'; glyph: 'star'; text: app.translations['Рекомендации'] || 'Рекомендации' }
-        Entry { section: 'history'; glyph: 'schedule'; text: (app.translations['История'] || 'История'); Layout.topMargin: rail.cinema ? 0 : 14 }
+        Entry { section: 'history'; glyph: 'schedule'; text: (app.translations['История'] || 'История'); Layout.topMargin: rail.cinema ? 0 : rail.shortRail ? 4 : 14 }
         Entry { section: 'stats'; glyph: 'bar_chart'; text: (app.translations['Статистика'] || 'Статистика') }
         GroupTitle { visible: rail.cinema; label: (app.translations['УПРАВЛЕНИЕ'] || 'УПРАВЛЕНИЕ') }
-        Entry { section: 'player'; glyph: 'live_tv'; text: (app.translations['Сейчас в плеере'] || 'Сейчас в плеере'); Layout.topMargin: rail.cinema ? 0 : 14 }
+        Entry { section: 'player'; glyph: 'live_tv'; text: (app.translations['Сейчас в плеере'] || 'Сейчас в плеере'); Layout.topMargin: rail.cinema ? 0 : rail.shortRail ? 4 : 14 }
         Entry { section: 'storage'; glyph: 'pie_chart'; text: (app.translations['Хранилище'] || 'Хранилище') }
         Entry { section: 'status'; glyph: 'storage'; text: (app.translations['Статус и кэш'] || 'Статус и кэш') }
         Entry { section: 'settings'; glyph: 'settings'; text: (app.translations['Настройки'] || 'Настройки') }

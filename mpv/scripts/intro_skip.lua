@@ -66,11 +66,16 @@ if HELPERS.python == "" then
 end
 
 local KIND_LABELS = {
-    opening = tr("Опенинг", "Opening"),
-    recap = tr("Рекап", "Recap"),
-    ending = tr("Титры", "Credits"),
-    preview = tr("Превью", "Preview"),
+    opening = { "Опенинг", "Opening" },
+    recap = { "Рекап", "Recap" },
+    ending = { "Титры", "Credits" },
+    preview = { "Превью", "Preview" },
 }
+
+local function kind_label(kind)
+    local names = KIND_LABELS[kind]
+    return names and tr(names[1], names[2]) or nil
+end
 
 local function parse_categories()
     local set = {}
@@ -180,11 +185,12 @@ end
 -- Состояние и OSD-подсказка
 -- ============================================================
 
+local tick_timer
 local session = {
     generation = 0,
     path = nil,
-    info = nil,
     intervals = {},
+    remaining = 0,
     consumed = {},
     prompt = nil,
     last_osd_second = nil,
@@ -226,6 +232,9 @@ local function close_prompt(clear_osd)
     end
     session.prompt = nil
     session.last_osd_second = nil
+    if session.remaining <= 0 and tick_timer then
+        tick_timer:kill()
+    end
     clear_prompt_bindings()
     publish_prompt()
     if clear_osd then
@@ -233,13 +242,29 @@ local function close_prompt(clear_osd)
     end
 end
 
+local function prompt_is_current(interval)
+    if not session.path or mp.get_property("path") ~= session.path
+        or mp.get_property_native("seeking") == true then
+        return false
+    end
+    local pos = get_number("time-pos", nil)
+    return pos ~= nil and pos >= interval["start"] - 0.35
+        and pos < interval["end"] - 0.15
+end
+
 local function skip_interval(interval, index)
+    -- Accept may race a seek or file change between periodic ticks. Never
+    -- perform an old interval's seek after the user has left the segment.
+    if not prompt_is_current(interval) then
+        close_prompt(true)
+        return
+    end
     local duration = get_number("duration", 0) or 0
     local target = tonumber(interval["end"]) or 0
     if duration > 0 and target >= duration then
         target = math.max(0, duration - 0.15)
     end
-    local label = KIND_LABELS[interval.kind] or interval.kind or tr("Фрагмент", "Segment")
+    local label = kind_label(interval.kind) or interval.kind or tr("Фрагмент", "Segment")
     session.consumed[index] = true
     close_prompt(false)
     mp.commandv("seek", string.format("%.3f", target), "absolute+exact")
@@ -254,7 +279,7 @@ local function cancel_prompt(index)
 end
 
 local function countdown_text(kind, remaining)
-    local label = KIND_LABELS[kind] or tr("Фрагмент", "Segment")
+    local label = kind_label(kind) or tr("Фрагмент", "Segment")
     if remaining ~= nil then
         return string.format(tr("%s · пропуск через %d с · Enter — сейчас, Esc — оставить", "%s · Skipping in %d s · Enter Skip now, Esc Keep watching"), label, remaining)
     end
@@ -263,6 +288,7 @@ end
 
 local function start_prompt(index, interval, now)
     session.consumed[index] = true
+    session.remaining = session.remaining - 1
     local auto = tostring(options.mode):lower() ~= "prompt"
     local countdown_ms = math.max(300, tonumber(options.countdown_ms) or 2000)
     session.prompt = {
@@ -310,9 +336,8 @@ local function update_prompt(now, paused)
         return
     end
 
-    local pos = get_number("time-pos", 0) or 0
     local interval = prompt.interval
-    if pos >= (tonumber(interval["end"]) or 0) - 0.15 then
+    if not prompt_is_current(interval) then
         close_prompt(true)
         return
     end
@@ -357,7 +382,7 @@ local function tick()
         return
     end
 
-    if paused or #session.intervals == 0 then
+    if paused or #session.intervals == 0 or mp.get_property_native("seeking") == true then
         return
     end
 
@@ -367,7 +392,7 @@ local function tick()
     end
 
     for index, interval in ipairs(session.intervals) do
-        if not session.consumed[index] and SKIP_CATEGORIES[interval.kind] then
+        if not session.consumed[index] then
             local start_t = tonumber(interval["start"]) or 0
             local end_t = tonumber(interval["end"]) or 0
             if pos >= start_t - 0.35 and pos < end_t - 0.8 then
@@ -378,7 +403,8 @@ local function tick()
     end
 end
 
-mp.add_periodic_timer(0.2, tick)
+tick_timer = mp.add_periodic_timer(0.2, tick)
+tick_timer:kill()
 
 -- ============================================================
 -- Загрузка таймкодов
@@ -386,41 +412,44 @@ mp.add_periodic_timer(0.2, tick)
 
 local function reset_session()
     session.generation = session.generation + 1
-    close_prompt(session.prompt ~= nil)
-    publish_prompt()
+    tick_timer:kill()
+    if session.prompt then
+        close_prompt(true)
+    else
+        publish_prompt()
+    end
     session.path = nil
-    session.info = nil
     session.intervals = {}
+    session.remaining = 0
     session.consumed = {}
     session.last_osd_second = nil
 end
 
-local function on_helper_done(generation, path, success, result, error)
+local function on_helper_done(generation, path, success, result)
     if generation ~= session.generation or path ~= session.path then
         return
     end
 
     if not success then
-        mp.msg.verbose("intro_skip: helper failed: " .. tostring(error))
+        mp.msg.verbose("intro_skip: helper failed")
         return
     end
 
     local status = type(result) == "table" and tonumber(result.status) or nil
     local stdout = type(result) == "table" and tostring(result.stdout or "") or ""
-    local stderr = type(result) == "table" and tostring(result.stderr or "") or ""
 
     if status ~= 0 then
-        mp.msg.verbose("intro_skip: helper exit status " .. tostring(status) .. ": " .. stderr:sub(1, 200))
+        mp.msg.verbose("intro_skip: helper exit status " .. tostring(status))
         return
     end
 
     local data = utils.parse_json(stdout)
     if type(data) ~= "table" then
-        mp.msg.verbose("intro_skip: invalid helper JSON: " .. stdout:sub(1, 200))
+        mp.msg.verbose("intro_skip: invalid helper JSON")
         return
     end
     if data.ok ~= true then
-        mp.msg.verbose("intro_skip: " .. tostring(data.error) .. " (" .. tostring(data.detail or "") .. ")")
+        mp.msg.verbose("intro_skip: provider request failed")
         return
     end
     if type(data.intervals) ~= "table" or #data.intervals == 0 then
@@ -429,10 +458,10 @@ local function on_helper_done(generation, path, success, result, error)
 
     local intervals = {}
     for _, item in ipairs(data.intervals) do
-        if type(item) == "table" and type(item.kind) == "string" then
+        if type(item) == "table" and type(item.kind) == "string" and SKIP_CATEGORIES[item.kind] then
             local start_t = tonumber(item["start"])
             local end_t = tonumber(item["end"])
-            if start_t and end_t and end_t > start_t then
+            if start_t and end_t and start_t >= 0 and end_t > start_t and end_t < math.huge then
                 intervals[#intervals + 1] = { kind = item.kind, ["start"] = start_t, ["end"] = end_t }
             end
         end
@@ -442,8 +471,11 @@ local function on_helper_done(generation, path, success, result, error)
     end)
 
     session.intervals = intervals
-    mp.msg.verbose(string.format("intro_skip: %d intervals (%s, %s) for %s",
-        #intervals, tostring(data.source or "?"), tostring(data.status or "?"), file_basename(path)))
+    session.remaining = #intervals
+    if session.remaining > 0 then
+        tick_timer:resume()
+    end
+    mp.msg.verbose(string.format("intro_skip: %d intervals", #intervals))
 end
 
 local function fetch_intervals(generation, path, info)
@@ -476,13 +508,18 @@ local function fetch_intervals(generation, path, info)
         capture_size = 1048576,
     }
 
-    local started, start_err = mp.command_native_async(command, function(success, result, error)
-        on_helper_done(generation, path, success, result, error)
+    local started = mp.command_native_async(command, function(success, result)
+        on_helper_done(generation, path, success, result)
     end)
     if not started then
-        mp.msg.verbose("intro_skip: cannot start helper: " .. tostring(start_err))
+        mp.msg.verbose("intro_skip: cannot start helper")
     end
 end
+
+-- Clear forced prompt keys as soon as playback ends or the next file starts.
+-- The helper result is generation-checked and cannot resurrect an old prompt.
+mp.register_event("end-file", reset_session)
+mp.register_event("start-file", reset_session)
 
 mp.register_event("file-loaded", function()
     reset_session()
@@ -502,7 +539,6 @@ mp.register_event("file-loaded", function()
     end
 
     session.path = path
-    session.info = info
     local generation = session.generation
     fetch_intervals(generation, path, info)
 end)
@@ -523,7 +559,4 @@ end)
 
 publish_prompt()
 
-mp.register_event("shutdown", function()
-    close_prompt(false)
-    publish_prompt()
-end)
+mp.register_event("shutdown", reset_session)

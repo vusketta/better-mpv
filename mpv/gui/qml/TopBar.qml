@@ -168,10 +168,10 @@ Item {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
                 objectName: "pageHeaderTitle"
-                text: app.page === 'library' && app.search.trim().length > 0 ? root.tr('Поиск') : app.headerTitle
+                text: app.page === 'show' ? root.tr('Карточка') : app.page === 'library' && app.search.trim().length > 0 ? root.tr('Поиск') : app.headerTitle
                 color: app.theme.colors.ink
                 font.family: T.family
-                font.pixelSize: root.width < 960 ? 22 : 26
+                font.pixelSize: app.page === 'show' ? 16 : root.width < 960 ? 22 : 26
                 font.weight: Font.Bold
                 font.letterSpacing: -0.5
                 elide: Text.ElideRight
@@ -180,6 +180,7 @@ Item {
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
+                visible: app.page !== 'show'
                 text: app.headerSubtitle
                 color: app.theme.colors.muted
                 font.family: T.family
