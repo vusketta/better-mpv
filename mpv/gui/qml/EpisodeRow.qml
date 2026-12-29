@@ -16,9 +16,9 @@ Rectangle {
     function ratingHint() {
         if (!root.ep || !root.ep.hasRating) return ''
         let votes = Number(root.ep.ratingVotes) || 0
-        let suffix = votes > 0 ? ' · ' + votes + ' ' + T.plural(votes, (app.translations['голос'] || 'голос'), (app.translations['голоса'] || 'голоса'), (app.translations['голосов'] || 'голосов')) : ''
+        let suffix = votes > 0 ? ' · ' + votes + ' ' + T.plural(votes, win.tr('голос'), win.tr('голоса'), win.tr('голосов')) : ''
         let source = String(root.ep.ratingSource || 'TMDB')
-        let label = source === 'IMDb' ? (app.translations['Рейтинг IMDb (OMDb)'] || 'Рейтинг IMDb (OMDb)') : (app.translations['Рейтинг '] || 'Рейтинг ') + source
+        let label = source === 'IMDb' ? win.tr('Рейтинг IMDb (OMDb)') : win.tr('Рейтинг ') + source
         return label + ' · ' + String(root.ep.ratingText || '') + suffix
     }
     readonly property bool isCurrent: currentPath.length > 0 && pathKey(ep.path) === pathKey(currentPath)
@@ -26,18 +26,18 @@ Rectangle {
     readonly property bool finished: !!ep.finished && !isCurrent
 
     enabled: !ep.missing
-    readonly property string stateText: ep.offline ? (app.translations['Папка недоступна'] || 'Папка недоступна')
-        : ep.missing ? (app.translations['Нет на диске'] || 'Нет на диске')
+    readonly property string stateText: ep.offline ? win.tr('Папка недоступна')
+        : ep.missing ? win.tr('Нет на диске')
         : isCurrent
-        ? (paused ? (app.translations['На паузе'] || 'На паузе') : (app.translations['Сейчас в плеере'] || 'Сейчас в плеере'))
-        : (finished ? (app.translations['Просмотрено'] || 'Просмотрено') : (partial ? String(ep.stateLabel || '') : (app.translations['Не начато'] || 'Не начато')))
-    readonly property color stateInk: isCurrent || finished ? app.theme.colors.green : (partial ? app.theme.colors.accent : app.theme.colors.muted)
+        ? (paused ? win.tr('На паузе') : win.tr('Сейчас в плеере'))
+        : (finished ? win.tr('Просмотрено') : (partial ? String(ep.stateLabel || '') : win.tr('Не начато')))
+    readonly property color stateInk: isCurrent || finished ? win.themeColors.green : (partial ? win.themeColors.accent : win.themeColors.muted)
 
     implicitHeight: 66
     radius: 12
-    color: isCurrent ? app.theme.colors.selected : app.theme.colors.panel
+    color: isCurrent ? win.themeColors.selected : win.themeColors.panel
     border.width: isCurrent ? 1:0
-    border.color: app.theme.colors.accentBorder
+    border.color: win.themeColors.accentBorder
 
     RowLayout {
         anchors.fill: parent
@@ -51,7 +51,7 @@ Rectangle {
             Layout.preferredHeight: 54
             Layout.alignment: Qt.AlignVCenter
             radius: 8
-            color: app.theme.colors.panelAlt
+            color: win.themeColors.panelAlt
             clip: true
 
             Image {
@@ -73,7 +73,7 @@ Rectangle {
                 anchors.centerIn: parent
                 glyph: 'play_circle'
                 size: 24
-                color: app.theme.colors.faint
+                color: win.themeColors.faint
             }
             Rectangle {
                 visible: root.isCurrent
@@ -81,7 +81,7 @@ Rectangle {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: 3
-                color: app.theme.colors.accent
+                color: win.themeColors.accent
             }
         }
 
@@ -92,7 +92,7 @@ Rectangle {
             text: root.ep.label || ''
             elide: Text.ElideRight
             maximumLineCount: 1
-            color: app.theme.colors.ink
+            color: win.themeColors.ink
             font.family: T.family
             font.pixelSize: 17
             font.weight: Font.DemiBold
@@ -108,8 +108,8 @@ Rectangle {
                 readonly property bool hasTitle: !!(root.ep && root.ep.episodeTitle)
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
-                text: root.spoilerHidden ? (app.translations['Сведения скрыты'] || 'Сведения скрыты') : titleText.hasTitle ? String(root.ep.episodeTitle) : String(root.ep && root.ep.filename || '')
-                color: titleText.hasTitle ? app.theme.colors.ink : app.theme.colors.ink2
+                text: root.spoilerHidden ? win.tr('Сведения скрыты') : titleText.hasTitle ? String(root.ep.episodeTitle) : String(root.ep && root.ep.filename || '')
+                color: titleText.hasTitle ? win.themeColors.ink : win.themeColors.ink2
                 font.family: T.family
                 font.pixelSize: titleText.hasTitle ? 15 : 14
                 font.weight: titleText.hasTitle ? Font.DemiBold : Font.Normal
@@ -126,13 +126,13 @@ Rectangle {
                 objectName: 'episode-completed-watches'
                 visible: root.partial || root.isCurrent || root.completedWatchCount > 0
                 readonly property string playbackText: root.isCurrent
-                    ? (root.paused ? (app.translations['Воспроизведение приостановлено'] || 'Воспроизведение приостановлено')
-                                   : (app.translations['Воспроизводится сейчас'] || 'Воспроизводится сейчас'))
+                    ? (root.paused ? win.tr('Воспроизведение приостановлено')
+                                   : win.tr('Воспроизводится сейчас'))
                     : (root.partial ? String(root.ep.progressText || '') : '')
                 readonly property string countText: root.completedWatchCount > 0
-                    ? (app.translations['Досмотрено до конца: '] || 'Досмотрено до конца: ') + root.completedWatchCount : ''
+                    ? win.tr('Досмотрено до конца: ') + root.completedWatchCount : ''
                 text: [playbackText, countText].filter(Boolean).join(' · ')
-                color: app.theme.colors.muted
+                color: win.themeColors.muted
                 font.family: T.family
                 font.pixelSize: 12
                 elide: Text.ElideRight
@@ -147,8 +147,8 @@ Rectangle {
             flatStyle: true
             glyph: root.spoilerHidden ? 'visibility' : 'visibility_off'
             hint: root.spoilerHidden
-                ? (app.translations['Показать сведения о серии'] || 'Показать сведения о серии')
-                : (app.translations['Скрыть сведения о серии'] || 'Скрыть сведения о серии')
+                ? win.tr('Показать сведения о серии')
+                : win.tr('Скрыть сведения о серии')
             onClicked: app.toggleEpisodeSpoilers(root.ep.path)
         }
         MarkButton {
@@ -164,9 +164,9 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
             glyph: 'star'
             text: root.ep ? String(root.ep.ratingText || '') : ''
-            ink: app.theme.colors.gold
+            ink: win.themeColors.gold
             Accessible.name: visible
-                ? ((root.ep.ratingSource === 'IMDb' ? (app.translations['Рейтинг IMDb '] || 'Рейтинг IMDb ') : (app.translations['Рейтинг TMDB '] || 'Рейтинг TMDB ')) + text)
+                ? ((root.ep.ratingSource === 'IMDb' ? win.tr('Рейтинг IMDb ') : win.tr('Рейтинг TMDB ')) + text)
                 : ''
             HoverHandler { id: ratingHover }
             ToolTip.visible: ratingHover.hovered && visible
@@ -184,7 +184,7 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
             visible: root.isCurrent || (root.partial && app.features.resume)
             glyph: 'restart_alt'
-            text: (app.translations['Сначала'] || 'Сначала')
+            text: win.tr('Сначала')
             onClicked: app.playEpisode(root.ep.path, root.showId, true)
         }
         UiButton {
@@ -192,14 +192,14 @@ Rectangle {
             visible: root.partial
             primary: true
             glyph: 'play_arrow'
-            text: app.features.resume ? (app.translations['Продолжить'] || 'Продолжить') : (app.translations['Сначала'] || 'Сначала')
+            text: app.features.resume ? win.tr('Продолжить') : win.tr('Сначала')
             onClicked: app.playEpisode(root.ep.path, root.showId, false)
         }
         UiButton {
             Layout.alignment: Qt.AlignVCenter
             visible: !root.isCurrent && !root.partial
             glyph: 'play_arrow'
-            text: (app.translations['Смотреть'] || 'Смотреть')
+            text: win.tr('Смотреть')
             onClicked: app.playEpisode(root.ep.path, root.showId, true)
         }
     }

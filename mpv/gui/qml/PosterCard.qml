@@ -10,7 +10,7 @@ Item {
     activeFocusOnTab: !!show && !!show.id
     Accessible.ignored: !show || !show.id
     Accessible.role: Accessible.Button
-    Accessible.name: (app.translations['Открыть: '] || 'Открыть: ') + title + (isFinished ? ' · ' + watchedLabel : '')
+    Accessible.name: win.tr('Открыть: ') + title + (isFinished ? ' · ' + watchedLabel : '')
     Keys.onReturnPressed: activate()
     Keys.onEnterPressed: activate()
     Keys.onSpacePressed: activate()
@@ -23,8 +23,8 @@ Item {
     readonly property string title: show ? String(show.displayTitle || show.folder || '') : ''
     readonly property string artPath: show ? String(show.posterUrl || '') : ''
     readonly property bool isFinished: !!show && !!show.completed
-    readonly property string watchedLabel: app.translations['Просмотрено'] || 'Просмотрено'
-    readonly property string unwatchedLabel: app.translations['Не просмотрено'] || 'Не просмотрено'
+    readonly property string watchedLabel: win.tr('Просмотрено')
+    readonly property string unwatchedLabel: win.tr('Не просмотрено')
     // Pass through to the existing card click area; only the tooltip differs on the badge.
     readonly property bool watchedHovered: watchedBadge.visible && mouseArea.containsMouse &&
         mouseArea.mouseX >= art.x + watchedBadge.x && mouseArea.mouseX < art.x + watchedBadge.x + watchedBadge.width &&
@@ -39,7 +39,7 @@ Item {
 
     function secondLine() {
         if (!show) return ''
-        if (app.page === 'recent') {
+        if (app.navSection === 'recent') {
             var latest = app.features.spoilers && show.newestUnfinished ? (show.newestSpoilerLabel || show.kindLabel)
                        : show.newestTitle ? [show.newestLabel, show.newestTitle].filter(Boolean).join(' · ')
                                            : (show.newestLabel || show.kindLabel)
@@ -76,7 +76,7 @@ Item {
             width: Math.min(implicitWidth, Math.max(0, art.width - x - (card.isFinished ? watchedBadge.width + 14 : 10)))
             glyph: 'star'
             text: card.show ? String(card.show.ratingText || '') : ''
-            ink: app.theme.colors.gold
+            ink: win.themeColors.gold
         }
         Rectangle {
             id: watchedBadge
@@ -85,7 +85,7 @@ Item {
             width: 28
             height: 26
             radius: 6
-            color: app.theme.colors.tagBg
+            color: win.themeColors.tagBg
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.rightMargin: 10
@@ -95,7 +95,7 @@ Item {
                 anchors.centerIn: parent
                 glyph: 'visibility'
                 size: 18
-                color: app.theme.colors.green
+                color: win.themeColors.green
             }
         }
         ProgressLine {
@@ -108,7 +108,7 @@ Item {
             implicitHeight: 4
             visible: !!card.pr && !!card.pr.remainingLabel
             fraction: card.pr ? Number(card.pr.percentBar || 0) / 100.0 : 0
-            fillColor: card.pr && card.pr.barGreen ? app.theme.colors.green : app.theme.colors.accent
+            fillColor: card.pr && card.pr.barGreen ? win.themeColors.green : win.themeColors.accent
         }
         Tag {
             visible: !!(card.show && card.show.missing)
@@ -117,9 +117,9 @@ Item {
             anchors.leftMargin: 8
             anchors.bottomMargin: 9
             text: card.show && card.show.offline
-                ? (app.translations['Папка недоступна'] || 'Папка недоступна')
-                : app.translations['Нет на диске'] || 'Нет на диске'
-            ink: app.theme.colors.ink
+                ? win.tr('Папка недоступна')
+                : win.tr('Нет на диске')
+            ink: win.themeColors.ink
         }
     }
 
@@ -129,7 +129,7 @@ Item {
         width: parent.width
         y: art.height + 10
         text: card.title
-        color: app.theme.colors.ink
+        color: win.themeColors.ink
         font.family: T.family
         font.pixelSize: 17
         font.weight: Font.Bold
@@ -144,7 +144,7 @@ Item {
         width: parent.width
         y: art.height + 36
         text: card.secondLine()
-        color: app.theme.colors.muted
+        color: win.themeColors.muted
         font.family: T.family
         font.pixelSize: 14
         elide: Text.ElideRight
@@ -156,7 +156,7 @@ Item {
         radius: T.radiusLg
         color: T.transparent
         border.width: 2
-        border.color: app.theme.colors.accent
+        border.color: win.themeColors.accent
         visible: card.activeFocus
         z: 10
     }

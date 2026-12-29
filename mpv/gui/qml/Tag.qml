@@ -5,8 +5,8 @@ Rectangle {
     id: root
     property string text: ''
     property string glyph: ''
-    property color ink: app.theme.colors.ink
-    property color bg: app.theme.colors.tagBg
+    property color ink: win.themeColors.ink
+    property color bg: win.themeColors.tagBg
 
     radius: 6
     color: bg

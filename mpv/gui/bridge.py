@@ -172,7 +172,7 @@ class ControlBridge(PlaybackBridge):
 
         # Данные
         self._built: dict[str, Any] | None = None
-        self._library_snapshot = self._storage_snapshot = None
+        self._library_snapshot = self._storage_snapshot = self._index_revision = None
         self._built_by_id: dict[str, dict[str, Any]] = {}
         self._all_views: list[dict[str, Any]] = []
         self._by_id: dict[str, dict[str, Any]] = {}
@@ -394,7 +394,7 @@ class ControlBridge(PlaybackBridge):
 
     @Property("QVariantMap", notify=libraryShowsChanged)
     def searchPreview(self) -> dict[str, Any]:
-        if self._page == "library" and self._search.strip() and len(self._library_views) == 1:
+        if self._nav_section == "library" and self._search.strip() and len(self._library_views) == 1:
             return card_at(self._library_views, 0)
         return {}
 
@@ -721,22 +721,28 @@ class ControlBridge(PlaybackBridge):
         return tuple(stamps)
 
     def _build_episode_index(self, built: dict[str, Any]) -> None:
-        if self._built_by_id:
-            self._set_episode_index(*update_episode_indices(built, self._built_by_id, self._episode_index))
-            return
-        self._set_episode_index(*index_shows(built))
+        self._set_episode_index(*self._updated_indices(built))
+
+    def _updated_indices(self, built: dict[str, Any]) -> tuple[dict, dict]:
+        # A partial scan may remove a path without changing the set of show IDs.
+        if not self._built_by_id or built.get("catalog_revision") != self._index_revision:
+            return index_shows(built)
+        return update_episode_indices(built, self._built_by_id, self._episode_index)
 
     def _set_episode_index(self, by_id: dict[str, Any], index: dict[str, Any]) -> None:
         self._built_by_id = by_id
         self._episode_index = index
+        self._index_revision = self._library_snapshot
 
     def _updated_views(self, built: dict[str, Any], generation: int) -> list[dict[str, Any]]:
         # Фоновый проход читает предыдущий опубликованный снимок целиком.
         sources, views = self._view_sources, self._by_id
         same_meta = self._view_generation == generation
-        epoch, revisions = self.tmdb.revisions()
-        old_epoch, old_revisions = self._published_revisions
-        check_keys = epoch == old_epoch and revisions != old_revisions
+        check_keys = False
+        if not same_meta:
+            epoch, revisions = self.tmdb.revisions()
+            old_epoch, old_revisions = self._published_revisions
+            check_keys = epoch == old_epoch and revisions != old_revisions
         result = []
         for show in built["shows"]:
             key = show["id"]
@@ -777,14 +783,33 @@ class ControlBridge(PlaybackBridge):
         result = None
         error = ""
         try:
+            if reasons == {"metadata"}:
+                # The catalog is stable until this worker releases the scan slot.
+                generation = self.tmdb.generation
+                result = generation  # Identify the failed generation if preparation raises.
+                views = self._updated_views(self._built, generation)
+                # Only the open title needs episodes. Navigation may change the
+                # selection while we read cached stills, so carry the card identity.
+                selected_id = self._selected_id
+                prepared = None
+                if selected_id:
+                    card = next((v for v in views if v["id"] == selected_id), None)
+                    if card and card is not self._by_id.get(selected_id):
+                        prepared = card, self._show_details(card)
+                if not self._closing:
+                    self._scanFinished.emit(reasons, (generation, views, prepared), "")
+                return
             mtime = self._file_mtime()
             if "folders" in reasons:
                 self.library.expire_scan()
-            if reasons == {"progress"}:
+            if reasons <= {"progress", "changes"}:
                 built = self.library.build(reuse_scan=True)
             else:
                 built = self.library.build(force_scan=bool(reasons & {"initial", "rescan", "deletion", "language"}))
-            if not self._closing and self.features["online"]:
+            # Progress saves reuse the raw scan. Explicit edits still prefetch new titles.
+            only_position = (reasons == {"progress"} and self._built is not None
+                             and built.get("catalog_revision") == self._library_snapshot)
+            if not self._closing and self.features["online"] and not only_position:
                 shows = built.get("shows") or []
                 if reasons == {"folders"}:
                     shows = [s for s in shows if s["id"] not in self._built_by_id]
@@ -793,14 +818,8 @@ class ControlBridge(PlaybackBridge):
                 if shows or reasons != {"folders"}:
                     self.tmdb.prefetch(shows, expected_epoch=epoch)
             generation = self.tmdb.generation
-            if self._view_sources:
-                updated = self._updated_views(built, generation)
-                result = built, updated, mtime, generation, update_episode_indices(built, self._built_by_id, self._episode_index)
-                if not self._closing:
-                    self._scanFinished.emit(reasons, result, "")
-                return
-            views = [vm.build_show_card(show, self.tmdb) for show in built["shows"]]
-            result = built, views, mtime, generation, index_shows(built)
+            views = self._updated_views(built, generation)
+            result = built, views, mtime, generation, self._updated_indices(built), epoch
         except Exception as exc:
             self.logger.exception("library scan failed")
             error = tr("Не удалось обновить библиотеку. Проверьте доступ к папкам.")
@@ -811,12 +830,27 @@ class ControlBridge(PlaybackBridge):
     def _on_scan_finished(self, reasons: set[str], result: Any, error: str) -> None:
         if self._closing:
             return
-        if error:
+        if error and reasons == {"metadata"}:
+            # Keep the last published library intact. Retry on the next change
+            # or explicit refresh, not on every player timer tick.
+            self._last_meta_gen = max(self._last_meta_gen, result)
+        elif error:
             self._library_error = error
             self.libraryErrorChanged.emit()
             self.toast.emit(error, "error")
+        elif reasons == {"metadata"}:
+            generation, views, prepared = result
+            # A newer override, cache reset or locale switch wins. The next tick
+            # picks up any newer generation that hasn't already been published.
+            if generation == self.tmdb.generation and "language" not in self._scan_pending:
+                self._last_meta_gen = generation
+                self._publish_views(views, prepared=prepared)
+                self._refresh_player_view()
+                if self._page == "status":
+                    self._refresh_status()
         else:
-            built, views, mtime, generation, indices = result
+            built, views, mtime, generation, indices, epoch = result
+            previous_generation = self._last_meta_gen
             self._install_library(built)
             self._set_episode_index(*indices)
             self._request_current_episode_ratings(self._player_raw)
@@ -824,9 +858,14 @@ class ControlBridge(PlaybackBridge):
             # Во время сканирования могли записать новый прогресс или постер.
             if mtime != self._progress_mtime:
                 self._scan_pending.add("progress")
-            if generation != self.tmdb.generation:
+            if (generation != self.tmdb.generation and
+                    (self._timer is None or epoch != self.tmdb.cache_epoch or generation < previous_generation)):
+                # Never bring back cleared artwork or overwrite an explicit edit.
                 self._rebuild_views_only()
             else:
+                # More downloads may finish during a scan. Publish the prepared rows
+                # now and let the next timer tick process the remaining revisions.
+                self._last_meta_gen = generation
                 self._publish_views(views)
             self._refresh_player_view()
             if "refresh" in reasons:
@@ -849,7 +888,7 @@ class ControlBridge(PlaybackBridge):
 
     def _reload_library(self, force_scan: bool = False, initial: bool = False) -> None:
         if self._async_scans:
-            self._request_scan("initial" if initial else "rescan" if force_scan else "progress")
+            self._request_scan("initial" if initial else "rescan" if force_scan else "changes")
             return
         try:
             built = self.library.build(force_scan=force_scan)
@@ -874,8 +913,9 @@ class ControlBridge(PlaybackBridge):
         if roots != self._roots:
             self._roots = roots
             self.rootsChanged.emit()
-        self._library_error = ""
-        self.libraryErrorChanged.emit()
+        if self._library_error:
+            self._library_error = ""
+            self.libraryErrorChanged.emit()
 
     def _finish_synchronous_scan(self, built: dict[str, Any], initial: bool) -> None:
         self._build_episode_index(built)
@@ -939,14 +979,36 @@ class ControlBridge(PlaybackBridge):
         views = [vm.build_show_card(show, self.tmdb) for show in self._built.get("shows") or []]
         self._publish_views(views)
 
-    def _publish_views(self, views: list[dict[str, Any]]) -> None:
+    def _calendar_progress_changed(self, previous):
+        # Within the same catalog and metadata revision only start/finish transitions
+        # affect calendar rows. Check each episode, including moves between episodes
+        # that leave the aggregate counts unchanged.
+        if previous.keys() != self._built_by_id.keys():
+            return True
+        for key, show in self._built_by_id.items():
+            old = previous[key]
+            if old is show:
+                continue
+            if show.get("manual") or old.get("linked_id") != show.get("linked_id"):
+                return True
+            for a, b in zip(old["episodes"], show["episodes"]):
+                before, after = a.get("progress") or {}, b.get("progress") or {}
+                if (bool(before.get("finished")) != bool(after.get("finished")) or
+                        ((before.get("position") or 0) > 0) != ((after.get("position") or 0) > 0)):
+                    return True
+        return False
+
+    def _publish_views(self, views: list[dict[str, Any]], *, prepared=None) -> None:
         self._views_pending = False
         storage_dirty = self._view_generation != self._last_meta_gen or self._storage_snapshot != self._library_snapshot
+        previous = self._view_sources
         self._storage_snapshot = self._library_snapshot
         self._view_sources = self._built_by_id
-        self._view_generation = self._last_meta_gen
-        if self.tmdb.generation == self._view_generation:
-            self._published_revisions = self.tmdb.revisions()
+        if self._view_generation != self._last_meta_gen:
+            revisions = self.tmdb.revisions()
+            if self.tmdb.generation == self._last_meta_gen:
+                self._published_revisions = revisions
+            self._view_generation = self._last_meta_gen
         if len(views) == len(self._all_views) and all(a is b for a, b in zip(views, self._all_views)):
             self._update_header()
             return
@@ -968,7 +1030,8 @@ class ControlBridge(PlaybackBridge):
         self._learn_hidden_pick_aliases(aliases)
         if self.journal.options.get("anime_links"):
             self._check_anime()
-        self.calendarChanged.emit()
+        if storage_dirty or self._calendar_progress_changed(previous):
+            self.calendarChanged.emit()
         if aliases != getattr(self, "_linked_ids", {}):
             self._linked_ids = aliases
             self.optionsChanged.emit()
@@ -976,8 +1039,11 @@ class ControlBridge(PlaybackBridge):
             self.storageChanged.emit()
         if refresh_activity:
             self.activityChanged.emit()
-        self._continue_views = [view for view in views if view["canContinue"]]
-        self.continueShowsChanged.emit()
+        continuing = [view for view in views if view["canContinue"]]
+        if len(continuing) != len(self._continue_views) or any(
+                a is not b for a, b in zip(continuing, self._continue_views)):
+            self._continue_views = continuing
+            self.continueShowsChanged.emit()
 
         series_count = sum(1 for view in views if catalog_kind(view) == "series")
         anime_count = sum(1 for view in views if catalog_kind(view) == "anime")
@@ -995,14 +1061,24 @@ class ControlBridge(PlaybackBridge):
 
         if self._selected_id:
             selected = self._by_id.get(self._selected_id, {})
-            if selected is not previous_selected:
-                self._selected_view = self._show_details(selected)
+            if prepared and selected is prepared[0]:
+                self._selected_view = prepared[1]
+            elif selected is not previous_selected:
+                prior = None
+                # Only a new progress snapshot can reuse episode details. An
+                # explicit rebuild of the same source must reread the rating cache.
+                if (not storage_dirty and self._selected_id in previous
+                        and previous[self._selected_id] is not self._built_by_id.get(self._selected_id)
+                        and self._selected_view.get("id") == self._selected_id):
+                    prior = previous[self._selected_id], self._selected_view
+                self._selected_view = self._show_details(selected, previous=prior)
             if not selected and self._page == "show":
                 # Сериал исчез из библиотеки — возвращаемся на список.
                 target = self._return_page if self._return_page in LIST_PAGES + ("player", "history", "stats", "picks", "calendar", "storage") else "continue"
                 self._selected_id = ""
                 self._set_page_internal(target)
-            self.selectedShowChanged.emit()
+            if selected is not previous_selected:
+                self.selectedShowChanged.emit()
 
         self._recompute_library_views()
         self._update_header()
@@ -1229,8 +1305,10 @@ class ControlBridge(PlaybackBridge):
         return True
 
     def _recompute_library_views(self) -> None:
-        views = self._library_index.select(self._all_views, self._page, self._search)
-        if self._page == "watchlist":
+        # A progress or metadata update can reach the retained grid during details.
+        page = self._return_page if self._page == "show" else self._page
+        views = self._library_index.select(self._all_views, page, self._search)
+        if page == "watchlist":
             saved = self.watchlist
             kind = self.watchlistKind
             views = [v for v in views if v["id"] in saved and (kind == "all" or catalog_kind(v) == kind)]
@@ -1239,7 +1317,7 @@ class ControlBridge(PlaybackBridge):
                 views.sort(key=lambda v: -backlog.rank(priorities.get(v["id"], backlog.DEFAULT)))
         else:
             views = self._filter_library(views)
-        if self._page == "recent":
+        if page == "recent":
             # Never sort the index in place: it is shared by subsequent searches.
             views = sorted(views, key=lambda v: -v["added"])
         self._library_views = views
@@ -1458,19 +1536,26 @@ class ControlBridge(PlaybackBridge):
         # Метаданные TMDB (фоновая загрузка постеров/описаний)
         gen_now = self.tmdb.generation
         fetching_now = self.tmdb.is_fetching()
-        changed = False
-        if gen_now != self._last_meta_gen:
-            self._last_meta_gen = gen_now
-            changed = True
-        if fetching_now != self._meta_fetching:
+        fetching_changed = fetching_now != self._meta_fetching
+        if fetching_changed:
             self._meta_fetching = fetching_now
             self.metaChanged.emit()
-            changed = True
-        if changed and self._built is not None:
-            self._rebuild_views_only()
-            if not self._scan_active:
+        if self._built is not None and gen_now != self._last_meta_gen:
+            if self._async_scans and self._timer is not None:
+                # An in-flight library scan already incorporates fresh metadata.
+                if not self._scan_active:
+                    self._request_scan("metadata")
+            else:
+                self._last_meta_gen = gen_now
+                self._rebuild_views_only()
+                self._refresh_player_view()
+                if not self._scan_active:
+                    self._sync_manual_entries()
+                if self._page == "status":
+                    self._refresh_status()
+        elif fetching_changed and self._built is not None:
+            if not fetching_now and not self._scan_active:
                 self._sync_manual_entries()
-            self._refresh_player_view()
             if self._page == "status":
                 self._refresh_status()
         # Изменение watch_progress.json (mpv сохраняет каждые 2 с)
@@ -1685,11 +1770,11 @@ class ControlBridge(PlaybackBridge):
         self._selected_view = {}
         self.selectedShowChanged.emit()
 
-    def _show_details(self, card: dict[str, Any]) -> dict[str, Any]:
+    def _show_details(self, card: dict[str, Any], *, previous=None) -> dict[str, Any]:
         if not card:
             return {}
         raw = self._built_by_id[card["id"]]
-        return dict(card, seasons=vm.build_seasons(raw, self.tmdb))
+        return dict(card, seasons=vm.build_seasons(raw, self.tmdb, previous=previous))
 
     @Slot(str)
     def openShow(self, show_id: str) -> None:

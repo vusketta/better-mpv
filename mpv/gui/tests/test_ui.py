@@ -5,13 +5,255 @@ import os
 import threading
 import time
 from pathlib import Path
-from PySide6.QtCore import QObject, Qt, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QAccessible, QImage
 from PySide6.QtTest import QTest
 from media import normalize_key
 
 
 class WindowTests(WindowTests):
+    def test_background_metadata_does_not_scan_or_publish_stale_results(self):
+        app = self.app
+        app.enable_async_scans()
+        app._timer = QTimer(app)
+        app.features["autoScan"] = False
+        key = app.latestCard["id"]
+        show = app._built_by_id[key]
+        app.setSearch("Updated")
+        app.openShow(key)
+        entered, release = threading.Event(), threading.Event()
+        prepare = app._updated_views
+        workers = []
+
+        def delayed(*args):
+            workers.append(threading.get_ident())
+            result = prepare(*args)
+            entered.set()
+            release.wait(3)
+            return result
+
+        def update(title):
+            app.tmdb._fetch_metadata = lambda *_: {"title": title}
+            app.tmdb.ensure_show(show, force=True)
+
+        published = []
+        app.selectedShowChanged.connect(lambda: published.append(app.selectedOverview.get("displayTitle")))
+        with patch.object(app, "_updated_views", delayed), patch.object(app.library, "build") as build, \
+                patch.object(app.tmdb, "prefetch") as prefetch:
+            update("Outdated")
+            try:
+                app._tick()
+                self.assertTrue(entered.wait(2))
+                self.assertNotEqual(workers[0], threading.get_ident())
+                update("Updated")
+                app._tick()
+            finally:
+                release.set()
+            self.wait_for(lambda: not app.scanActive)
+            app._tick()
+            self.wait_for(lambda: not app.scanActive)
+            build.assert_not_called()
+            prefetch.assert_not_called()
+        self.assertEqual(published, ["Updated"])
+        self.assertEqual(app.librarySize, 1)
+        self.assertEqual(app.libraryCard(0)["id"], key)
+
+    def test_background_details_cannot_replace_new_selection(self):
+        app = self.app
+        app.enable_async_scans()
+        app._timer = QTimer(app)
+        app.features["autoScan"] = False
+        first, second = (app.libraryCard(i)["id"] for i in range(2))
+        app.openShow(first)
+        app.tmdb._fetch_metadata = lambda *_: {"title": "Changed in background"}
+        app.tmdb.ensure_show(app._built_by_id[first], force=True)
+        entered, release = threading.Event(), threading.Event()
+        details = app._show_details
+        gui = threading.get_ident()
+
+        def delayed(card, **kwargs):
+            result = details(card, **kwargs)
+            if card["id"] == first and threading.get_ident() != gui:
+                entered.set()
+                release.wait(3)
+            return result
+
+        with patch.object(app, "_show_details", delayed):
+            try:
+                app._tick()
+                self.assertTrue(entered.wait(2))
+                app.openShow(second)
+            finally:
+                release.set()
+            self.wait_for(lambda: not app.scanActive)
+        self.assertEqual(app.selectedOverview["id"], second)
+        self.assertEqual(app._by_id[first]["displayTitle"], "Changed in background")
+        self.assertNotIn("seasons", app._by_id[first])
+
+    def test_position_only_scan_skips_prefetch_but_manual_add_fetches(self):
+        app = self.app
+        app.enable_async_scans()
+        with patch.object(app.tmdb, "prefetch") as prefetch:
+            app._scheduled_reload()
+            self.wait_for(lambda: not app.scanActive)
+            prefetch.assert_not_called()
+            key = app.saveManualEntry("", "series", "Synthetic manual release", "", False)
+            self.wait_for(lambda: not app.scanActive)
+            self.assertIn(key, {s["id"] for s in prefetch.call_args.args[0]})
+
+    def test_metadata_arriving_during_progress_scan_catches_up_on_next_tick(self):
+        app = self.app
+        app.enable_async_scans()
+        app._timer = QTimer(app)
+        app.features["autoScan"] = False
+        key = app.latestCard["id"]
+        entered, release = threading.Event(), threading.Event()
+        prepare = app._updated_views
+
+        def delayed(*args):
+            views = prepare(*args)
+            entered.set()
+            release.wait(3)
+            return views
+
+        history = Path(app.settings["resume_state_file"])
+        history.write_text(json.dumps({"entries": {"a": dict(path=self.first, position=120,
+                                                              duration=900)}}), encoding="utf-8")
+        with patch.object(app, "_updated_views", delayed), patch.object(app, "_rebuild_views_only") as rebuild:
+            try:
+                app._scheduled_reload()
+                self.assertTrue(entered.wait(2))
+                app.tmdb._fetch_metadata = lambda *_: {"title": "New title"}
+                app.tmdb.ensure_show(app._built_by_id[key], force=True)
+            finally:
+                release.set()
+            self.wait_for(lambda: not app.scanActive)
+            self.assertEqual(app.latestCard["progress"]["position"], 120)
+            app._tick()
+            self.wait_for(lambda: not app.scanActive)
+            rebuild.assert_not_called()
+        self.assertEqual(app.latestCard["displayTitle"], "New title")
+        self.assertEqual(app.latestCard["progress"]["position"], 120)
+
+    def test_search_burst_escape_and_navigation(self):
+        app = self.app
+        app.navigate("library")
+        field = self.find("placeholderText", "Поиск по библиотеке")
+        field.forceActiveFocus()
+        changes = []
+        app.searchChanged.connect(lambda: changes.append(app.search))
+        QTest.keyClick(self.window, Qt.Key_1)
+        QTest.keyClick(self.window, Qt.Key_2)
+        self.wait_for(lambda: app.search == "12")
+        self.assertEqual(changes, ["12"])
+        self.assertEqual(app.librarySize, 1)
+        self.assertEqual(app.libraryCard(0)["folder"], "Sample 12")
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        self.wait_for(lambda: not app.search)
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key_3)
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(50)  # Allow a stale timer to fire if Escape failed to cancel it.
+        self.assertEqual(field.property("text"), "")
+        self.assertEqual(app.search, "")
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key_4)
+        app.navigate("settings")
+        QTest.qWait(50)
+        self.assertEqual(app.page, "settings")
+        self.assertEqual(field.property("text"), "")
+        self.assertEqual(app.search, "")
+
+    def test_reused_posters_and_detail_editors(self):
+        app = self.app
+        app.navigate("library")
+        grid = self.find("objectName", "library-grid")
+        QTest.qWait(60)
+        for row in (2, 0, 1):
+            grid.setProperty("contentY", grid.property("cellHeight") * row)
+            QTest.qWait(50)
+            cards = [i for i in walk(grid) if i.objectName() == "poster-card"
+                     and 0 <= i.mapToItem(grid, i.boundingRect().topLeft()).y() < 5]
+            expected = [app.libraryCard(row * grid.property("columns") + col)
+                        for col in range(grid.property("columns"))]
+            self.assertCountEqual([c.property("title") for c in cards], [v["displayTitle"] for v in expected])
+            for card in cards:
+                key = card.property("show")["id"]
+                names = {i.objectName() for i in walk(card)}
+                self.assertIn("card-download-" + key, names)
+                self.assertIn("bookmark-" + key, names)
+        with patch.object(app.journal, "completed_watch_counts", wraps=app.journal.completed_watch_counts) as counts:
+            self.click(cards[0])
+            self.assertEqual(app.page, "show")
+            self.assertEqual(counts.call_count, 1)
+        self.assertIsNone(self.window.findChild(QObject, "download-url-field"))
+        self.assertIsNone(self.window.findChild(QObject, "anime-binding-dialog"))
+        self.click(self.find("objectName", "edit-download-url"))
+        self.find("objectName", "download-url-field")
+        QTest.keyClick(self.window, Qt.Key_Escape)
+        QTest.qWait(40)
+        self.click(self.find("objectName", "show-my-rating"))
+        self.find("objectName", "pick-rating-7")
+        self.assertIsNone(self.window.findChild(QObject, "download-url-field"))
+
+    def test_library_return_keeps_grid_scroll_focus_and_search(self):
+        app = self.app
+        self.window.requestActivate()
+        self.window.resize(1400, 900)
+        app.navigate("library")
+        app.setSearch("Sample")
+        QTest.qWait(70)
+        grid = self.find("objectName", "library-grid")
+        grid.setProperty("contentY", grid.property("cellHeight"))
+        QTest.qWait(60)
+        card = next(item for item in walk(grid) if item.objectName() == "poster-card"
+                    and 0 <= item.mapToItem(grid, item.boundingRect().topLeft()).y() < 5)
+        key = card.property("show")["id"]
+        card.forceActiveFocus(Qt.TabFocusReason)
+        offset = grid.property("contentY")
+        height = grid.height()
+        self.assertGreater(offset, 0)
+        QTest.keyClick(self.window, Qt.Key_Return)
+        QTest.qWait(50)
+        self.assertEqual(app.page, "show")
+        self.assertFalse(grid.isVisible())
+        self.assertEqual(grid.height(), height)
+        self.assertFalse(card.hasActiveFocus())
+        app.setTheme("nord")
+        app.goBack()
+        QTest.qWait(60)
+        self.assertIs(grid, self.find("objectName", "library-grid"))
+        self.assertEqual(app.search, "Sample")
+        self.assertAlmostEqual(grid.property("contentY"), offset, delta=1)
+        self.assertEqual(card.property("show")["id"], key)
+        self.assertTrue(card.hasActiveFocus())
+        caption = next(i for i in walk(card) if i.objectName() == "poster-subtext")
+        self.assertEqual(caption.property("color").name(), app.theme.colors["muted"].lower())
+        app.navigate("movie")
+        self.wait_for(lambda: grid.property("atYBeginning"))
+        app.navigate("continue")
+        QTest.qWait(60)  # Deliver the Loader's deferred deletion.
+        self.assertIsNone(self.window.findChild(QObject, "library-grid"))
+        app.openShow(key)
+        self.assertIsNone(self.window.findChild(QObject, "library-grid"))
+
+    def test_hidden_grid_keeps_section_during_library_update(self):
+        app = self.app
+        app.navigate("watchlist")
+        key = app._all_views[0]["id"]
+        app.toggleWatchlist(key)
+        QTest.qWait(50)
+        app.openShow(key)
+        app._publish_views([dict(v, displayTitle="Длинное название сериала " * 6) for v in app._all_views])
+        self.assertEqual(app.librarySize, 1)
+        app.goBack()
+        QTest.qWait(50)
+        self.find("objectName", "bookmark-" + key)
+        self.find("text", "Длинное название сериала " * 6)
+        app.navigate("library")
+        QTest.qWait(50)
+        self.assertFalse(any(i.objectName().startswith("backlog-priority-") for i in walk(self.window.contentItem())))
+
     def test_installed_version_on_status_page(self):
         from config import APP_VERSION
         self.app.navigate("status")

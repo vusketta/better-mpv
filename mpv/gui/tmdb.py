@@ -1172,31 +1172,31 @@ class MetadataService:
                 return tmdb_id
         return 0
 
-    def episode_rating(self, show: dict[str, Any], season: Any, episode: Any) -> dict[str, Any] | None:
-        """Оценка эпизода из кэша TMDB: {"rating": 8.4, "votes": 1200} или None."""
-        if not isinstance(show, dict):
-            return None
-        key = self.cache_key(show)
-        if not key:
-            return None
-        if isinstance(season, bool) or isinstance(episode, bool):
-            return None
-        season_number = parse_int(season, -1)
-        episode_number = parse_int(episode, 0)
-        if season_number < 0 or episode_number <= 0:
-            return None
+    def _season_records(self, key: str, show: dict, season: int) -> dict:
+        if not key or season < 0:
+            return {}
         with self._lock:
-            item = self._rating_season_for_show_locked(key, show, season_number)
+            item = self._rating_season_for_show_locked(key, show, season)
             episodes = item.get("episodes") if isinstance(item, dict) else None
-            raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
-            if not isinstance(raw, dict):
-                return None
-            rating = parse_float(raw.get("rating"), -1.0)
-            votes = max(0, parse_int(raw.get("votes"), 0))
-            source = str(raw.get("source") or "TMDB")
+            # Writers replace the whole season. Never modify a published episode map.
+            return episodes if isinstance(episodes, dict) else {}
+
+    def _episode_record(self, show, season, episode):
+        if not isinstance(show, dict) or isinstance(season, bool) or isinstance(episode, bool):
+            return {}
+        number = parse_int(episode, 0)
+        if number <= 0:
+            return {}
+        raw = self._season_records(self.cache_key(show), show, parse_int(season, -1)).get(str(number))
+        return raw if isinstance(raw, dict) else {}
+
+    @staticmethod
+    def _rating(raw):
+        rating = parse_float(raw.get("rating"), -1.0)
         if not (0 < rating <= 10):
             return None
-        return {"rating": round(rating, 1), "votes": votes, "source": source}
+        return {"rating": round(rating, 1), "votes": max(0, parse_int(raw.get("votes"), 0)),
+                "source": str(raw.get("source") or "TMDB")}
 
     def episode_season_snapshot(self, show: dict[str, Any], season: int) -> dict[str, Any]:
         """Cached episode facts, without I/O, titles or still images."""
@@ -1229,48 +1229,37 @@ class MetadataService:
                 result["roster"] = {str(number): series_status.air_date(day) for number, day in roster.items()}
             return result
 
-    def episode_title(self, show: dict[str, Any], season: Any, episode: Any) -> str:
-        """Название эпизода из кэша TMDB/OMDb (без сетевых запросов)."""
-        if not isinstance(show, dict):
-            return ""
-        key = self.cache_key(show)
-        if not key:
-            return ""
-        if isinstance(season, bool) or isinstance(episode, bool):
-            return ""
-        season_number = parse_int(season, -1)
-        episode_number = parse_int(episode, 0)
-        if season_number < 0 or episode_number <= 0:
-            return ""
-        with self._lock:
-            item = self._rating_season_for_show_locked(key, show, season_number)
-            episodes = item.get("episodes") if isinstance(item, dict) else None
-            raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
-            title = raw.get("title") if isinstance(raw, dict) else ""
-        return _clean_title(title)
-
-    def still_file(self, show: dict[str, Any], season: Any, episode: Any) -> Path | None:
-        """Файл миниатюры (кадра) эпизода из кэша TMDB, если он уже скачан."""
-        if not isinstance(show, dict):
-            return None
-        key = self.cache_key(show)
-        if not key:
-            return None
-        if isinstance(season, bool) or isinstance(episode, bool):
-            return None
-        season_number = parse_int(season, -1)
-        episode_number = parse_int(episode, 0)
-        if season_number < 0 or episode_number <= 0:
-            return None
-        with self._lock:
-            item = self._rating_season_for_show_locked(key, show, season_number)
-            episodes = item.get("episodes") if isinstance(item, dict) else None
-            raw = episodes.get(str(episode_number)) if isinstance(episodes, dict) else None
-            filename = os.path.basename(str(raw.get("still") or "")) if isinstance(raw, dict) else ""
+    def _still_path(self, raw):
+        filename = os.path.basename(str(raw.get("still") or ""))
         if not filename or "\x00" in filename:
             return None
-        path = self.image_dir / filename
-        return path if path.is_file() else None
+        return self.image_dir / filename
+
+    def episode_rating(self, show: dict[str, Any], season: Any, episode: Any) -> dict[str, Any] | None:
+        return self._rating(self._episode_record(show, season, episode))
+
+    def episode_title(self, show: dict[str, Any], season: Any, episode: Any) -> str:
+        return _clean_title(self._episode_record(show, season, episode).get("title"))
+
+    def still_file(self, show: dict[str, Any], season: Any, episode: Any) -> Path | None:
+        path = self._still_path(self._episode_record(show, season, episode))
+        return path if path and path.is_file() else None
+
+    def episode_lookup(self, show):
+        """One short-lived lookup per show build, with one lock acquisition per season."""
+        key = self.cache_key(show)
+        seasons = {}
+
+        def lookup(season, number):
+            if season not in seasons:
+                seasons[season] = self._season_records(key, show, season)
+            raw = seasons[season].get(str(number)) if number > 0 else None
+            if not isinstance(raw, dict):
+                return None
+            # The view model validates the file when converting it to a local URL.
+            return self._rating(raw), _clean_title(raw.get("title")), self._still_path(raw)
+
+        return lookup
 
     @staticmethod
     def _local_episode_map(show: dict[str, Any]) -> dict[int, list[int]]:

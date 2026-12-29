@@ -11,13 +11,13 @@ Rectangle {
 
     radius: imageRadius
     clip: imageRadius > 0
-    color: app.theme.colors.panelAlt
+    color: win.themeColors.panelAlt
 
     Text {
         visible: box.showTitle && photo.status !== Image.Ready && box.title.length > 0
         width: Math.max(0, parent.width - 28)
         anchors.centerIn: parent
-        color: app.theme.colors.ink
+        color: win.themeColors.ink
         font.family: T.display
         font.pixelSize: Math.min(24, Math.max(15, width / 9))
         textFormat: Text.PlainText

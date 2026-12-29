@@ -33,7 +33,7 @@ Rectangle {
     readonly property int baseHeight: detail ? 368 : Math.max(352, Math.min(430, width * 0.40))
 
     radius: root.detail ? T.radiusLg : 0
-    color: app.theme.colors.panel
+    color: win.themeColors.panel
     clip: true
     // Высота следует за содержимым: на узком окне описание и кнопки могут занять больше строк.
     implicitHeight: Math.max(baseHeight, contentCol.implicitHeight + 46)
@@ -67,9 +67,9 @@ Rectangle {
         anchors.fill: parent
         gradient: Gradient {
             orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: T.alpha(app.theme.colors.bg, 0.16) }
-            GradientStop { position: 0.31; color: T.alpha(app.theme.colors.bg, 0.68) }
-            GradientStop { position: 1; color: T.alpha(app.theme.colors.bg, 0.88) }
+            GradientStop { position: 0; color: T.alpha(win.themeColors.bg, 0.16) }
+            GradientStop { position: 0.31; color: T.alpha(win.themeColors.bg, 0.68) }
+            GradientStop { position: 1; color: T.alpha(win.themeColors.bg, 0.88) }
         }
     }
     Rectangle {
@@ -77,19 +77,19 @@ Rectangle {
         anchors.fill: parent
         gradient: Gradient {
             orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, 1.0) }
-            GradientStop { position: 0.45; color: T.alpha(app.theme.colors.bg, 0.90) }
-            GradientStop { position: 0.64; color: T.alpha(app.theme.colors.bg, 0.71) }
-            GradientStop { position: 0.81; color: T.alpha(app.theme.colors.bg, 0.13) }
-            GradientStop { position: 1.0; color: T.alpha(app.theme.colors.bg, 0.03) }
+            GradientStop { position: 0.0; color: T.alpha(win.themeColors.bg, 1.0) }
+            GradientStop { position: 0.45; color: T.alpha(win.themeColors.bg, 0.90) }
+            GradientStop { position: 0.64; color: T.alpha(win.themeColors.bg, 0.71) }
+            GradientStop { position: 0.81; color: T.alpha(win.themeColors.bg, 0.13) }
+            GradientStop { position: 1.0; color: T.alpha(win.themeColors.bg, 0.03) }
         }
     }
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.0; color: T.alpha(app.theme.colors.bg, root.detail ? 0.22 : 0.10) }
-            GradientStop { position: 0.55; color: T.alpha(app.theme.colors.bg, 0.0) }
-            GradientStop { position: 1.0; color: T.alpha(app.theme.colors.bg, 1.0) }
+            GradientStop { position: 0.0; color: T.alpha(win.themeColors.bg, root.detail ? 0.22 : 0.10) }
+            GradientStop { position: 0.55; color: T.alpha(win.themeColors.bg, 0.0) }
+            GradientStop { position: 1.0; color: T.alpha(win.themeColors.bg, 1.0) }
         }
     }
 
@@ -124,7 +124,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.maximumWidth: root.detail ? root.detailInfoWidth : Math.min(root.width * 0.53, 740)
                 text: root.kickerText().toUpperCase()
-                color: app.theme.colors.accent
+                color: win.themeColors.accent
                 font.family: T.family
                 font.pixelSize: 14
                 font.weight: Font.DemiBold
@@ -140,7 +140,7 @@ Rectangle {
                 Layout.topMargin: 10
                 objectName: 'show-title'
                 text: root.title
-                color: app.theme.colors.ink
+                color: win.themeColors.ink
                 font.family: T.family
                 font.pixelSize: root.detail && root.width < 760 ? 32 : root.width < 950 ? 38 : 52
                 font.weight: Font.Bold
@@ -169,32 +169,32 @@ Rectangle {
                     text: root.show && root.show.offline
                         ? (app.translations['Папка недоступна'] || 'Папка недоступна')
                         : (app.translations['Нет на диске'] || 'Нет на диске')
-                    ink: app.theme.colors.danger
+                    ink: win.themeColors.danger
                 }
                 Tag {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !!(root.show && root.show.hasRating)
                     glyph: 'star'
                     text: root.show ? String(root.show.ratingText || '') : ''
-                    ink: app.theme.colors.gold
+                    ink: win.themeColors.gold
                 }
                 Tag {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !!(root.show && root.show.hasYear)
                     text: root.show ? String(root.show.yearText || '') : ''
-                    ink: app.theme.colors.ink
+                    ink: win.themeColors.ink
                 }
                 Tag {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !!(root.show && root.show.genresText && root.show.genresText.length > 0)
                     text: root.show ? String(root.show.genresText || '') : ''
-                    ink: app.theme.colors.ink
+                    ink: win.themeColors.ink
                 }
                 Tag {
                     width: Math.min(implicitWidth, parent.width)
                     visible: !(root.show && root.show.kind === "movie") && !(root.show && root.show.manual) && !(root.show && root.show.genresText && root.show.genresText.length > 0)
                     text: root.show ? String(root.show.episodeCountText || '') : ''
-                    ink: app.theme.colors.ink
+                    ink: win.themeColors.ink
                 }
             }
 
@@ -211,7 +211,7 @@ Rectangle {
                     if (app.metaFetching && !root.show.metaAvailable) return (app.translations['Загружаем описание и постер…'] || 'Загружаем описание и постер…')
                     return ''
                 }
-                color: app.theme.colors.ink2
+                color: win.themeColors.ink2
                 font.family: T.family
                 font.pixelSize: 16
                 lineHeight: 1.28
@@ -235,12 +235,12 @@ Rectangle {
                     ProgressLine {
                         Layout.fillWidth: true
                         fraction: root.pr ? Number(root.pr.percentBar || 0) / 100.0 : 0
-                        fillColor: root.pr && root.pr.barGreen ? app.theme.colors.green : app.theme.colors.accent
+                        fillColor: root.pr && root.pr.barGreen ? win.themeColors.green : win.themeColors.accent
                     }
                     Text {
                         textFormat: Text.PlainText
                         text: root.pr ? root.cap(root.pr.remainingLabel || '') : ''
-                        color: root.pr && root.pr.barGreen ? app.theme.colors.green : app.theme.colors.ink
+                        color: root.pr && root.pr.barGreen ? win.themeColors.green : win.themeColors.ink
                         font.family: T.family
                         font.pixelSize: 14
                         font.weight: Font.DemiBold
@@ -251,7 +251,7 @@ Rectangle {
                     Layout.fillWidth: true
                     visible: text.length > 0
                     text: root.pr ? String(root.pr.caption || '') : ''
-                    color: app.theme.colors.muted
+                    color: win.themeColors.muted
                     font.family: T.family
                     font.pixelSize: 13
                     elide: Text.ElideRight

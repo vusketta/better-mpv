@@ -9,7 +9,7 @@ Button {
     property bool spinning: false
     property bool flatStyle: false
     property bool alignStart: false
-    property color ink: primary ? app.theme.colors.accentInk : checked ? app.theme.colors.accent : app.theme.colors.ink
+    property color ink: primary ? win.themeColors.accentInk : checked ? win.themeColors.accent : win.themeColors.ink
     property int rounding: T.radius
 
     implicitHeight: 44
@@ -26,13 +26,13 @@ Button {
     background: Rectangle {
         radius: ctl.rounding
         border.width: ctl.visualFocus ? 2 : 1
-        border.color: ctl.visualFocus ? app.theme.colors.ink : ctl.checked ? app.theme.colors.selectedBorder : T.transparent
+        border.color: ctl.visualFocus ? win.themeColors.ink : ctl.checked ? win.themeColors.selectedBorder : T.transparent
         color: {
-            if (ctl.down) return ctl.primary ? app.theme.colors.accentHover : app.theme.colors.hover
-            if (ctl.primary) return ctl.hovered ? app.theme.colors.accentHover : app.theme.colors.accent
-            if (ctl.checked) return app.theme.colors.selected
-            if (ctl.hovered) return ctl.flatStyle ? app.theme.colors.hover : app.theme.colors.raisedHover
-            return ctl.flatStyle ? T.transparent : app.theme.colors.raised
+            if (ctl.down) return ctl.primary ? win.themeColors.accentHover : win.themeColors.hover
+            if (ctl.primary) return ctl.hovered ? win.themeColors.accentHover : win.themeColors.accent
+            if (ctl.checked) return win.themeColors.selected
+            if (ctl.hovered) return ctl.flatStyle ? win.themeColors.hover : win.themeColors.raisedHover
+            return ctl.flatStyle ? T.transparent : win.themeColors.raised
         }
         Behavior on color { ColorAnimation { duration: T.speed } }
     }

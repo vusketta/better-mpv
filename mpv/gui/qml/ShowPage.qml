@@ -19,6 +19,21 @@ ListView {
     property string syncedShowId: ''
     property string expandedCalendarId: ''
     property var watchCounts: ({ total: 0, episodes: {} })
+    property bool initialized: false
+
+    // At most one modal editor is needed. Keep it until another editor replaces it
+    // or the page goes away, including while its close handler is running.
+    Loader { id: editor }
+    function dialog(component) {
+        editor.sourceComponent = component
+        return editor.item
+    }
+    Component { id: groups; Collections { showKey: page.show.id || '' } }
+    Component { id: meta; MetadataDialog { showKey: page.show.id || '' } }
+    Component { id: manualDialog; ManualEntryDialog {} }
+    Component { id: removal; RemoveMovies {} }
+    Component { id: downloadDialog; DownloadLinkDialog {} }
+    Component { id: showRating; RatingDialog {} }
 
     function refreshWatchCounts() {
         watchCounts = show.id ? app.completedWatches(show.id) : ({ total: 0, episodes: {} })
@@ -71,8 +86,10 @@ ListView {
     Component.onCompleted: {
         syncSeason(true)
         refreshWatchCounts()
+        initialized = true
     }
     onShowChanged: {
+        if (!initialized) return
         Qt.callLater(syncSeason, false)
         refreshWatchCounts()
     }
@@ -140,7 +157,7 @@ ListView {
                         width: Math.min(implicitWidth, parent.width)
                         visible: app.features.collections
                         text: page.tr('Коллекции'); glyph: 'collections_bookmark'
-                        onClicked: groups.open()
+                        onClicked: page.dialog(groups).open()
                     },
                     MarkButton {
                         width: Math.min(implicitWidth, parent.width)
@@ -170,7 +187,7 @@ ListView {
                         objectName: 'show-my-rating'
                         glyph: 'star'
                         text: page.tr('Моя оценка') + (app.myRatings[page.show.id] ? ': ' + app.myRatings[page.show.id] + '/10' : '')
-                        onClicked: showRating.ask(page.show.id, page.show.displayTitle)
+                        onClicked: page.dialog(showRating).ask(page.show.id, page.show.displayTitle)
                     }
                 ]
             }
@@ -183,7 +200,7 @@ ListView {
                 showId: page.show.id || ''
                 overview: page.show
                 spoilerRevision: app.spoilerRevision
-                onMetadataRequested: meta.openFor()
+                onMetadataRequested: page.dialog(meta).openFor()
             }
         }
 
@@ -231,7 +248,7 @@ ListView {
             repeat: false
             onTriggered: {
                 if (app.page === 'show' && showKey && page.show.id === showKey)
-                    meta.openFor()
+                    page.dialog(meta).openFor()
             }
         }
 
@@ -241,7 +258,7 @@ ListView {
             text: (page.movie ? page.tr('Досмотрено до конца: ') : page.tr('Завершённых сеансов: ')) +
                   String(page.watchCounts.total || 0)
             glyph: 'check_circle'
-            ink: app.theme.colors.green
+            ink: win.themeColors.green
             Accessible.name: text
             HoverHandler { id: watchCountHover }
             ToolTip.visible: visible && watchCountHover.hovered
@@ -290,19 +307,19 @@ ListView {
                         width: Math.min(implicitWidth, parent.width)
                         glyph: 'edit'
                         text: page.tr('Ссылка для скачивания')
-                        onClicked: downloadDialog.openFor(page.show.id)
+                        onClicked: page.dialog(downloadDialog).openFor(page.show.id)
                     }
                     UiButton {
                         visible: !page.show.manual
                         glyph: 'edit'
                         text: page.tr('Метаданные')
-                        onClicked: meta.openFor()
+                        onClicked: page.dialog(meta).openFor()
                     }
                     UiButton {
                         visible: !!page.show.manual
                         glyph: 'edit'
                         text: page.tr('Изменить')
-                        onClicked: manualDialog.openFor(page.show.id)
+                        onClicked: page.dialog(manualDialog).openFor(page.show.id)
                     }
                     UiButton {
                         objectName: 'toggle-release-details'
@@ -320,17 +337,11 @@ ListView {
                         glyph: 'delete_outline'
                         text: page.tr('Убрать из библиотеки')
                         ink: app.theme.colors.danger
-                        onClicked: removal.ask([{ id: page.show.id, title: page.show.displayTitle || page.show.title || '' }])
+                        onClicked: page.dialog(removal).ask([{ id: page.show.id, title: page.show.displayTitle || page.show.title || '' }])
                     }
                 }
             }
         }
-        Collections { id: groups; showKey: page.show.id || '' }
-        MetadataDialog { id: meta; showKey: page.show.id || '' }
-        ManualEntryDialog { id: manualDialog }
-        RemoveMovies { id: removal }
-        DownloadLinkDialog { id: downloadDialog }
-        RatingDialog { id: showRating }
 
         ReleasePanel {
             id: releaseDetails
@@ -384,7 +395,7 @@ ListView {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         text: page.tr('В этом сезоне нет серий.')
-        color: app.theme.colors.muted
+        color: win.themeColors.muted
         font.family: T.family
         font.pixelSize: 15
     }
