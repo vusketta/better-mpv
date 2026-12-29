@@ -143,6 +143,9 @@ ENGLISH = {
     "Включите онлайн-метаданные": "Enable online metadata",
     "Проверьте токен TMDB и подключение к сети": "Check your TMDB token and connection",
 
+    "Заставки и спойлеры": "Intros and spoilers",
+    "Сначала включите продолжение с места остановки.": "Enable resume playback first.",
+    "Для проверки включите хотя бы один тип уведомлений ниже.": "Enable at least one notification type below to run a test.",
     "Серии и продолжение просмотра": "Episodes and resume playback",
     "Тёплая бумага, синяя типографская краска и крупный Oswald в духе киноплаката": "Warm paper, blue ink and bold Oswald lettering inspired by movie posters",
     "Нейтральные поверхности и индиго-акцент в духе VSCode, Discord и IntelliJ": "Neutral surfaces with indigo accents inspired by VS Code, Discord and IntelliJ",

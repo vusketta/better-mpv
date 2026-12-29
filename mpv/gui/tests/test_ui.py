@@ -309,6 +309,28 @@ class WindowTests(WindowTests):
         self.assertEqual(len(names), len(app.theme.themes))
         self.assertIn("theme-midnight", names)
 
+    def test_settings_backup_keyboard_and_resume_hint(self):
+        self.window.resize(1020, 700)
+        QTest.qWait(70)
+        self.click(self.find("section", "settings"))
+        self.click(self.find("objectName", "setting-resume"))
+        rewind = self.find("objectName", "setting-rewind")
+        self.assertFalse(rewind.isEnabled())
+        self.assertIn("Сначала включите", rewind.property("hint"))
+        self.click(self.find("objectName", "settings-tab-1"))
+        options = self.find("objectName", "settings-options")
+        progress = self.find("objectName", "setting-progress")
+        progress.forceActiveFocus(Qt.TabFocusReason)
+        for key, name in [(Qt.Key_Down, "exportButton"), (Qt.Key_Tab, "restoreButton"),
+                          (Qt.Key_Up, "setting-progress")]:
+            QTest.keyClick(self.window, key)
+            QTest.qWait(50)
+            item = self.window.activeFocusItem()
+            self.assertEqual(item.objectName(), name)
+            rect = item.mapRectToItem(options, item.boundingRect())
+            self.assertGreaterEqual(rect.top(), -1)
+            self.assertLessEqual(rect.bottom(), options.height() + 1)
+
     def test_settings_keyboard_focus_and_scaling(self):
         import i18n
         self.addCleanup(i18n.set_language, "ru")

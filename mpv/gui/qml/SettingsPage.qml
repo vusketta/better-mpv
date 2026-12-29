@@ -9,6 +9,7 @@ ColumnLayout {
     property int tab: 0
     readonly property var groups: ({
         autoplay: page.tr('Серии и продолжение просмотра'), tracks: page.tr('Звук и субтитры'),
+        intro: page.tr('Заставки и спойлеры'),
         autoScan: page.tr('Библиотека и метаданные'), record: page.tr('История и прогресс'),
         continuePage: page.tr('Разделы меню'), filters: page.tr('Библиотека и подборки'),
         shortcuts: page.tr('Управление плеером')
@@ -19,7 +20,7 @@ ColumnLayout {
     }
     property string pendingBackup: ''
     property string backupSummary: ''
-    spacing: 16
+    spacing: 10
     readonly property string lang: app.languageId
     function tr(source) { return app.translations[source] || source }
     readonly property var sections: {
@@ -86,7 +87,7 @@ ColumnLayout {
             }
         }
         Item { Layout.fillWidth: true }
-        UiButton { visible: page.tab === 0; objectName: 'subtitle-style'; glyph: 'subtitles'; text: page.tr('Стиль субтитров'); onClicked: editor.open() }
+        UiButton { visible: page.tab === 0; objectName: 'subtitle-style'; implicitHeight: 36; glyph: 'subtitles'; text: page.tr('Стиль субтитров'); onClicked: editor.open() }
     }
     RowLayout {
         spacing: 8
@@ -97,6 +98,8 @@ ColumnLayout {
                 required property int index
                 objectName: 'settings-tab-' + index
                 text: page.tr(['Воспроизведение', 'Данные', 'Интерфейс', 'Оформление', 'Уведомления'][index])
+                implicitHeight: 38
+                flatStyle: true
                 checked: page.tab === index
                 Accessible.role: Accessible.PageTab
                 Accessible.selected: checked
@@ -113,39 +116,6 @@ ColumnLayout {
             }
         }
         Item { Layout.fillWidth: true }
-    }
-    Rectangle {
-        visible: page.tab === 1
-        Layout.fillWidth: true
-        Layout.preferredHeight: backupCol.implicitHeight + 32
-        radius: T.radius
-        color: app.theme.colors.panel
-        border.color: app.theme.colors.raised
-        ColumnLayout {
-            id: backupCol
-            anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: 18; anchors.rightMargin: 18
-            spacing: 10
-            Text {
-                text: (app.translations['Резервная копия'] || 'Резервная копия')
-                color: app.theme.colors.ink
-                font.family: T.family; font.pixelSize: 17; font.bold: true
-            }
-            Text {
-                Layout.fillWidth: true
-                text: (app.translations['Настройки, коллекции, отметки и история в локальном JSON-файле. Видеофайлы, кэш метаданных и ключи API не копируются.'] || 'Настройки, коллекции, отметки и история в локальном JSON-файле. Видеофайлы, кэш метаданных и ключи API не копируются.')
-                color: app.theme.colors.muted
-                font.family: T.family; font.pixelSize: 13
-                wrapMode: Text.Wrap
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                UiButton { glyph: 'storage'; text: (app.translations['Экспортировать копию'] || 'Экспортировать копию'); onClicked: exportPicker.open() }
-                UiButton { glyph: 'history'; text: (app.translations['Восстановить из копии'] || 'Восстановить из копии'); onClicked: importPicker.open() }
-                Item { Layout.fillWidth: true }
-            }
-        }
     }
     RowLayout {
         visible: page.tab === 1
@@ -189,11 +159,13 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: page.tr('Уведомления Windows работают, пока открыт центр BetterMPV, в том числе в свёрнутом окне.')
+            text: page.tr('Уведомления Windows работают, пока открыт центр BetterMPV, в том числе в свёрнутом окне.') +
+                  (notificationTest.enabled ? '' : ' ' + page.tr('Для проверки включите хотя бы один тип уведомлений ниже.'))
             color: app.theme.colors.ink2
             font.family: T.family; font.pixelSize: 15
         }
         UiButton {
+            id: notificationTest
             objectName: 'testNotification'
             text: page.tr('Проверить уведомления')
             enabled: app.features.notifyRelease || app.features.notifyMove || app.features.notifyFile
@@ -208,12 +180,13 @@ ColumnLayout {
                 if (model[index][0] !== 'rewind' || app.features.resume) {
                     currentIndex = index
                     positionViewAtIndex(index, ListView.Contain)
-                    if (currentItem) currentItem.forceActiveFocus(Qt.TabFocusReason)
+                    if (currentItem) currentItem.control.forceActiveFocus(Qt.TabFocusReason)
                     return
                 }
                 index += step
             }
             if (index < 0) page.selectTab(page.tab)
+            else if (page.tab === 1) footerItem.focusExport()
         }
         visible: page.tab !== 3
         Layout.fillWidth: true; Layout.fillHeight: true; clip: true
@@ -222,77 +195,141 @@ ColumnLayout {
         ScrollBar.vertical: ScrollBar {}
         bottomMargin: 20; spacing: 3
         onModelChanged: positionViewAtBeginning()
-        delegate: Button {
-            id: row
-            required property int index
-            objectName: 'setting-' + key
-            focusPolicy: Qt.StrongFocus
-            Keys.onUpPressed: list.focusRow(index - 1, -1)
-            Keys.onDownPressed: list.focusRow(index + 1, 1)
-            Keys.onReturnPressed: click()
-            Keys.onEnterPressed: click()
-            onActiveFocusChanged: if (activeFocus) {
-                list.currentIndex = index
-                list.positionViewAtIndex(index, ListView.Contain)
+        footer: ColumnLayout {
+            function focusExport() { exportButton.forceActiveFocus(Qt.TabFocusReason) }
+            visible: page.tab === 1
+            width: list.width - 12
+            height: visible ? implicitHeight : 0
+            spacing: 8
+            Item { implicitHeight: 4 }
+            Text {
+                text: (app.translations['Резервная копия'] || 'Резервная копия')
+                color: app.theme.colors.ink
+                font.family: T.family; font.pixelSize: 16; font.weight: Font.DemiBold
             }
-            required property var modelData
-            readonly property string key: modelData[0]
-            readonly property bool on: key === 'autoplay' ? app.autoplay :
-                key === 'rewind' ? app.rewindSeconds > 0 : !!app.features[key]
-            width: list.width - 12; height: Math.max(62, contentItem.implicitHeight + 18)
-            padding: 0; hoverEnabled: true
-            enabled: key !== 'rewind' || app.features.resume
-            opacity: enabled ? 1 : .45
-            Accessible.name: modelData[1]
-            Accessible.description: modelData[2]
-            Accessible.role: Accessible.CheckBox
-            Accessible.checked: on
-            onClicked: {
-                if (key === 'autoplay') app.setAutoplay(!on)
-                else if (key === 'rewind') app.setRewind(on ? 0 : 7)
-                else app.setFeature(key, !on)
+            Text {
+                Layout.fillWidth: true
+                text: (app.translations['Настройки, коллекции, отметки и история в локальном JSON-файле. Видеофайлы, кэш метаданных и ключи API не копируются.'] || 'Настройки, коллекции, отметки и история в локальном JSON-файле. Видеофайлы, кэш метаданных и ключи API не копируются.')
+                color: app.theme.colors.muted
+                font.family: T.family; font.pixelSize: 14
+                wrapMode: Text.Wrap
             }
-            background: Rectangle {
-                radius: 12; color: row.hovered ? app.theme.colors.raised : app.theme.colors.panelAlt
-                border.color: row.visualFocus ? app.theme.colors.accent : 'transparent'
-            }
-            contentItem: RowLayout {
-                spacing: 14
-                ColumnLayout {
-                    Layout.leftMargin: 20; Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 4
-                    Text {
-                        visible: !!page.groups[row.key]
-                        text: page.groups[row.key] || ''
-                        color: app.theme.colors.accent; font.family: T.family
-                        font.pixelSize: 13; font.weight: Font.DemiBold
-                    }
-                    Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: row.modelData[1]; color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 16; font.weight: Font.DemiBold }
-                    Text {
-                        Layout.fillWidth: true; wrapMode: Text.Wrap
-                        text: row.modelData[2]; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 14
-                    }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                UiButton {
+                    id: exportButton
+                    objectName: 'exportButton'
+                    glyph: 'storage'
+                    text: page.tr('Экспортировать копию')
+                    onActiveFocusChanged: if (activeFocus) list.positionViewAtEnd()
+                    Keys.onUpPressed: list.focusRow(list.count - 1, -1)
+                    onClicked: exportPicker.open()
                 }
-                Row {
-                    visible: row.key === 'rewind'
-                    spacing: 3
-                    Repeater {
-                        model: row.key === 'rewind' ? [5,7,10,15] : []
-                        UiButton {
-                            required property int modelData
-                            implicitWidth: 60; implicitHeight: 34; text: modelData + (app.translations[' с'] || ' с')
-                            checked: app.rewindSeconds === modelData
-                            onClicked: app.setRewind(modelData)
+                UiButton {
+                    id: restoreButton
+                    objectName: 'restoreButton'
+                    glyph: 'history'
+                    text: page.tr('Восстановить из копии')
+                    onActiveFocusChanged: if (activeFocus) list.positionViewAtEnd()
+                    Keys.onUpPressed: list.focusRow(list.count - 1, -1)
+                    onClicked: importPicker.open()
+                }
+                Item { Layout.fillWidth: true }
+            }
+        }
+        delegate: FocusScope {
+            id: entry
+            required property int index
+            required property var modelData
+            readonly property alias control: row
+            width: list.width - 12
+            height: row.y + row.height
+            Text {
+                id: heading
+                visible: !!text
+                width: parent.width
+                text: page.groups[entry.modelData[0]] || ''
+                topPadding: entry.index ? 10 : 0
+                bottomPadding: 6
+                leftPadding: 2
+                wrapMode: Text.Wrap
+                color: app.theme.colors.accent
+                font.family: T.family
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+            }
+            Button {
+                id: row
+                y: heading.visible ? heading.height : 0
+                focus: true
+                readonly property int index: entry.index
+                objectName: 'setting-' + key
+                focusPolicy: Qt.StrongFocus
+                Keys.onUpPressed: list.focusRow(index - 1, -1)
+                Keys.onDownPressed: list.focusRow(index + 1, 1)
+                Keys.onReturnPressed: click()
+                Keys.onEnterPressed: click()
+                onActiveFocusChanged: if (activeFocus) {
+                    list.currentIndex = index
+                    list.positionViewAtIndex(index, ListView.Contain)
+                }
+                readonly property var modelData: entry.modelData
+                readonly property string key: modelData[0]
+                readonly property bool on: key === 'autoplay' ? app.autoplay :
+                    key === 'rewind' ? app.rewindSeconds > 0 : !!app.features[key]
+                width: entry.width; height: Math.max(58, contentItem.implicitHeight + 14)
+                padding: 0; hoverEnabled: true
+                enabled: key !== 'rewind' || app.features.resume
+                opacity: enabled ? 1 : .75
+                Accessible.name: modelData[1]
+                readonly property string hint: enabled ? modelData[2] :
+                    page.tr('Сначала включите продолжение с места остановки.')
+                Accessible.description: hint
+                Accessible.role: Accessible.CheckBox
+                Accessible.checked: on
+                onClicked: {
+                    if (key === 'autoplay') app.setAutoplay(!on)
+                    else if (key === 'rewind') app.setRewind(on ? 0 : 7)
+                    else app.setFeature(key, !on)
+                }
+                background: Rectangle {
+                    radius: T.radius; color: row.hovered ? app.theme.colors.raised : app.theme.colors.panelAlt
+                    border.width: 2
+                    border.color: row.visualFocus ? app.theme.colors.accent : 'transparent'
+                }
+                contentItem: RowLayout {
+                    spacing: 14
+                    ColumnLayout {
+                        Layout.leftMargin: 16; Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 4
+                        Text { Layout.fillWidth: true; wrapMode: Text.Wrap; text: row.modelData[1]; color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 16; font.weight: Font.DemiBold }
+                        Text {
+                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                            text: row.hint; color: app.theme.colors.muted; font.family: T.family; font.pixelSize: 14
                         }
                     }
-                }
-                Rectangle {
-                    Layout.rightMargin: 22
-                    width: 49; height: 28; radius: 14
-                    color: row.on ? app.theme.colors.green : app.theme.colors.raisedHover
+                    Row {
+                        visible: row.key === 'rewind'
+                        spacing: 3
+                        Repeater {
+                            model: row.key === 'rewind' ? [5,7,10,15] : []
+                            UiButton {
+                                required property int modelData
+                                implicitWidth: 60; implicitHeight: 34; text: modelData + (app.translations[' с'] || ' с')
+                                checked: app.rewindSeconds === modelData
+                                onClicked: app.setRewind(modelData)
+                            }
+                        }
+                    }
                     Rectangle {
-                        width: 20; height: 20; radius: 10
-                        y: 4; x: row.on ? 25 : 4
-                        color: row.on ? app.theme.colors.bg : app.theme.colors.ink2
+                        Layout.rightMargin: 16
+                        width: 49; height: 28; radius: 14
+                        color: row.on ? app.theme.colors.green : app.theme.colors.raisedHover
+                        Rectangle {
+                            width: 20; height: 20; radius: 10
+                            y: 4; x: row.on ? 25 : 4
+                            color: row.on ? app.theme.colors.bg : app.theme.colors.ink2
+                        }
                     }
                 }
             }
