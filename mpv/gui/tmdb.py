@@ -19,6 +19,7 @@ import urllib.request
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,9 @@ IMAGE_LIMIT = 12 * 1024 * 1024
 CACHE_BATCH_SIZE = 25
 CACHE_TTL = 30 * 24 * 3600
 RETRY_AFTER_FAILURE = 5 * 60
+CALENDAR_RETRY = 5 * 60
+CALENDAR_VERSION = 2
+MAX_CALENDAR_SEASONS = 4
 RATING_RETRY_AFTER_FAILURE = 30 * 60
 PROBE_TIMEOUT = 7.0
 UA = "better-mpv-control/1.0 (personal mpv control center)"
@@ -492,9 +496,34 @@ class MetadataService:
             return True
         updated = parse_float(entry.get("updated"), 0.0)
         series = not key.removeprefix("en:").startswith("movie:")
-        if series and (series_status.needs_upgrade(entry) or (series_status.ongoing(entry) and "schedule" not in entry)):
+        ongoing = series and series_status.ongoing(entry)
+        if series and series_status.needs_upgrade(entry):
             return True
-        ttl = 86400 if series and series_status.ongoing(entry) else CACHE_TTL
+        if ongoing:
+            age = now - updated
+            # A failed season endpoint is not a successful 24-hour schedule.
+            # Delay retries instead of hammering the provider on every scan.
+            if entry.get("schedule_error"):
+                if not 0 <= age < CALENDAR_RETRY:
+                    return True
+            elif entry.get("schedule_version") != CALENDAR_VERSION or "schedule" not in entry:
+                return True
+        ttl = 86400 if ongoing else CACHE_TTL
+        if ongoing:
+            today = datetime.fromtimestamp(now).date().isoformat()
+            next_air = series_status.air_date(entry.get("next_air_date"))
+            season_dates = entry.get("season_air_dates") or {}
+            schedule = entry.get("schedule") or {}
+            # Refresh promptly around expected broadcast dates even if TMDB
+            # has not populated its next_episode_to_air pointer.
+            airing_today = (any(series_status.air_date(day) == today for day in season_dates.values())
+                            if isinstance(season_dates, dict) else False)
+            if isinstance(schedule, dict):
+                airing_today |= any(isinstance(episodes, dict) and any(
+                    series_status.air_date(day) == today for day in episodes.values())
+                    for episodes in schedule.values())
+            if (next_air and next_air <= today) or airing_today:
+                ttl = 3600
         if not 0 <= now - updated <= ttl or entry.get("image_retry"):
             return True
         if entry.get("poster_file") and not self._image_exists(entry.get("poster_file"), images):
@@ -637,6 +666,16 @@ class MetadataService:
         with self._lock:
             entry = self._meta["shows"].get(key)
         return self._needs_show_refresh(show, key, entry, now, images)
+
+    def calendar_work_state(self, show):
+        """Current per-title metadata/schedule work, excluding episode ratings."""
+        key = self.cache_key(show)
+        with self._lock:
+            entry = self._meta["shows"].get(key)
+            entry = entry if isinstance(entry, dict) else {}
+            loading = key in self._queued or (self._epoch, key, self._binding_revision_locked(key)) in self._fetching
+            failed = bool(entry.get("schedule_error") or (key in self._failed and not entry.get("image_retry")))
+        return dict(loading=bool(loading), failed=failed)
 
     def revisions(self) -> tuple[int, dict[str, int]]:
         with self._lock:
@@ -1881,36 +1920,93 @@ class MetadataService:
                 if not complete:
                     result["search_titles_retry_at"] = int(time.time()) + 86400
             if series_status.ongoing(result) or series_status.ongoing(old):
+                result["season_air_dates"] = {
+                    str(item["season_number"]): day
+                    for item in (details.get("seasons") or [])
+                    if isinstance(item, dict) and series_status.number(item.get("season_number"))
+                    and (day := series_status.air_date(item.get("air_date")))
+                }
+                result["schedule_version"] = CALENDAR_VERSION
                 result["schedule"] = self._schedule(result, old, token, epoch, current)
         return result if current() else None
 
     def _schedule(self, meta, old, token, epoch, should_continue=None):
-        # Only the seasons around the current release, including a season boundary.
-        seasons = {meta.get("last_season"), meta.get("next_season")} - {None, 0}
-        if not seasons and meta.get("seasons"):
-            seasons.add(meta["seasons"])
+        # A new season can be announced before next_episode_to_air is set.
+        # Always include recent/announced season summaries around the current run.
+        last = series_status.number(meta.get("last_season"))
+        nxt = series_status.number(meta.get("next_season"))
+        declared = [n for n in (meta.get("season_numbers") or []) if series_status.number(n)]
+        today = datetime.now().date()
+        horizon = (today - timedelta(days=8)).isoformat()
+        announced = []
+        for key, day in (meta.get("season_air_dates") or {}).items():
+            if (isinstance(key, str) and key.isascii() and key.isdecimal() and len(key) <= 5
+                    and int(key) > 0 and series_status.air_date(day) >= horizon):
+                announced.append((day, int(key)))
+        seasons = list(dict.fromkeys(n for n in (last, nxt) if n))
+        for _, season in sorted(announced):
+            if season not in seasons:
+                seasons.append(season)
+        latest = max(declared, default=series_status.number(meta.get("seasons")))
+        if latest and (not seasons or latest > max(seasons)):
+            seasons.insert(min(2, len(seasons)), latest)
+        seasons = sorted(seasons[:MAX_CALENDAR_SEASONS])
+        previous = old.get("schedule") if isinstance(old.get("schedule"), dict) else {}
+        def old_episodes(season):
+            entries = previous.get(str(season))
+            return dict(entries) if isinstance(entries, dict) else {}
         if not seasons:
-            return old.get("schedule", {})
+            return dict(previous)
+        # Keep recently aired history when moving to the next season; do not
+        # keep old unverified future dates for seasons no longer declared.
         schedule = {}
-        for season in sorted(seasons):
+        oldest = (today - timedelta(days=90)).isoformat()
+        for key, episodes in previous.items():
+            if (isinstance(key, str) and key.isascii() and key.isdecimal() and len(key) <= 5
+                    and int(key) > 0 and int(key) not in seasons and int(key) < last
+                    and isinstance(episodes, dict)):
+                retained = {n: day for n, day in episodes.items()
+                            if oldest <= series_status.air_date(day) < today.isoformat()}
+                if retained:
+                    schedule[key] = retained
+        for season in seasons:
             if (epoch != self._epoch or not self._downloads
                     or (should_continue is not None and not should_continue())):
-                return old.get("schedule", {})
+                return dict(previous)
             url = f"{TMDB_BASE}/tv/{meta['tmdb_id']}/season/{season}"
             try:
                 data = http_json(url, {"Authorization": "Bearer " + token}, timeout=self.timeout)
             except ProviderError:
                 data = None
             episodes = data.get("episodes") if isinstance(data, dict) else None
-            if not isinstance(episodes, list):
+            if (not isinstance(episodes, list) or
+                    (isinstance(data, dict) and "season_number" in data and (
+                        type(data["season_number"]) is not int or data["season_number"] != season))):
                 meta["schedule_error"] = True
-                schedule[str(season)] = old.get("schedule", {}).get(str(season), {})
+                schedule[str(season)] = old_episodes(season)
                 continue
-            schedule[str(season)] = {
-                str(series_status.number(ep.get("episode_number"))): day
-                for ep in episodes if isinstance(ep, dict) and series_status.number(ep.get("episode_number"))
-                and (day := series_status.air_date(ep.get("air_date")))
-            }
+            # A valid null air_date is the provider retracting/not announcing a
+            # date; malformed entries instead mean the response was partial.
+            known, partial = {}, False
+            for ep in episodes:
+                if not isinstance(ep, dict) or not series_status.number(ep.get("episode_number")) or "air_date" not in ep:
+                    partial = True
+                    continue
+                number = str(ep["episode_number"])
+                day = series_status.air_date(ep.get("air_date"))
+                if ep["air_date"] not in (None, "") and not day:
+                    partial = True
+                    continue
+                known[number] = day
+            values = old_episodes(season) if partial else {}
+            if partial:
+                meta["schedule_error"] = True
+            for key, day in known.items():
+                if day:
+                    values[key] = day
+                else:
+                    values.pop(key, None)
+            schedule[str(season)] = values
         return schedule
 
     def ensure_show(self, show: dict[str, Any], force: bool = False, *, epoch: int | None = None) -> dict[str, Any] | None:

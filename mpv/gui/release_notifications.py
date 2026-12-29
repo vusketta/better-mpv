@@ -21,7 +21,7 @@ def compare_schedule(previous, rows, today, features):
     since = (today - timedelta(days=1)).isoformat()
     for row in rows:
         day = row["day"]
-        if not day or day < since or row.get("finished") or row.get("related"):
+        if not day or day < since or row.get("finished") or row.get("related") or row.get("seasonPremiere"):
             continue
         key = f'{row["showId"]}/{row["season"]}/{row["episode"]}'
         stamp = row.get("timestamp") or 0

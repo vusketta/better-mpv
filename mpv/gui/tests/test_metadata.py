@@ -44,6 +44,7 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(stale["schedule"], result["schedule"])
         result = stale
         self.assertFalse(service.needs_refresh(self.show))
+        self.assertTrue(service.needs_refresh(self.show, time.time() + tmdb.CALENDAR_RETRY + 1))
         self.assertTrue(service.needs_refresh(self.show, time.time() + 86401))
         with patch.object(service, "_fetch_details", return_value=None):
             self.assertEqual(service.ensure_show(self.show, force=True), result)

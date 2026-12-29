@@ -160,7 +160,7 @@ class AnimeTitleTests(unittest.TestCase):
         app = SimpleNamespace(_closing=False, features={"online":True}, animeIds=lambda:{84,85}, journal=journal)
         client = SimpleNamespace(app=app, generation=1, cache={"84":{"titles":{"english":EN}, "times":{}},
                                  "85":{"titles":{"english":"Unrelated"}, "times":{}}},
-                                 failed=set(), changed=Mock(), pump=lambda:None)
+                                 failed=set(), retry_at={}, attempts={}, changed=Mock(), statusChanged=Mock(), pump=lambda:None)
         anilist.Client.finish(client, (1,84,None,({}, "", {"romaji":"Hoshi no Niwa"}),0))
         result = journal.save.call_args.args[1]
         self.assertEqual(result["84"]["titles"], {"english":EN, "romaji":"Hoshi no Niwa"})

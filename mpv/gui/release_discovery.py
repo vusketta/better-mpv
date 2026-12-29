@@ -39,6 +39,7 @@ MAX_CACHE = 256
 FRESH = 6 * 3600
 MAX_STALE = 7 * 86400
 RETRY = 600
+ROUND_DELAY = 60
 
 
 def valid_id(value):
@@ -195,12 +196,13 @@ class Discovery(QObject):
     def _publish(self, seeds, excluded, missing):
         online = bool(self.app.features["online"])
         zone = QTimeZone.systemTimeZone()
+        now = time.time()
         state = dict(rows=related_rows(seeds, self.cache, excluded=excluded, zone=zone,
-                                       language=self.app.languageId),
+                                       language=self.app.languageId, now=now),
                      loading=online and (bool(self.pending) or self.active),
                      offline=not online, errors=["AniList"] if self.failed_until > time.monotonic() else [],
                      seeds=len(seeds), unbound=missing,
-                     remaining=sum(1 for media in seeds if media not in self.cache))
+                     remaining=sum(1 for media in seeds if not 0 <= now - self.cache.get(media, (0, ()))[0] < FRESH))
         if state != self.state:
             self.state = state
             self.changed.emit()
@@ -250,7 +252,11 @@ class Discovery(QObject):
             self.timer.start(250)
         elif not self.active and not self.pending and self.failed_until <= time.monotonic():
             monotonic = time.monotonic()
-            if self.failed_until or monotonic - self.round_started >= FRESH:
+            elapsed = monotonic - self.round_started
+            # A large marked library must not be stranded after its first
+            # 48-seed pass. Rotate bounded batches after a short cooldown.
+            if (self.failed_until or elapsed >= FRESH or
+                    len(self.requested) >= MAX_SEEDS and elapsed >= ROUND_DELAY):
                 self.requested.clear()
                 self.failed_until = 0
                 self.round_started = monotonic
@@ -289,7 +295,7 @@ class Discovery(QObject):
         serial = self.serial
 
         def worker():
-            values, error = {}, False
+            values, error_delay = {}, 0
             for index in range(0, len(ids), BATCH_SIZE):
                 if serial != self.serial:
                     break
@@ -297,13 +303,17 @@ class Discovery(QObject):
                 try:
                     response = fetch_relations(batch)
                     values.update(response)
-                    error |= set(response) != set(batch)
+                    if set(response) != set(batch):
+                        error_delay = max(error_delay, RETRY)
+                except anilist.RateLimited as exc:
+                    error_delay = max(error_delay, exc.retry_after)
+                    break
                 except Exception:
-                    # Do not flood AniList or fall back to recommendations on 429/network failure.
-                    error = True
+                    # No fallback to recommendations on provider failure.
+                    error_delay = max(error_delay, RETRY)
                     break
             try:
-                self.completed.emit((serial, values, error))
+                self.completed.emit((serial, values, error_delay))
             except RuntimeError:
                 pass
 
@@ -311,7 +321,7 @@ class Discovery(QObject):
 
     def finish(self, result):
         self.active = False
-        serial, values, error = result
+        serial, values, error_delay = result
         if serial == self.serial and self.opened and self.app.features["online"] and not self.app._closing:
             eligible, _, _ = self._context()
             now = time.time()
@@ -320,8 +330,8 @@ class Discovery(QObject):
                 obsolete = sorted(self.cache, key=lambda key: self.cache[key][0])
                 for key in obsolete[:len(self.cache) - MAX_CACHE]:
                     self.cache.pop(key)
-            if error:
-                self.failed_until = time.monotonic() + RETRY
+            if error_delay:
+                self.failed_until = time.monotonic() + error_delay
             elif values:
                 self.failed_until = 0
         if self.pending:

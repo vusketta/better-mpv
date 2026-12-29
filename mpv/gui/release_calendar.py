@@ -115,8 +115,10 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
         if not detail and not interest_reason(show, meta, options, view=views[key]):
             continue
         link = link_for(show, links)
-        active = status.ongoing(meta) or bool(link)
-        if not active and not meta.get("schedule"):
+        entry = (cache or {}).get(str(link["media"]), {}) if link else {}
+        entry = entry if isinstance(entry, dict) else {}
+        active = status.ongoing(meta) or bool(link and entry.get("status") not in ("FINISHED", "CANCELLED"))
+        if not active and not meta.get("schedule") and not link:
             continue
         view = views[key]
         dates = {}
@@ -138,12 +140,15 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
         precise = {}
         premiere_pair = None
         if link:
-            entry = (cache or {}).get(str(link["media"]), {})
             # A date-only provider announcement is not an aired timestamp.
             if link["first"] == 1 and (premiere := status.air_date(entry.get("premiere"))):
                 premiere_pair = link["season"], link["episode"]
                 dates[premiere_pair] = premiere
-            for number, stamp in entry.get("times", {}).items():
+            times = entry.get("times")
+            for number, stamp in (times.items() if isinstance(times, dict) else ()):
+                if (not isinstance(number, str) or not number.isascii() or not number.isdecimal()
+                        or len(number) > 5 or type(stamp) is not int or not 0 < stamp < 4102444800):
+                    continue
                 delta = int(number) - link["first"]
                 if delta < 0:
                     continue
@@ -159,7 +164,8 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
         base = dict(showId=key, title=view["displayTitle"], poster=view["posterUrl"],
                     kind=show["kind"], tmdbId=status.number(meta.get("tmdb_id")),
                     animeId=link["media"] if link else 0,
-                    stale=bool(meta.get("schedule_error") or (link and link["media"] in failed)))
+                    stale=bool(meta.get("schedule_error") or entry.get("partial") or
+                               (link and link["media"] in failed)))
         for pair, day in dates.items():
             target = local_pair(pair, link)
             # Absolute numbering can otherwise expose one file for two seasons.
@@ -181,10 +187,26 @@ def rows(shows, views, cached, preferences=None, *, links=None, cache=None, fail
             result.append(dict(base, day=day, season=pair[0], episode=pair[1], path=path,
                                animePremiere=announcement,
                                clock=clock, timestamp=stamp or 0, localSeason=target[0], localEpisode=target[1],
-                               aired=stamp <= now if stamp else bool(not announcement and last and pair <= last),
+                               aired=stamp <= now if stamp else bool(not announcement and last and pair <= last and day <= today),
                                finished=bool(progress.get("finished")),
                                started=bool((progress.get("position") or 0) > 0)))
-        upcoming = any(precise[pair] > now if pair in precise else
+        # TMDB's series details may know a season premiere before it lists
+        # any episode dates. Represent the real date without inventing E1.
+        season_announced = False
+        season_dates = meta.get("season_air_dates")
+        for raw, value in (season_dates.items() if isinstance(season_dates, dict) else ()):
+            if (not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal()
+                    or len(raw) > 5 or not int(raw)):
+                continue
+            season, day = int(raw), status.air_date(value)
+            if (not active or day < today or (last and season <= last[0]) or (season, 1) in dates
+                    or any(pair[0] == season and when == day for pair, when in dates.items())):
+                continue
+            result.append(dict(base, day=day, season=season, episode=0, localSeason=season,
+                               localEpisode=0, path="", clock="", timestamp=0, aired=False, started=False,
+                               finished=False, seasonPremiere=True))
+            season_announced = True
+        upcoming = season_announced or any(precise[pair] > now if pair in precise else
                        day >= today and (pair == premiere_pair or not last or pair > last)
                        for pair, day in dates.items())
         if active and not upcoming and meta.get("status") not in status.ENDED:
