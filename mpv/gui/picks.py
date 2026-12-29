@@ -10,11 +10,13 @@ import threading
 import time
 
 import card_links
-from tmdb import MissingPickToken, genre_key, pick_overview
+from tmdb import (MissingPickToken, genre_key, pick_overview, canonical_pick_genres,
+                  provider_genre_keys)
 
 BATCH = 8
 RECENT = 24
 MAX_DECKS = 9
+MAX_FILTER_SCOPES = 24
 RESERVOIR = 160
 MAX_FETCH = 2
 CURSOR_WAIT = 4.2
@@ -133,6 +135,19 @@ def choose_available(available, favorite, learned, recent, carry, skips, seed,
         oldest = sorted(deferred, key=lambda pair: pair[0])[:limit]
         cards = choose([r for _, r in oldest], favorite, learned, recent, set(), seed, limit)
     return cards
+
+
+def matches_genres(row, genres):
+    if not genres:
+        return True
+    labels = row.get("genres")
+    return (isinstance(labels, (list, tuple))
+            and any(genre_key(label) in genres for label in labels if isinstance(label, str)))
+
+
+def pick_scope(external, kind, genres=()):
+    keys = canonical_pick_genres(genres)
+    return (external, kind, keys) if keys else (external, kind)
 
 
 def movie_classification(row):
@@ -330,6 +345,7 @@ class Request:
     cache_epoch: int | None = None
     skipped: dict = field(default_factory=dict)
     limit: int = BATCH
+    genres: tuple = ()
 
 
 def seed_titles(req, salt):
@@ -387,6 +403,7 @@ class Engine:
         self.running = {}  # at most two online jobs and one local
         self.recent = defaultdict(lambda: deque(maxlen=RECENT))
         self.seen = defaultdict(set)
+        self.filter_scopes = OrderedDict()
         self.decks = OrderedDict()
         self.feedback_snapshot = (0, (), {})
         self.epoch = random.SystemRandom().getrandbits(64)
@@ -426,17 +443,33 @@ class Engine:
             if self.impressions:
                 self.impressions = pick_cache.Impressions(self.service)
 
-    def restart(self, external, kind):
-        with self.lock:
-            self.seen.pop((external, kind), None)
-            if self.impressions:
-                self.impressions.record((external, kind), (), reset=True)
-            if external:
-                self.decks = OrderedDict((k, v) for k, v in self.decks.items() if k[0] != kind)
+    def _touch_scope(self, group):
+        if len(group) == 2:
+            return
+        self.filter_scopes[group] = None
+        self.filter_scopes.move_to_end(group)
+        while len(self.filter_scopes) > MAX_FILTER_SCOPES:
+            old, _ = self.filter_scopes.popitem(last=False)
+            self.seen.pop(old, None)
+            self.recent.pop(old, None)
 
-    def has_seen(self, external, kind):
+    def restart(self, external, kind, genres=()):
+        filters = canonical_pick_genres(genres)
+        group = pick_scope(external, kind, filters)
         with self.lock:
-            return bool(self.seen.get((external, kind)))
+            self.seen.pop(group, None)
+            self.filter_scopes.pop(group, None)
+            # Durable impressions remain soft and shared between filters.
+            # Only an unfiltered replay resets the original impression scope.
+            if self.impressions and not filters:
+                self.impressions.record(group, (), reset=True)
+            if external:
+                self.decks = OrderedDict((k, v) for k, v in self.decks.items()
+                                         if not (k[0] == kind and k[-1] == filters))
+
+    def has_seen(self, external, kind, genres=()):
+        with self.lock:
+            return bool(self.seen.get(pick_scope(external, kind, genres)))
 
     def submit(self, request):
         lane = request.external
@@ -517,17 +550,38 @@ class Engine:
         preferred = sorted(favorite, key=lambda g: (-learned.get(g, 0), g))[:3]
         preferred += [g for g, weight in sorted(learned.items(), key=lambda p: (-p[1], p[0]))
                       if weight > .05 and g not in preferred][:3 - len(preferred)]
-        seeds = seed_titles(req, self.epoch) if hasattr(self.service, "related_picks") else {}
+        filters = canonical_pick_genres(req.genres)
+        if filters:
+            preferred = []  # Explicit discovery is independent of favorite changes.
+        seeds = seed_titles(req, self.epoch) if not filters and hasattr(self.service, "related_picks") else {}
         sources = list(seeds)
-        # Interleave watched anchors with broad genre discovery, including on
-        # empty profiles. Each source follows its own monotonic provider cursor.
         default_type = "movie" if req.kind == "movie" else "tv"
-        sources.insert(min(1, len(sources)), (default_type, 0))
-        if req.kind == "anime":
-            # A full-length anime keeps a movie provider identity and movie
-            # playback semantics; its recommendations belong in Anime.
-            sources.insert(min(2, len(sources)), ("movie", 0))
-        key = (req.kind, req.locale, self.service.cache_epoch, tuple(preferred), tuple(seeds))
+        if filters:
+            # Explicit genres use Discover, not unrelated seed pages. For
+            # anime, (animation AND A) OR (animation AND B) is represented by
+            # separate bounded cursors rather than ambiguous mixed operators.
+            categories = (default_type, "movie") if req.kind == "anime" else (default_type,)
+            for category in categories:
+                supported = provider_genre_keys(category, filters)
+                if not supported:
+                    continue
+                if req.kind == "anime":
+                    queries = [("animation",)] if "animation" in supported else [(g,) for g in supported]
+                    sources.extend((category, 0, query) for query in queries)
+                else:
+                    sources.append((category, 0, supported))
+            if req.kind == "anime":
+                # Interleave movie/TV sources so both are reachable promptly.
+                tv = [s for s in sources if s[0] == "tv"]
+                movie = [s for s in sources if s[0] == "movie"]
+                sources = [s for i in range(max(len(tv), len(movie))) for s in
+                           (tv[i:i+1] + movie[i:i+1])]
+        else:
+            # Original favorite/learned and related recommendation workflow.
+            sources.insert(min(1, len(sources)), (default_type, 0))
+            if req.kind == "anime":
+                sources.insert(min(2, len(sources)), ("movie", 0))
+        key = (req.kind, req.locale, self.service.cache_epoch, tuple(preferred), tuple(seeds), filters)
         with self.lock:
             deck = self.decks.get(key)
             if deck is None:
@@ -538,13 +592,17 @@ class Engine:
         return deck, seeds
 
     def _load(self, deck, source, page):
-        kind, locale, epoch, genres, _ = deck.key
-        category, number = source
+        kind, locale, epoch, genres, _, filters = deck.key
+        category, number = source[:2]
+        query_genres = source[2] if len(source) > 2 else ()
         default_type = "movie" if kind == "movie" else "tv"
         # Preserve old cache keys for the original provider lane; the new
         # anime movie source has a typed key, separate even for equal IDs.
-        cache_source = number if category == default_type else source
-        key = json.dumps((kind, locale, cache_source, () if number else genres, page), ensure_ascii=False)
+        cache_source = number if category == default_type and not query_genres else source
+        cache_key = (kind, locale, cache_source, () if number else genres, page)
+        if filters:
+            cache_key += (filters,)
+        key = json.dumps(cache_key, ensure_ascii=False)
         saved = pick_cache.read_page(self.service, key)
         unsafe = False
         def valid_movie(row):
@@ -564,8 +622,9 @@ class Engine:
                 rows, nxt = self.service.related_picks(category, number, anime=kind == "anime",
                                                        page=page, locale=locale)
             else:
+                options = {"filter_genres": query_genres} if query_genres else {}
                 rows, nxt = self.service.discover_picks(category, genres, set(), anime=kind == "anime",
-                                                        page=page, locale=locale)
+                                                        page=page, locale=locale, **options)
         except MissingPickToken:
             if category == "movie" and saved and saved[1]:
                 return saved[1:]
@@ -623,7 +682,7 @@ class Engine:
                     # Retain recently fetched items; prioritize discarding cards
                     # already delivered if a long-lived deck reaches its bound.
                     if len(deck.rows) > RESERVOIR:
-                        seen = self.seen[(True, req.kind)]
+                        seen = self.seen.get(pick_scope(True, req.kind, req.genres), ())
                         victim = next((v for v in deck.rows if v in seen), next(iter(deck.rows)))
                         del deck.rows[victim]
                 deck.calls += 1
@@ -647,14 +706,16 @@ class Engine:
         favorite, learned = profile(req.views, req.kind, req.ratings, req.favorites)
         hidden, skips = self.hidden_for(req)
         hidden |= set(req.pending)
-        group = (req.external, req.kind)
+        filters = frozenset(canonical_pick_genres(req.genres))
+        group = pick_scope(req.external, req.kind, req.genres)
         with self.lock:
+            self._touch_scope(group)
             seen, recent = set(self.seen[group]), tuple(self.recent[group])
         if anticipated:
             ids = [r["identity"] for r in anticipated]
             recent += tuple(i for i in ids if i not in seen)
             seen.update(ids)
-        carry = self.impressions.snapshot(group) if self.impressions else ()
+        carry = self.impressions.snapshot((req.external, req.kind)) if self.impressions else ()
         def not_recent(row):
             return (not is_skipped(row, skips)
                     and (not carry or pick_cache.Impressions.fingerprint(identity(row)) not in carry))
@@ -689,7 +750,8 @@ class Engine:
                     self.seen[group].update(expanded)
                 seen = expanded
             raw = [r for r in local
-                   if not r.get("missing") and not r.get("offline") and not r.get("watchedCount")
+                   if matches_genres(r, filters)
+                   and not r.get("missing") and not r.get("offline") and not r.get("watchedCount")
                    and not r.get("manualWatched") and not req.ratings.get(r.get("id"))
                    and not req.ratings.get(r.get("linkedId"))]
             available = unique_candidates(raw, hidden, seen)
@@ -704,7 +766,7 @@ class Engine:
                     rows = list(deck.rows.values())
                     more = bool(deck.sources or deck.busy)
                     calls = deck.calls
-                available = unique_candidates(rows, hidden, excluded)
+                available = unique_candidates((r for r in rows if matches_genres(r, filters)), hidden, excluded)
                 # A partially filtered provider page is not a complete shelf.
                 # Emit fresh cards now while bounded foreground refill continues;
                 # the final result preserves that prefix, even after a failure.
@@ -734,7 +796,7 @@ class Engine:
                     return [], "", 0
                 rows = list(deck.rows.values())
                 more = bool(deck.sources or deck.busy)
-            available = unique_candidates(rows, hidden, excluded)
+            available = unique_candidates((r for r in rows if matches_genres(r, filters)), hidden, excluded)
             if failure and not available:
                 raise failure
         # Unlike strict in-session suppression, previous runs only demote
@@ -744,10 +806,11 @@ class Engine:
 
     def accepted(self, request, cards, *, refresh=False):
         """Only delivered titles are impressions. Refresh is not a history reset."""
-        group = (request.external, request.kind)
+        group = pick_scope(request.external, request.kind, request.genres)
         with self.lock:
             if not self.current(request):
                 return
+            self._touch_scope(group)
             ids = [row["identity"] for row in cards]
             self.seen[group].update(ids)
             if not request.external:
@@ -757,4 +820,4 @@ class Engine:
                                         for alias in (row.get("key"), row.get("linkedKey")) if alias)
             self.recent[group].extend(ids)
             if self.impressions and ids:
-                self.impressions.record(group, ids)
+                self.impressions.record((request.external, request.kind), ids)

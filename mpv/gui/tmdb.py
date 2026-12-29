@@ -75,6 +75,39 @@ _PICK_GENRES = {number: (ru[:1].upper() + ru[1:], _GENRE_EN[ru].title())
     (37, "вестерн"), (10759, "боевик и приключения"), (10762, "детский"),
     (10763, "новости"), (10764, "реалити-шоу"), (10765, "нф и фэнтези"),
     (10766, "мыльная опера"), (10767, "ток-шоу"), (10768, "война и политика"))}
+# TMDB publishes different genre IDs for films and TV. A genre filter
+# presents only options that the selected provider lane understands.
+_MOVIE_GENRE_IDS = frozenset((28, 12, 16, 35, 80, 99, 18, 10751, 14, 36, 27,
+                              10402, 9648, 10749, 878, 10770, 53, 10752, 37))
+_TV_GENRE_IDS = frozenset((10759, 16, 35, 80, 99, 18, 10751, 10762, 9648, 10763,
+                           10764, 10765, 10766, 10767, 10768, 37))
+
+
+def canonical_pick_genres(values):
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        return ()
+    return tuple(sorted({genre_key(g) for g in values
+                         if isinstance(g, str) and 0 < len(g.strip()) <= 100})[:64])
+
+
+def provider_genre_ids(category, genres):
+    ids = _MOVIE_GENRE_IDS if category == "movie" else _TV_GENRE_IDS
+    wanted = set(canonical_pick_genres(genres))
+    return tuple(i for i, labels in _PICK_GENRES.items() if i in ids and genre_key(labels[0]) in wanted)
+
+
+def provider_genre_keys(category, genres):
+    return tuple(genre_key(_PICK_GENRES[i][0]) for i in provider_genre_ids(category, genres))
+
+
+def pick_filter_genre_choices(kind, locale):
+    ids = (_MOVIE_GENRE_IDS if kind == "movie" else _TV_GENRE_IDS if kind == "series"
+           else _MOVIE_GENRE_IDS | _TV_GENRE_IDS)
+    choices = [dict(key=genre_key(labels[0]), label=labels[locale == "en-US"])
+               for i, labels in _PICK_GENRES.items() if i in ids]
+    return sorted(choices, key=lambda row: row["label"].casefold())
+
+
 _PICK_IMAGE_PATH = re.compile(r"/[A-Za-z0-9_-]{1,120}[.](?:jpg|jpeg|png|webp)")
 
 
@@ -686,20 +719,24 @@ class MetadataService:
         return {"tmdbId": tmdb_id, "title": title, "baseTitle": base_title,
                 "hasOverride": bool(tmdb_id > 0 or title)}
 
-    def discover_picks(self, category, genres, excluded, anime=False, page=1, locale=None):
-        return self._pick_page(category, genres, excluded, anime, page, locale, 0)
+    def discover_picks(self, category, genres, excluded, anime=False, page=1, locale=None, *, filter_genres=()):
+        return self._pick_page(category, genres, excluded, anime, page, locale, 0, filter_genres=filter_genres)
 
     def related_picks(self, category, seed_id, *, anime, page, locale):
         if type(seed_id) is not int or not 0 < seed_id < 10**16:
             raise ValueError("Invalid recommendation seed")
         return self._pick_page(category, (), (), anime, page, locale, seed_id)
 
-    def _pick_page(self, category, genres, excluded, anime, page, locale, seed_id):
+    def _pick_page(self, category, genres, excluded, anime, page, locale, seed_id, *, filter_genres=()):
         if category not in ("movie", "tv") or type(page) is not int or not 1 <= page <= 500:
             raise ValueError("Invalid discovery request")
         locale = locale or self.locale
         if locale not in ("ru-RU", "en-US"):
             raise ValueError("Invalid discovery locale")
+        filters = canonical_pick_genres(filter_genres)
+        strict_ids = provider_genre_ids(category, filters)
+        if filters and not strict_ids:
+            return [], 0
         token = self._token()
         if not token:
             raise MissingPickToken("Токен TMDB не найден")
@@ -710,10 +747,14 @@ class MetadataService:
         else:
             path = f"discover/{category}"
             params.update({"include_adult": "false", "vote_count.gte": 50})
-            wanted = {genre_key(g) for g in genres}
-            ids = [str(i) for i, name in names.items() if genre_key(name) in wanted]
+            ids = [str(i) for i in (strict_ids if filters else provider_genre_ids(category, genres))]
             if anime:
-                params["with_genres"] = "16"
+                # The engine splits mixed anime OR selections into one cursor
+                # per genre. TMDB documents comma as AND, pipe as OR but no
+                # mixed-operator precedence; one explicit genre per cursor is
+                # unambiguous. Standalone multi-genre callers still postfilter.
+                params["with_genres"] = ("16," + ids[0] if filters and len(ids) == 1
+                                          and ids[0] != "16" else "16")
                 if category == "movie":
                     params["with_original_language"] = "ja"
                 else:
@@ -736,6 +777,8 @@ class MetadataService:
                 continue
             tags = row.get("genre_ids") or []
             if not isinstance(tags, list):
+                continue
+            if filters and not any(g in strict_ids for g in tags if type(g) is int):
                 continue
             classification = japanese_animation(tags, row)
             if category == "movie":

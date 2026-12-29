@@ -9,7 +9,7 @@ import re
 import sqlite3
 import picks
 import pick_feedback as feedback
-from tmdb import genre_key
+from tmdb import genre_key, canonical_pick_genres, pick_filter_genre_choices
 import time
 from datetime import date
 
@@ -86,6 +86,27 @@ class PersonalBridge(QObject):
                 seen.add(key)
                 result.append(label)
         return result
+
+    @Slot(bool, str, result="QVariantList")
+    def pickFilterGenreChoices(self, external, kind):
+        if kind not in ("movie", "series", "anime"):
+            return []
+        choices = pick_filter_genre_choices(kind, self.tmdb.locale)
+        if external:
+            return choices
+        # Local files may use genres not available from Discover. Keep them,
+        # but prefer the selected UI language for known TMDB genre labels.
+        known = {row["key"]: row["label"] for row in pick_filter_genre_choices("anime", self.tmdb.locale)}
+        available = {}
+        for row in self._all_views:
+            if not picks.matches_kind(row, kind):
+                continue
+            for label in row.get("genres") or ():
+                if isinstance(label, str) and label.strip() and len(label.strip()) <= 100:
+                    key = genre_key(label)
+                    available.setdefault(key, known.get(key, label.strip()))
+        return sorted((dict(key=key, label=label) for key, label in available.items()),
+                      key=lambda row: row["label"].casefold())
 
     @Slot(str)
     def toggleGenre(self, genre):
@@ -244,14 +265,16 @@ class PersonalBridge(QObject):
             self._picks_engine.cancel(self._pick_request)
 
     @Slot(bool, str, result=bool)
-    def hasSeenPicks(self, external, kind):
-        return self._picks_engine is not None and self._picks_engine.has_seen(external, kind)
+    @Slot(bool, str, "QVariantList", result=bool)
+    def hasSeenPicks(self, external, kind, genres=()):
+        return self._picks_engine is not None and self._picks_engine.has_seen(external, kind, genres)
 
     @Slot(bool, str)
-    def restartPicks(self, external, kind):
+    @Slot(bool, str, "QVariantList")
+    def restartPicks(self, external, kind, genres=()):
         self.cancelPicks()
         if self._picks_engine is not None:
-            self._picks_engine.restart(external, kind)
+            self._picks_engine.restart(external, kind, genres)
 
     @Slot("QVariantList")
     def warmPickPosters(self, cards):
@@ -289,7 +312,8 @@ class PersonalBridge(QObject):
     @Slot(bool, str, result=int)
     @Slot(bool, str, int, result=int)
     @Slot(bool, str, int, int, result=int)
-    def requestPicks(self, external, kind, page=1, limit=picks.BATCH):
+    @Slot(bool, str, int, int, "QVariantList", result=int)
+    def requestPicks(self, external, kind, page=1, limit=picks.BATCH, genres=()):
         self._pick_request += 1
         number = self._pick_request
         if self._closing or kind not in ("series", "anime", "movie"):
@@ -309,7 +333,7 @@ class PersonalBridge(QObject):
                                 tuple(self.favoriteGenres), tuple(self.journal.options.get("hiddenPicks", [])),
                                 frozenset(self._pick_added), max(1, page), self.tmdb.cache_epoch,
                                 skipped=self.journal.options.get(feedback.SKIP_OPTION, {}),
-                                limit=max(1, min(picks.BATCH, limit)))
+                                limit=max(1, min(picks.BATCH, limit)), genres=canonical_pick_genres(genres))
         self._pick_snapshot = request
         self._pick_delivered = set()
         self._picks_engine.submit(request)
