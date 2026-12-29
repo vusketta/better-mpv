@@ -5,6 +5,7 @@ import 'theme.js' as T
 
 ListView {
     id: page
+    objectName: 'detail-page'
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
 

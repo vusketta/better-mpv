@@ -1,7 +1,5 @@
 """Detailed title layout and action regressions using disposable library data."""
 from pathlib import Path
-from unittest.mock import patch
-
 import i18n
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QColor
@@ -97,7 +95,16 @@ class DetailLayoutTests(WindowTests):
         QTest.qWait(80)
         self.assertTrue(self.find("objectName", "manual-link").property("primary"))
         self.assertIsNone(self._active("open-episode-heatmap"))
-        self.click(self.find("objectName", "toggle-release-details"))
+        toggle = self.find("objectName", "toggle-release-details")
+        viewport = self.find("objectName", "detail-page")
+        # At high DPI the initial fixture is only 485 logical pixels tall.
+        # Scroll the header to bring the action into the visible window before
+        # clicking, as an actual user would when the detail card is taller.
+        overflow = toggle.mapToScene(toggle.boundingRect().bottomRight()).y() - self.window.height()
+        if overflow >= 0:
+            viewport.setProperty("contentY", viewport.property("contentY") + overflow + 18)
+            QTest.qWait(70)
+        self.click(toggle)
         self.find("objectName", "releaseTracking")
 
         raw = next(x for x in app._built_by_id.values() if x.get("folder") == "Sample 00")
