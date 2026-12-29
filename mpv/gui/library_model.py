@@ -1,4 +1,7 @@
 """Library ordering, title search and the lazy card model exposed to Qt Quick."""
+import re
+import unicodedata
+from functools import lru_cache
 from typing import Any
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt
@@ -54,6 +57,38 @@ def card_at(views: list[dict[str, Any]], index: int) -> dict[str, Any]:
     return card
 
 
+_SEPARATORS = re.compile(r"[.,:;!?«»“”\"()/\\_–—‑-]")
+_LATIN = re.compile(r"[\u00c0-\u024f\u1e00-\u1eff]")
+_EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.\x60"
+_RU = "йцукенгшщзхъфывапролджэячсмитьбюё"
+_SWAP = str.maketrans(_EN + _RU, _RU + _EN)
+
+
+@lru_cache(maxsize=512)
+def _unaccent(letter: str) -> str:
+    return unicodedata.normalize("NFD", letter)[0]
+
+
+def _fold(text: str) -> str:
+    # Only decompose Latin letters so й stays distinct from и.
+    text = unicodedata.normalize("NFC", text.lower()).replace("ё", "е")
+    if not text.isascii():
+        for letter in set(_LATIN.findall(text)):
+            text = text.replace(letter, _unaccent(letter))
+    text = _SEPARATORS.sub(" ", text)
+    return " ".join(text.split()) if "  " in text else text.strip()
+
+
+def _alternate_layout(query: str) -> str:
+    text = query.lower()
+    letters = [ch for ch in text if ch.isalpha()]
+    if len(letters) >= 3 and (all(ch in _EN for ch in letters) or all(ch in _RU for ch in letters)):
+        alternate = text.translate(_SWAP)
+        if sum(ch.isalpha() for ch in alternate) >= 3:
+            return alternate
+    return ""
+
+
 class LibraryIndex:
     """The bridge publishes a new list whenever a card changes, including locale changes."""
 
@@ -69,20 +104,40 @@ class LibraryIndex:
             self._searchable = None
 
         kind = page if page in ("series", "anime", "movie") else None
-        tokens = query.lower().split()
-        if tokens:
+        if query.strip():
             # Build search text only for snapshots that actually receive queries.
             if self._searchable is None:
-                self._searchable = [
-                    (" ".join((str(v.get("displayTitle") or ""), str(v.get("folder") or ""),
-                               str(v.get("originalTitle") or ""), v["kindLabel"])).lower(), v)
-                    for v in self._ordered
-                ]
-            # Test the longest token first, without creating an iterator per rejected card.
-            first, *rest = sorted(tokens, key=len, reverse=True)
-            return [view for text, view in self._searchable
-                    if first in text and (not kind or view.get("kind") == kind)
-                    and (not rest or all(t in text for t in rest))]
+                self._searchable = []
+                for v in self._ordered:
+                    raw = "\0".join((str(v.get("displayTitle") or ""), str(v.get("folder") or ""),
+                                    str(v.get("originalTitle") or ""), v["kindLabel"]))
+                    self._searchable.append((_fold(raw), raw, v))
+
+            def matches(value):
+                # Keep punctuation-only tokens literal and hyphenated phrases together.
+                terms = [_fold(word) for word in value.split()]
+                literal = not all(terms)
+                if literal:
+                    terms = value.lower().split()
+                first, *rest = sorted(terms, key=len, reverse=True)
+                result = []
+                for folded, raw, view in self._searchable:
+                    text = raw.lower() if literal else folded
+                    if first not in text or (kind and view.get("kind") != kind):
+                        continue
+                    if rest and rest[0] not in text:
+                        continue
+                    if len(rest) < 2 or all(t in text for t in rest[1:]):
+                        result.append(view)
+                return result
+
+            # Status and watchlist filters are applied by the bridge afterwards.
+            found = matches(query)
+            if not found:
+                alternate = _alternate_layout(query)
+                if alternate:
+                    return matches(alternate)
+            return found
         if kind:
             return [v for v in self._ordered if v.get("kind") == kind]
         return self._ordered
