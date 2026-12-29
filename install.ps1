@@ -29,13 +29,15 @@ if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) {
 }
 $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 $items = New-Object 'System.Collections.Generic.List[string]'
+$checksums = @{}
 foreach ($line in (Get-Content -LiteralPath $manifestFile -Encoding UTF8)) {
     # Distribution paths are ASCII relative paths, including on Windows.
     # No hidden files, aliases, traversal or trailing dots/device names.
-    if ($line -cnotmatch '^([A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)(?: [0-9a-f]{64})?$') {
+    if ($line -cnotmatch '^([A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)(?: ([0-9a-f]{64}))?$') {
         throw 'Invalid installation manifest entry.'
     }
     $name = $Matches[1]
+    $digest = $Matches[2]
     if (-not $seen.Add($name)) { throw "Duplicate installation file: $name" }
     foreach ($part in $name.Split('/')) {
         if ($part.EndsWith('.') -or $part -match '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)' -or
@@ -48,12 +50,14 @@ foreach ($line in (Get-Content -LiteralPath $manifestFile -Encoding UTF8)) {
         throw "Unsafe installation manifest path: $name"
     }
     if ($extension -eq '.conf' -or [IO.Path]::GetFileName($name) -eq 'mappings.json') {
-        if (-not $line.Contains(' ')) { throw "Expected reviewed template checksum: $name" }
+        if (-not $digest) { throw "Expected reviewed template checksum: $name" }
     } elseif ($extension -eq '.json' -and -not $name.StartsWith('mpv/scripts/uosc/', [StringComparison]::OrdinalIgnoreCase)) {
         throw "Unexpected JSON in installation manifest: $name"
     }
     if ($name.StartsWith('mpv/', [StringComparison]::OrdinalIgnoreCase)) {
-        $items.Add($name.Substring(4).Replace('/', '\'))
+        $relative = $name.Substring(4).Replace('/', '\')
+        $items.Add($relative)
+        if ($digest) { $checksums[$relative] = $digest }
     }
 }
 foreach ($name in @('mpv/mpv.conf', 'mpv/gui/main.py', 'mpv/gui/qml/Main.qml', 'mpv/gui/requirements.txt',
@@ -62,16 +66,45 @@ foreach ($name in @('mpv/mpv.conf', 'mpv/gui/main.py', 'mpv/gui/qml/Main.qml', '
 }
 
 $ConfigDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigDir)
-if ($ConfigDir.TrimEnd('\') -eq $sourceRoot.TrimEnd('\')) {
+$sourceBoundary = $sourceRoot.TrimEnd('\')
+$targetRoot = $ConfigDir.TrimEnd('\')
+if ($targetRoot -eq $sourceBoundary -or $targetRoot.StartsWith($sourceBoundary + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Install outside the source mpv directory.'
 }
-# Validate every file to be installed before touching dependencies or the
-# destination. A partial extraction should never turn a working GUI into a
-# mixture of old and new modules (or leave a clean install missing an import).
+function Get-FileSha256([string]$path) {
+    # Use the .NET implementation rather than relying on PowerShell module
+    # autoloading (which may be disabled or inherited from a different host).
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($path)
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
+# Validate the complete source and destination shape before touching
+# dependencies or the profile. Copy-Item would otherwise silently put a file
+# inside an existing directory of the same name, or fail midway at a blocked
+# ancestor. Checksums cover the reviewed config templates and attributed art.
+$checkedDirectories = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 foreach ($file in $items) {
-    if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot $file) -PathType Leaf)) {
+    $source = Join-Path $sourceRoot $file
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Missing installation file: $file"
     }
+    if ($checksums.ContainsKey($file) -and (Get-FileSha256 $source) -ne $checksums[$file]) {
+        throw "Installation checksum mismatch: $file"
+    }
+    $destination = Join-Path $ConfigDir $file
+    $directory = Split-Path -Parent $destination
+    while ($directory -and $checkedDirectories.Add($directory)) {
+        if (Test-Path -LiteralPath $directory -PathType Leaf) { throw "Installation directory is a file: $directory" }
+        if (Test-Path -LiteralPath $directory -PathType Container) { break }
+        $parent = Split-Path -Parent $directory
+        if ($parent -eq $directory) { break }
+        $directory = $parent
+    }
+    if (Test-Path -LiteralPath $destination -PathType Container) { throw "Installation file is a directory: $destination" }
 }
 
 # --- Нативный GUI: Python-окружение с PySide6 ---------------------------------
@@ -343,13 +376,7 @@ if (-not $SkipShortcut) {
     if (Test-Path -LiteralPath $iconSourcePath -PathType Leaf) {
         # Имя с хэшем содержимого: Проводник и панель задач кэшируют иконки по пути,
         # поэтому обновлённая иконка должна получить новый путь.
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            $digest = $sha.ComputeHash([IO.File]::ReadAllBytes($iconSourcePath))
-            $iconHash = [BitConverter]::ToString($digest, 0, 5).Replace('-', '').ToLowerInvariant()
-        } finally {
-            $sha.Dispose()
-        }
+        $iconHash = (Get-FileSha256 $iconSourcePath).Substring(0, 10).ToLowerInvariant()
         $iconInstallPath = Join-Path $guiInstallDir ("assets\better-mpv-icon-$iconHash.ico")
         Copy-Item -LiteralPath $iconSourcePath -Destination $iconInstallPath -Force
         Get-ChildItem -LiteralPath (Join-Path $guiInstallDir 'assets') -Filter 'better-mpv-icon-*.ico' -File -ErrorAction SilentlyContinue |

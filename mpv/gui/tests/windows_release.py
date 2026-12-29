@@ -361,8 +361,48 @@ def exercise(profile, *, full, from_v1=False, package=None):
             assert snapshot_config() == before, entry
         finally:
             manifest_file.write_bytes(manifest)
+    # Reviewed templates and attributed logo bytes cannot be corrupted before
+    # an explicit configuration reset, either.
+    for name in ("mpv.conf", "script-opts/comfort.conf", "intro_skip/mappings.json",
+                 "gui/qml/media/tmdb-blue-short.svg"):
+        bad = source / "mpv" / name
+        data = bad.read_bytes()
+        bad.write_bytes(data + b"\n# synthetic corruption")
+        try:
+            install("-OverwriteConfig", expected_failure=b"Installation checksum mismatch")
+            assert snapshot_config() == before, name
+        finally:
+            bad.write_bytes(data)
+    # Windows Copy-Item treats an existing directory as a container, rather
+    # than rejecting a file destination of the same name. Avoid partial copy.
+    blocked = config / "gui/backup_progress.py"
+    previous = blocked.read_bytes()
+    blocked.unlink()
+    blocked.mkdir()
+    sentinel = blocked / "local.txt"
+    sentinel.write_bytes(b"local directory content")
+    try:
+        snapshot = snapshot_config()
+        install(expected_failure=b"Installation file is a directory")
+        assert snapshot_config() == snapshot
+    finally:
+        sentinel.unlink()
+        blocked.rmdir()
+        blocked.write_bytes(previous)
+    directory = config / "scripts/uosc/char-conv"
+    saved_directory = directory.with_name("char-conv-synthetic-saved")
+    directory.rename(saved_directory)
+    directory.write_bytes(b"blocked ancestor")
+    try:
+        snapshot = snapshot_config()
+        install(expected_failure=b"Installation directory is a file")
+        assert snapshot_config() == snapshot
+    finally:
+        directory.unlink()
+        saved_directory.rename(directory)
+    assert snapshot_config() == before
     (source / "mpv/gui/main.py").write_bytes(initial)
-    print("PASS incomplete package and unsafe manifests rejected before any profile changes", flush=True)
+    print("PASS incomplete package, checksum, unsafe manifest and profile conflicts rejected before changes", flush=True)
     if full:
         # A scripts-only update must keep the working F9 interpreter.
         previous_python = next(line for line in text.splitlines() if line.startswith("python_exe="))
