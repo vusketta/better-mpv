@@ -23,6 +23,7 @@ from backup import BackupBusyError, BackupConflictError, BackupRecoveryError, Ba
 import links
 import card_links
 import bridge_projection as projection
+import bridge_media_projection as media_projection
 import backlog
 import storage_delete
 import matching
@@ -1346,28 +1347,7 @@ class ControlBridge(PlaybackBridge):
         path = self._playing_path()
         if not path:
             return "", ""
-        current = self._player_view.get("current") or {}
-        if not isinstance(current, dict) or not current.get("inLibrary"):
-            return "", ""
-        if not self._same_path(path, str(current.get("path") or "")):
-            return "", ""
-        show_title = str(current.get("showTitle") or "").strip()
-        if not show_title:
-            return "", ""
-        if current.get("kind") == "movie":
-            title = show_title
-            year = str(current.get("yearText") or "").strip()
-            if year and year not in title:
-                title = f"{title} ({year})"
-            return path, title
-        parts = [show_title]
-        label = str(current.get("label") or "").strip()
-        if label:
-            parts.append(label)
-        episode_title = str(current.get("episodeTitle") or "").strip()
-        if episode_title:
-            parts.append(episode_title)
-        return path, " · ".join(parts)
+        return media_projection.desired_media_title(path, self._player_view.get("current") or {}, self._same_path)
 
     def _sync_media_title(self, force: bool = False) -> None:
         if self._closing:
@@ -1417,42 +1397,10 @@ class ControlBridge(PlaybackBridge):
     # ------------------------------------------------------------------
 
     def _show_seasons(self, raw: dict[str, Any]) -> list[int]:
-        seasons: list[int] = []
-        for ep in raw.get("episodes") or []:
-            if not isinstance(ep, dict):
-                continue
-            try:
-                season = int(ep.get("season") or 0)
-            except (TypeError, ValueError):
-                continue
-            if season not in seasons:
-                seasons.append(season)
-        if not seasons:
-            for info in raw.get("seasons") or []:
-                if not isinstance(info, dict):
-                    continue
-                try:
-                    season = int(info.get("season") or 0)
-                except (TypeError, ValueError):
-                    continue
-                if season not in seasons:
-                    seasons.append(season)
-        return seasons
+        return media_projection.show_seasons(raw)
 
     def _preferred_season(self, raw: dict[str, Any]) -> int | None:
-        target = None
-        progress = raw.get("progress") or {}
-        if isinstance(progress, dict) and progress.get("active_season") is not None:
-            target = progress.get("active_season")
-        current = self._player_view.get("current") or {}
-        if current and current.get("showId") == raw.get("id") and current.get("season") is not None:
-            target = current.get("season")
-        if target is None:
-            return None
-        try:
-            return int(target)
-        except (TypeError, ValueError):
-            return None
+        return media_projection.preferred_season(raw, self._player_view)
 
     def _request_show_ratings(self, show_id: str, preferred_season: int | None = None) -> None:
         if not self.features.get("online", True):
@@ -1944,12 +1892,7 @@ class ControlBridge(PlaybackBridge):
 
     @staticmethod
     def _metadata_identity(raw):
-        # Progress changes can replace the dict while preserving the title.
-        # A renamed/replaced/relinked title must not receive an old request.
-        if not isinstance(raw, dict):
-            return ()
-        return tuple(raw.get(key) for key in ("id", "kind", "folder", "title", "show_dir",
-                                              "linked_id", "manual_url", "manual"))
+        return media_projection.metadata_identity(raw)
 
     def _metadata_job_matches(self, job):
         # No service lock or disk access under this bridge lock. The service
@@ -2684,13 +2627,7 @@ class ControlBridge(PlaybackBridge):
         self.statusChanged.emit()
 
     def _playing_path(self) -> str:
-        raw = self._player_raw
-        if not raw.get("running") or raw.get("idle"):
-            return ""
-        path = raw.get("path")
-        if not isinstance(path, str) or not path or "://" in path:
-            return ""
-        return path
+        return media_projection.playing_path(self._player_raw)
 
     def _reset_thumbnail(self) -> None:
         self._thumb_seq += 1

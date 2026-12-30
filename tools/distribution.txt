@@ -20,6 +20,7 @@ mpv/gui/backup.py
 mpv/gui/backup_progress.py
 mpv/gui/backlog.py
 mpv/gui/bridge.py
+mpv/gui/bridge_media_projection.py
 mpv/gui/bridge_projection.py
 mpv/gui/card_links.py
 mpv/gui/config.py
