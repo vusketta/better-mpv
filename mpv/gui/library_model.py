@@ -4,7 +4,7 @@ import unicodedata
 from functools import lru_cache
 from typing import Any
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt, Slot
 
 from media import normalize_key
 
@@ -178,6 +178,34 @@ class LibraryRows(QAbstractListModel):
     def __init__(self, parent: QObject):
         super().__init__(parent)
         self._rows: list[dict[str, Any]] = []
+        self.posters = None
+
+    def install_posters(self, engine, image_dir):
+        from grid_posters import GridPosters, PosterProvider
+        self.posters = GridPosters(image_dir)
+        engine.addImageProvider("grid", PosterProvider(self))
+
+    @Slot(str, int, result=str)
+    def posterSource(self, url, width):
+        return self.posters.source(url, width) if self.posters else url
+
+    @Slot(QObject)
+    def orderDelegates(self, content):
+        # Tab follows sibling order, while GridView can reuse a row in reverse.
+        # QQuickItem.stackAfter is not exposed to QML. Only touch live cards.
+        items = [item for item in content.childItems()
+                 if item.objectName() == "library-poster-row" and not item.property("pooled")]
+        ordered = sorted(items, key=lambda item: item.property("index"))
+        if items != ordered:
+            for previous, item in zip(ordered, ordered[1:]):
+                item.stackAfter(previous)
+
+    @Slot(int, int, int, int, int, bool)
+    def prefetchPosters(self, first, end, columns, ahead, width, refresh):
+        if self.posters:
+            from grid_posters import poster_window
+            self.posters.schedule(poster_window(self._rows, first, end, columns, ahead), width,
+                                  refresh=refresh)
 
     def roleNames(self):
         return {self.CardRole: b"showCard"}

@@ -13,22 +13,30 @@ Row {
     }
     spacing: 6
     IconButton {
+        id: tmdbButton
         objectName: 'card-tmdb-' + row.showKey
         enabled: !!row.info.tmdbAvailable
         implicitWidth: 68
         implicitHeight: 32
-        // Preserve the bundled wordmark's aspect ratio; keep the whole button focusable.
-        text: tmdbLogo.status === Image.Error ? 'TMDB' : ''
-        Image {
+        // Fixed-size content avoids the generic label, metrics and spinner on every card.
+        horizontalPadding: 6
+        verticalPadding: 4
+        contentItem: Image {
             id: tmdbLogo
             objectName: 'card-tmdb-logo-' + row.showKey
-            anchors.centerIn: parent
-            width: parent.width - 12
-            height: parent.height - 8
             source: 'media/tmdb-blue-short.svg'
             fillMode: Image.PreserveAspectFit
             readonly property bool ready: status === Image.Ready
             Accessible.ignored: true
+            Loader {
+                anchors.centerIn: parent
+                active: tmdbLogo.status === Image.Error
+                sourceComponent: Text {
+                    text: 'TMDB'
+                    font: tmdbButton.font
+                    color: tmdbButton.ink
+                }
+            }
         }
         hint: win.tr('Открыть на TMDB')
         flatStyle: true
@@ -36,11 +44,13 @@ Row {
         onClicked: app.openTitleTmdb(row.showKey)
     }
     IconButton {
+        id: download
         objectName: 'card-download-' + row.showKey
         enabled: !!row.showKey
         implicitWidth: 36
         implicitHeight: 32
         glyph: 'file_download'
+        contentItem: UiIcon { glyph: download.glyph; color: download.ink }
         hint: row.info.customUrl ? win.tr('Открыть сохранённую ссылку')
             : win.tr('Поиск для скачивания в {}').replace('{}', row.info.defaultSource === 'rutracker' ? 'RuTracker' : 'The Pirate Bay')
         flatStyle: true

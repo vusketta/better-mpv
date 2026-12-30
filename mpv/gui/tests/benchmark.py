@@ -1,7 +1,8 @@
-"""Run from the target gui directory. Use --navigation, --posters or --updates."""
+"""Run from mpv/gui. For scrolling use --scroll [--native] [--heavy] [--fast | --wheel]."""
 import json
 import logging
 import os
+import random
 from pathlib import Path
 import statistics
 import sys
@@ -9,12 +10,16 @@ import tempfile
 import time
 
 os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR="1")
+NATIVE_SCROLL = "--scroll" in sys.argv and "--native" in sys.argv
+if NATIVE_SCROLL:
+    os.environ["QT_QPA_PLATFORM"] = "windows"
+    os.environ.pop("QT_QUICK_BACKEND")
 if "WINDIR" in os.environ:
     os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
 
-from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QFont, QImage
-from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -113,6 +118,13 @@ def navigation_test(app, window):
 
     view = grid()
     row = view.property("cellHeight")
+    if "--posters" in sys.argv:
+        def subtree(item):
+            yield item
+            for child in item.childItems():
+                yield from subtree(child)
+        card = next(item for item in subtree(view) if item.objectName() == "poster-card")
+        print("First card items", sum(1 for _ in subtree(card)))
     measure({"Scroll one row": lambda: view.setProperty("contentY", view.property("contentY") + row)}, 14)
     view.setProperty("contentY", 0)
     QTest.qWait(90)
@@ -232,10 +244,79 @@ def update_test(app, shows, entries, history):
         lambda i: app._built_by_id["1"]["episodes"][0]["path"] == f"group1/new-{i}.mkv")
 
 
+def scroll_posters(app):
+    # Separate local URLs prevent Qt from sharing one decoded texture across the grid.
+    width = 500 if "--heavy" in sys.argv else 128
+    raw = random.Random(487).randbytes(width * width * 6)
+    image = QImage(raw, width, width * 3 // 2, QImage.Format_RGB32)
+    image = image.scaled(500, 750, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    folder = app.tmdb.image_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    views = []
+    for i, view in enumerate(app._all_views):
+        path = folder / f"poster_{i}.jpg"
+        if i == 0:
+            assert image.save(str(path), "JPEG", 78)
+            data = path.read_bytes()
+        else:
+            path.write_bytes(data)
+        views.append(dict(view, posterUrl=path.as_uri(), hasPoster=True))
+    print("JPEG bytes", len(data), flush=True)
+    app._publish_views(views)
+
+
+def scroll_test(app, engine, window):
+    window.resize(1400, 900)
+    app.navigate("library")
+    QTest.qWait(750)
+    grid = window.findChild(QQuickItem, "library-grid")
+    assert grid and grid.isVisible()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(Path(__file__).resolve().with_name("ScrollProbe.qml"))))
+    assert component.isReady(), component.errors()
+    probe = component.createWithInitialProperties({"grid": grid, "speed": 0.3 if "--fast" in sys.argv else 0.1})
+    assert probe, component.errors()
+    assert grid.property("contentHeight") > grid.height() + 160 * probe.property("speed") * grid.property("cellHeight")
+    wheel = "--wheel" in sys.argv
+    if wheel:
+        pos = grid.mapToScene(grid.boundingRect().center())
+        probe.setProperty("wheelMode", True)
+        probe.wheelTick.connect(lambda delta: QTest.wheelEvent(window, pos, QPoint(0, delta)))
+    print(window.rendererInterface().graphicsApi().name, "columns", grid.property("columns"),
+          "wheel lines" if wheel else "rows/frame",
+          QGuiApplication.styleHints().wheelScrollLines() if wheel else probe.property("speed"), flush=True)
+    loop = QEventLoop()
+    probe.finished.connect(loop.quit)
+    timeout = QTimer()
+    timeout.setSingleShot(True)
+    timeout.timeout.connect(loop.quit)
+    for label in ("first", "return"):
+        start = grid.property("contentY")
+        timeout.start(20000)
+        probe.beginRun(label == "return")
+        loop.exec()
+        timeout.stop()
+        rows = probe.property("samples").toVariant()
+        assert len(rows) == 160, (len(rows), errors[:3])
+        times, late, visible, positions = zip(*rows)
+        if wheel:
+            steps = [b - a for a, b in zip((start, *positions), positions)]
+            assert abs(sum(steps)) > 1, "wheel events did not reach grid"
+            print(f"wheel distance={sum(steps):.1f} px max_step={max(map(abs, steps)):.1f} px "
+                  f"moving={sum(abs(d) > 0.1 for d in steps[:150])}/150 "
+                  f"first_motion={next(i for i, d in enumerate(steps, 1) if abs(d) > 0.1)}")
+        p95 = statistics.quantiles(times, n=100, method="inclusive")[94]
+        print(f"{label}: median={statistics.median(times):.2f} ms p95={p95:.2f} ms "
+              f">25ms={sum(t > 25 for t in times)} late_frames={sum(n > 0 for n in late)}/{len(rows)} "
+              f"missing={sum(late)}/{sum(visible)} ({sum(late)/sum(visible):.2%}) "
+              f"long_steps={[i for i, t in enumerate(times, 1) if t > 25]}", flush=True)
+        QTest.qWait(750)
+    probe.deleteLater()
+
+
 def ui_test(tmp):
     app = make_bridge(tmp)
     shows, entries = [], {}
-    for i in range(150):
+    for i in range(400 if "--scroll" in sys.argv else 150):
         count = 500 if i == 0 else 24
         episodes = [
             dict(path=f"group{i}/{j}.mkv", id=f"{i}-{j}", filename=f"{j}.mkv",
@@ -267,31 +348,42 @@ def ui_test(tmp):
 
     progress()
     app._reload_library(True, True)
-    if "--posters" in sys.argv:
+    if "--scroll" in sys.argv:
+        scroll_posters(app)
+    elif "--posters" in sys.argv:
         image = QImage(500, 750, QImage.Format_RGB32)
+        app.tmdb.image_dir.mkdir(parents=True, exist_ok=True)
         views = []
         for i, view in enumerate(app._all_views):
-            poster = Path(tmp) / f"poster-{i}.jpg"
+            poster = app.tmdb.image_dir / f"poster_{i}.jpg"
             image.fill(0xff000000 | ((i * 1103515245) & 0xffffff))
             if not image.save(str(poster)):
                 raise RuntimeError("JPEG support required")
             views.append(dict(view, posterUrl=poster.as_uri(), hasPoster=True))
         app._publish_views(views)
     engine = QQmlApplicationEngine()
+    if hasattr(app.libraryRows, "install_posters"):  # Allow comparisons with older checkouts.
+        app.libraryRows.install_posters(engine, app.tmdb.image_dir)
+    if NATIVE_SCROLL:
+        engine.setInitialProperties(dict(x=-25000, y=-25000, flags=Qt.Tool | Qt.FramelessWindowHint
+                                         | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput))
     engine.rootContext().setContextProperty("app", app)
     engine.load(QUrl.fromLocalFile(str(Path.cwd() / "qml" / "Main.qml")))
     assert engine.rootObjects(), errors[:4]
     window = engine.rootObjects()[0]
     assert isinstance(window, QQuickWindow)
     QTest.qWait(260)
-    if "--updates" in sys.argv or "--navigation" in sys.argv or "--posters" in sys.argv:
-        if "--updates" in sys.argv:
+    if any(flag in sys.argv for flag in ("--updates", "--navigation", "--posters", "--scroll")):
+        if "--scroll" in sys.argv:
+            scroll_test(app, engine, window)
+        elif "--updates" in sys.argv:
             update_test(app, shows, entries, history)
         else:
             navigation_test(app, window)
         window.close()
         engine.deleteLater()
         QGuiApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.shutdown()
         return
     sample("Home progress", progress)
     app.navigate("library")
