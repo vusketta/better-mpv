@@ -115,6 +115,7 @@ mpv/gui/requirements.txt
 mpv/gui/anilist.py
 mpv/gui/anime_titles.py
 mpv/gui/age_ratings.py
+mpv/gui/certificate_transport.py
 mpv/gui/release_calendar.py
 mpv/gui/release_discovery.py
 mpv/gui/release_notifications.py

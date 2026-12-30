@@ -29,6 +29,7 @@ import pick_cache
 import anime_titles
 import card_links
 import age_ratings
+import certificate_transport
 from episode_metadata import clean_title as _clean_title, merge_ratings, omdb_rows
 from i18n import tr
 from config import parse_float, parse_int
@@ -236,13 +237,18 @@ def http_json(url: str, headers: dict[str, str] | None = None, timeout: float = 
     req_headers = {"User-Agent": UA, "Accept": "application/json"}
     if headers:
         req_headers.update(headers)
-    request = urllib.request.Request(url, headers=req_headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read(JSON_LIMIT + 1)
-            if len(body) > JSON_LIMIT:
-                raise ProviderError("JSON response too large")
-            return json.loads(body.decode("utf-8", "replace"))
+        if certificate_transport.allowed(url):
+            return certificate_transport.POOL.read_json(url, req_headers, timeout, JSON_LIMIT)
+        else:
+            request = urllib.request.Request(url, headers=req_headers)
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                body = response.read(JSON_LIMIT + 1)
+                if len(body) > JSON_LIMIT:
+                    raise ProviderError("JSON response too large")
+        return json.loads(body.decode("utf-8", "replace"))
+    except certificate_transport.CertificateError as exc:
+        raise ProviderError(str(exc)) from None
     except urllib.error.HTTPError as exc:
         exc.close()
         raise ProviderError(f"HTTP {exc.code}") from None
