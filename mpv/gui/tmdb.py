@@ -5,7 +5,6 @@
 """
 from __future__ import annotations
 
-import difflib
 import json
 import os
 import re
@@ -30,7 +29,19 @@ import anime_titles
 import card_links
 import age_ratings
 import certificate_transport
-from episode_metadata import clean_title as _clean_title, merge_ratings, omdb_rows
+import provider_diagnostics
+from tmdb_catalog import (
+    _GENRE_EN, _PICK_GENRES, _MOVIE_GENRE_IDS, _TV_GENRE_IDS, _PICK_IMAGE_PATH,
+    PICK_AGES, genre_key, canonical_pick_age, canonical_pick_genres,
+    provider_genre_ids, provider_genre_keys, pick_filter_genre_choices,
+    japanese_animation, pick_overview, normalize_title, has_cyrillic, title_score,
+    recommendation_page, search_title_rows, search_folder, best_title_match,
+)
+from episode_metadata import (
+    clean_title as _clean_title, merge_ratings, omdb_rows,
+    season_list as _season_list_data, rating as _rating_data,
+    local_episode_map as _local_episode_map_data, valid_imdb_id as _valid_imdb_id_data,
+)
 from i18n import tr
 from config import parse_float, parse_int
 
@@ -50,160 +61,12 @@ PROBE_TIMEOUT = 7.0
 UA = "better-mpv-control/1.0 (personal mpv control center)"
 
 
-# Genre filters use the same local key in RU/EN libraries. Unknown labels
-# from other sources remain usable and are never discarded.
-_GENRE_EN = dict(line.split(":", 1) for line in (
-    "драма:drama", "комедия:comedy", "триллер:thriller", "мультфильм:animation",
-    "документальный:documentary", "боевик:action", "приключения:adventure",
-    "криминал:crime", "семейный:family", "фэнтези:fantasy", "история:history",
-    "ужасы:horror", "музыка:music", "детектив:mystery", "мелодрама:romance",
-    "фантастика:science fiction", "телевизионный фильм:tv movie", "военный:war",
-    "вестерн:western", "боевик и приключения:action & adventure",
-    "детский:kids", "новости:news", "реалити-шоу:reality", "нф и фэнтези:sci-fi & fantasy",
-    "мыльная опера:soap", "ток-шоу:talk", "война и политика:war & politics",
-))
-
-
-def genre_key(genre):
-    name = str(genre or "").strip().casefold()
-    return _GENRE_EN.get(name, name)
-
-
-# Stable genre IDs from TMDB's movie/TV genre lists. Keeping both labels here
-# removes an entire network round trip before the first recommendation.
-_PICK_GENRES = {number: (ru[:1].upper() + ru[1:], _GENRE_EN[ru].title())
-                for number, ru in (
-    (28, "боевик"), (12, "приключения"), (16, "мультфильм"), (35, "комедия"),
-    (80, "криминал"), (99, "документальный"), (18, "драма"), (10751, "семейный"),
-    (14, "фэнтези"), (36, "история"), (27, "ужасы"), (10402, "музыка"),
-    (9648, "детектив"), (10749, "мелодрама"), (878, "фантастика"),
-    (10770, "телевизионный фильм"), (53, "триллер"), (10752, "военный"),
-    (37, "вестерн"), (10759, "боевик и приключения"), (10762, "детский"),
-    (10763, "новости"), (10764, "реалити-шоу"), (10765, "нф и фэнтези"),
-    (10766, "мыльная опера"), (10767, "ток-шоу"), (10768, "война и политика"))}
-# TMDB publishes different genre IDs for films and TV. A genre filter
-# presents only options that the selected provider lane understands.
-_MOVIE_GENRE_IDS = frozenset((28, 12, 16, 35, 80, 99, 18, 10751, 14, 36, 27,
-                              10402, 9648, 10749, 878, 10770, 53, 10752, 37))
-_TV_GENRE_IDS = frozenset((10759, 16, 35, 80, 99, 18, 10751, 10762, 9648, 10763,
-                           10764, 10765, 10766, 10767, 10768, 37))
-
-
-PICK_AGES = frozenset(("0+", "6+", "12+", "16+", "18+", "unknown"))
-
-
-def canonical_pick_age(value):
-    return value if isinstance(value, str) and value in PICK_AGES else ""
-
-
-def canonical_pick_genres(values):
-    if not isinstance(values, (list, tuple, set, frozenset)):
-        return ()
-    return tuple(sorted({genre_key(g) for g in values
-                         if isinstance(g, str) and 0 < len(g.strip()) <= 100})[:64])
-
-
-def provider_genre_ids(category, genres):
-    ids = _MOVIE_GENRE_IDS if category == "movie" else _TV_GENRE_IDS
-    wanted = set(canonical_pick_genres(genres))
-    return tuple(i for i, labels in _PICK_GENRES.items() if i in ids and genre_key(labels[0]) in wanted)
-
-
-def provider_genre_keys(category, genres):
-    return tuple(genre_key(_PICK_GENRES[i][0]) for i in provider_genre_ids(category, genres))
-
-
-def pick_filter_genre_choices(kind, locale):
-    ids = (_MOVIE_GENRE_IDS if kind == "movie" else _TV_GENRE_IDS if kind == "series"
-           else _MOVIE_GENRE_IDS | _TV_GENRE_IDS)
-    choices = [dict(key=genre_key(labels[0]), label=labels[locale == "en-US"])
-               for i, labels in _PICK_GENRES.items() if i in ids]
-    return sorted(choices, key=lambda row: row["label"].casefold())
-
-
-_PICK_IMAGE_PATH = re.compile(r"/[A-Za-z0-9_-]{1,120}[.](?:jpg|jpeg|png|webp)")
-
-
 class ProviderError(Exception):
     pass
 
 
 class MissingPickToken(ProviderError):
     pass
-
-
-def japanese_animation(genre_ids, row):
-    """Classify Japanese animation from provider data, never by title.
-
-    True/False are verified classifications; None means insufficient data.
-    Movie lists usually expose original_language rather than origin_country;
-    full movie details may instead supply production_countries.
-    """
-    if not isinstance(genre_ids, (list, tuple)):
-        return None
-    ids = {g for g in genre_ids if type(g) is int}
-    if not ids:
-        return None
-    if 16 not in ids:
-        return False
-    countries = row.get("origin_country")
-    countries = {c for c in countries if isinstance(c, str) and re.fullmatch(r"[A-Z]{2}", c)} \
-        if isinstance(countries, list) else set()
-    production = row.get("production_countries")
-    if isinstance(production, list):
-        countries.update(c["iso_3166_1"] for c in production if isinstance(c, dict)
-                         and isinstance(c.get("iso_3166_1"), str)
-                         and re.fullmatch(r"[A-Z]{2}", c["iso_3166_1"]))
-    language = row.get("original_language")
-    if "JP" in countries or language == "ja":
-        return True
-    if countries or (isinstance(language, str) and re.fullmatch(r"[a-z]{2}", language)
-                     and language != "xx"):
-        return False
-    return None
-
-
-def pick_overview(value: Any) -> str:
-    """Bound and normalize an already available title synopsis for a card."""
-    if not isinstance(value, str):
-        return ""
-    clean = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value[:2000]).split())
-    return clean if len(clean) <= 700 else clean[:699].rstrip() + "…"
-
-
-def normalize_title(value: Any) -> str:
-    text = str(value or "").lower().replace("ё", "е")
-    text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
-    return " ".join(text.split())
-
-
-def has_cyrillic(text: Any) -> bool:
-    return any("\u0400" <= ch <= "\u04ff" for ch in str(text or ""))
-
-
-def title_score(query: str, names: list[str]) -> float:
-    q = normalize_title(query)
-    if not q:
-        return 0.0
-    best = 0.0
-    q_tokens = set(q.split())
-    for raw in names:
-        n = normalize_title(raw)
-        if not n:
-            continue
-        if q == n:
-            return 1.0
-        if n.startswith(q) or q.startswith(n):
-            score = 0.85 + 0.1 * min(len(q), len(n)) / max(len(q), len(n))
-        else:
-            ratio = difflib.SequenceMatcher(None, q, n).ratio()
-            n_tokens = set(n.split())
-            union = q_tokens | n_tokens
-            jaccard = len(q_tokens & n_tokens) / len(q_tokens | n_tokens) if union else 0.0
-            score = max(ratio, 0.6 * ratio + 0.4 * jaccard)
-        if score > best:
-            best = score
-    return best
 
 
 def read_env_value(path: str, name: str) -> str:
@@ -829,39 +692,8 @@ class MetadataService:
                          timeout=min(4., self.timeout))
         if not isinstance(data, dict) or not isinstance(data.get("results"), list):
             raise ProviderError("Invalid recommendation response")
-        cards = []
-        for row in data["results"][:20]:
-            if not isinstance(row, dict) or row.get("adult") or row.get("media_type", category) != category:
-                continue
-            number = row.get("id")
-            title = row.get("title") or row.get("name")
-            if (type(number) is not int or not 0 < number < 10**16 or number in excluded
-                    or not isinstance(title, str) or not title.strip()):
-                continue
-            tags = row.get("genre_ids") or []
-            if not isinstance(tags, list):
-                continue
-            if filters and not any(g in strict_ids for g in tags if type(g) is int):
-                continue
-            classification = japanese_animation(tags, row)
-            if category == "movie":
-                # Keep western animation and Japanese live-action films;
-                # unclassified animated titles are not safe film candidates.
-                if classification is not anime:
-                    continue
-            elif (not anime and classification is True) or (
-                    anime and (classification is False or (seed_id and classification is not True))):
-                continue
-            image = row.get("poster_path") or ""
-            cards.append(dict(displayTitle=title[:250], genres=[names[g] for g in tags if type(g) is int and g in names],
-                              overview=pick_overview(row.get("overview")), japaneseAnimation=classification,
-                              yearText=str(row.get("release_date") or row.get("first_air_date") or "")[:4],
-                              rating=max(0., min(10., parse_float(row.get("vote_average"), 0.))),
-                              votes=max(0, parse_int(row.get("vote_count"), 0)),
-                              posterUrl=f"{IMAGE_BASE}/w342{image}" if isinstance(image, str) and _PICK_IMAGE_PATH.fullmatch(image) else "",
-                              url=f"https://www.themoviedb.org/{category}/{number}"))
-        next_page = page + 1 if page < min(500, parse_int(data.get("total_pages"), 1)) else 0
-        return cards, next_page
+        return recommendation_page(data, category, excluded, anime, filters, strict_ids,
+                                   seed_id, page, names, image_base=IMAGE_BASE)
 
     def _cached_pick_synopsis(self, category, number, locale):
         # Reuse an existing localized catalog snapshot only by the exact
@@ -937,27 +769,11 @@ class MetadataService:
                 continue
             if should_continue is not None and not should_continue():
                 return []
-            for item in data.get("results") or []:
-                if not isinstance(item, dict):
-                    continue
-                tmdb_id = parse_int(item.get("id"), 0)
-                if tmdb_id <= 0 or tmdb_id in seen:
-                    continue
-                title = str(item.get("name") or item.get("title") or "").strip()
-                if not title:
-                    continue
-                original = str(item.get("original_name") or item.get("original_title") or "").strip()
-                date = str(item.get("first_air_date") or item.get("release_date") or "")
-                seen.add(tmdb_id)
-                results.append({
-                    "id": tmdb_id,
-                    "title": title,
-                    "originalTitle": original if original and original != title else "",
-                    "year": date[:4] if len(date) >= 4 and date[:4].isdigit() else "",
-                    "overview": str(item.get("overview") or "").strip(),
-                })
-                if len(results) >= 10:
-                    return results
+            matches = search_title_rows(data.get("results") or [], seen, limit=10 - len(results))
+            results.extend(matches)
+            seen.update(row["id"] for row in matches)
+            if len(results) >= 10:
+                return results
             if results:
                 break
         if not results and errors:
@@ -1144,22 +960,7 @@ class MetadataService:
 
     # ---------- оценки эпизодов (OMDb / IMDb, резервно TMDB) ----------
 
-    @staticmethod
-    def _season_list(seasons: Any) -> list[int]:
-        if isinstance(seasons, (int, float, str)):
-            seasons = [seasons]
-        result: list[int] = []
-        for value in seasons or []:
-            if isinstance(value, bool):
-                continue
-            try:
-                season = int(value)
-            except (TypeError, ValueError):
-                continue
-            if season < 0 or season in result:
-                continue
-            result.append(season)
-        return result
+    _season_list = staticmethod(_season_list_data)
 
     def _tmdb_id_for(self, key: str, show: dict[str, Any] | None = None) -> int:
         with self._lock:
@@ -1191,13 +992,7 @@ class MetadataService:
         raw = self._season_records(self.cache_key(show), show, parse_int(season, -1)).get(str(number))
         return raw if isinstance(raw, dict) else {}
 
-    @staticmethod
-    def _rating(raw):
-        rating = parse_float(raw.get("rating"), -1.0)
-        if not (0 < rating <= 10):
-            return None
-        return {"rating": round(rating, 1), "votes": max(0, parse_int(raw.get("votes"), 0)),
-                "source": str(raw.get("source") or "TMDB")}
+    _rating = staticmethod(_rating_data)
 
     def episode_season_snapshot(self, show: dict[str, Any], season: int) -> dict[str, Any]:
         """Cached episode facts, without I/O, titles or still images."""
@@ -1262,30 +1057,9 @@ class MetadataService:
 
         return lookup
 
-    @staticmethod
-    def _local_episode_map(show: dict[str, Any]) -> dict[int, list[int]]:
-        result: dict[int, list[int]] = {}
-        for ep in show.get("episodes") or []:
-            if not isinstance(ep, dict):
-                continue
-            try:
-                season = int(ep.get("season") or 0)
-                episode = int(ep.get("episode") or 0)
-            except (TypeError, ValueError):
-                continue
-            if season < 0 or episode <= 0:
-                continue
-            numbers = result.setdefault(season, [])
-            if episode not in numbers:
-                numbers.append(episode)
-        return result
+    _local_episode_map = staticmethod(_local_episode_map_data)
 
-    @staticmethod
-    def _valid_imdb_id(value: Any) -> str:
-        text = str(value or "").strip()
-        if len(text) > 2 and text[:2] == "tt" and text[2:].isdigit():
-            return text
-        return ""
+    _valid_imdb_id = staticmethod(_valid_imdb_id_data)
 
     def _show_title_for_ratings(self, key: str, show: dict[str, Any] | None, tmdb_id: int) -> str:
         with self._lock:
@@ -1700,14 +1474,7 @@ class MetadataService:
     # ---------- загрузка метаданных ----------
 
     def _search_show(self, folder: str, token: str, category="tv") -> int | None:
-        year = ""
-        if category == "movie":
-            title = folder.replace(".", " ").replace("_", " ")
-            match = re.search(r"(?<!\d)(?:19|20)\d{2}(?!\d)", title)
-            if match and title[:match.start()].strip(" (["):
-                year = match.group()
-                title = title[:match.start()].strip(" ([")
-            folder = re.split(r"\b(?:2160p|1080p|720p|4k|bluray|web-dl)\b", title, flags=re.I)[0].strip(" -[(") or folder
+        folder, year = search_folder(folder, category)
         attempts = [self.locale, "ru-RU" if self.language == "en" else "en-US"]
         for language in attempts:
             params = urllib.parse.urlencode({"query": folder, "language": language, "include_adult": "false"})
@@ -1719,19 +1486,9 @@ class MetadataService:
             except ProviderError:
                 continue
             results = data.get("results") if isinstance(data, dict) else None
-            best: tuple[float, int] | None = None
-            for item in results or []:
-                if not isinstance(item, dict):
-                    continue
-                tmdb_id = parse_int(item.get("id"), 0)
-                if tmdb_id <= 0:
-                    continue
-                names = [str(item.get("name") or item.get("title") or ""), str(item.get("original_name") or item.get("original_title") or "")]
-                score = title_score(folder, names)
-                if best is None or score > best[0]:
-                    best = (score, tmdb_id)
-            if best and best[0] >= 0.55:
-                return best[1]
+            match = best_title_match(results, folder, score_title=title_score)
+            if match is not None:
+                return match
         return None
 
     def _fetch_details(self, tmdb_id: int, token: str, category="tv", *, translations=False) -> dict[str, Any] | None:
@@ -2115,98 +1872,12 @@ class MetadataService:
         return {"metadata_entries": count, "image_files": files, "image_bytes": size}
 
 
-# ---------------------------------------------------------------------------
-# Проверка доступности API
-# ---------------------------------------------------------------------------
-
+# Compatibility entrypoints: retain the service's existing patch/injection
+# points and pass its configuration into the independent diagnostic module.
 def _probe_http(url: str, headers: dict[str, str] | None = None, accept_json: bool = True) -> dict[str, Any]:
-    started = time.monotonic()
-    request_headers = {"User-Agent": UA, "Accept": "application/json" if accept_json else "*/*"}
-    if headers:
-        request_headers.update(headers)
-    request = urllib.request.Request(url, headers=request_headers)
-    try:
-        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
-            response.read(4096)
-            code = response.status
-        latency = int((time.monotonic() - started) * 1000)
-        ok = 200 <= code < 300
-        return {
-            "ok": ok,
-            "label": "Доступен" if ok else "Ошибка API",
-            "status": "ok" if ok else f"http_{code}",
-            "http_status": code,
-            "latency_ms": latency,
-            "detail": f"HTTP {code}",
-        }
-    except urllib.error.HTTPError as exc:
-        latency = int((time.monotonic() - started) * 1000)
-        code = int(exc.code)
-        if code in (401, 403):
-            label, status = "Ошибка авторизации", "unauthorized"
-        else:
-            label, status = "Ошибка API", f"http_{code}"
-        return {
-            "ok": False, "label": label, "status": status,
-            "http_status": code, "latency_ms": latency, "detail": f"HTTP {code}",
-        }
-    except (TimeoutError, OSError, urllib.error.URLError) as exc:
-        latency = int((time.monotonic() - started) * 1000)
-        reason = getattr(exc, "reason", exc)
-        is_timeout = isinstance(reason, TimeoutError) or "timed out" in str(reason).lower()
-        return {
-            "ok": False,
-            "label": "Таймаут" if is_timeout else "Нет соединения",
-            "status": "timeout" if is_timeout else "network",
-            "http_status": None,
-            "latency_ms": latency,
-            "detail": "Сервер не ответил вовремя" if is_timeout else "Сетевая ошибка",
-        }
+    return provider_diagnostics.probe_http(url, headers, accept_json, user_agent=UA, timeout=PROBE_TIMEOUT)
 
 
 def probe_providers(service: MetadataService | None) -> dict[str, Any]:
-    """Проверяет TMDB, TheIntroDB и AniSkip. Возвращает только статусы, без секретов."""
-
-    def probe_tmdb() -> dict[str, Any]:
-        token = service._token() if service is not None else read_token_file("")
-        if not token:
-            return {
-                "ok": False, "label": "Нет токена", "status": "no_token",
-                "http_status": None, "latency_ms": 0,
-                "detail": "Файл intro_skip/.env не содержит TMDB_BEARER_TOKEN",
-            }
-        params = urllib.parse.urlencode({"language": service.locale if service is not None else "ru-RU"})
-        result = _probe_http(f"{TMDB_BASE}/configuration?{params}", {"Authorization": "Bearer " + token})
-        if result["status"] == "http_404":
-            # Другой безопасный эндпоинт, если /configuration недоступен.
-            result = _probe_http(f"{TMDB_BASE}/tv/1399?{params}", {"Authorization": "Bearer " + token})
-        return result
-
-    def probe_theintrodb() -> dict[str, Any]:
-        params = urllib.parse.urlencode({
-            "tmdb_id": 1399, "season": 2, "episode": 6, "duration_ms": 3239456,
-        })
-        return _probe_http(f"https://api.theintrodb.org/v4/media?{params}")
-
-    def probe_aniskip() -> dict[str, Any]:
-        params = urllib.parse.urlencode([
-            ("types[]", "op"), ("types[]", "ed"), ("types[]", "recap"), ("episodeLength", 1447),
-        ])
-        return _probe_http(f"https://api.aniskip.com/v2/skip-times/16498/5?{params}")
-
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {
-            "tmdb": pool.submit(probe_tmdb),
-            "theintrodb": pool.submit(probe_theintrodb),
-            "aniskip": pool.submit(probe_aniskip),
-        }
-        providers: dict[str, Any] = {}
-        for name, future in futures.items():
-            try:
-                providers[name] = future.result(timeout=PROBE_TIMEOUT + 3)
-            except Exception as exc:  # noqa: BLE001
-                providers[name] = {
-                    "ok": False, "label": "Нет соединения", "status": "network",
-                    "http_status": None, "latency_ms": 0, "detail": type(exc).__name__,
-                }
-    return {"checked_at": int(time.time()), "providers": providers}
+    return provider_diagnostics.probe_providers(service, probe=_probe_http, read_token=read_token_file,
+                                                base_url=TMDB_BASE, timeout=PROBE_TIMEOUT)

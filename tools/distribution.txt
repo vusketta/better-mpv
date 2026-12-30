@@ -130,6 +130,8 @@ mpv/gui/storage_delete.py
 mpv/gui/theme.py
 mpv/gui/thumbs.py
 mpv/gui/tmdb.py
+mpv/gui/tmdb_catalog.py
+mpv/gui/provider_diagnostics.py
 mpv/gui/video_host.py
 mpv/gui/viewmodel.py
 mpv/intro_skip/intro_skip_helper.py

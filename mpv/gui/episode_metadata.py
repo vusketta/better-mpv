@@ -119,3 +119,49 @@ def merge_ratings(omdb_result: dict | None, tmdb_data: dict | None, *, imdb_id: 
                 **({"roster": roster} if isinstance(roster, dict) else {}),
             }
     return None
+
+def season_list(seasons: Any) -> list[int]:
+    if isinstance(seasons, (int, float, str)):
+        seasons = [seasons]
+    result: list[int] = []
+    for value in seasons or []:
+        if isinstance(value, bool):
+            continue
+        try:
+            season = int(value)
+        except (TypeError, ValueError):
+            continue
+        if season < 0 or season in result:
+            continue
+        result.append(season)
+    return result
+
+def rating(raw):
+    rating = parse_float(raw.get("rating"), -1.0)
+    if not (0 < rating <= 10):
+        return None
+    return {"rating": round(rating, 1), "votes": max(0, parse_int(raw.get("votes"), 0)),
+            "source": str(raw.get("source") or "TMDB")}
+
+def local_episode_map(show: dict[str, Any]) -> dict[int, list[int]]:
+    result: dict[int, list[int]] = {}
+    for ep in show.get("episodes") or []:
+        if not isinstance(ep, dict):
+            continue
+        try:
+            season = int(ep.get("season") or 0)
+            episode = int(ep.get("episode") or 0)
+        except (TypeError, ValueError):
+            continue
+        if season < 0 or episode <= 0:
+            continue
+        numbers = result.setdefault(season, [])
+        if episode not in numbers:
+            numbers.append(episode)
+    return result
+
+def valid_imdb_id(value: Any) -> str:
+    text = str(value or "").strip()
+    if len(text) > 2 and text[:2] == "tt" and text[2:].isdigit():
+        return text
+    return ""
