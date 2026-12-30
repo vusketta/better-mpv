@@ -13,6 +13,8 @@ import tempfile
 import urllib.error
 import urllib.request
 
+import image_integrity
+
 # Only public CDN art is admitted; URLs from manual cards or query parameters
 # must never become arbitrary downloads, file names or cache entries.
 ART = re.compile(r"https://image[.]tmdb[.]org/t/p/w342/([a-zA-Z0-9_-]{1,120}[.](?:jpg|jpeg|png|webp))")
@@ -333,7 +335,7 @@ def read_art_bytes(source):
         req = urllib.request.Request(source, headers=headers)
         try:
             with urllib.request.build_opener(_NoRedirect).open(req, timeout=4) as response:
-                return response.read(_ART_LIMIT + 1)
+                return image_integrity.read_complete(response, _ART_LIMIT)
         except urllib.error.HTTPError as error:
             error.close()
             return b""
@@ -350,8 +352,8 @@ def read_art_bytes(source):
                 if response.status != 200:
                     _close_connection()
                     return b""
-                data = response.read(_ART_LIMIT + 1)
-                if len(data) > _ART_LIMIT:
+                data = image_integrity.read_complete(response, _ART_LIMIT)
+                if not data:
                     _close_connection()
                 return data
         except (OSError, http.client.HTTPException) as exc:
@@ -377,15 +379,7 @@ def download_art(service, source, filename, epoch):
         return False
     if not 0 < len(data) <= _ART_LIMIT or epoch != service.cache_epoch:
         return False
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-    from PySide6.QtGui import QImageReader
-    buf = QBuffer()
-    buf.setData(QByteArray(data))
-    buf.open(QIODevice.ReadOnly)
-    reader = QImageReader(buf)
-    size = reader.size()
-    if (bytes(reader.format()).lower() not in (b"png", b"jpg", b"jpeg", b"webp")
-            or not 0 < size.width() <= 684 or not 0 < size.height() <= 2048 or reader.read().isNull()):
+    if not image_integrity.complete_image(data, max_width=684, max_height=2048):
         return False
     with service._disk_lock:
         if epoch != service.cache_epoch:

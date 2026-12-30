@@ -39,6 +39,7 @@ mpv/gui/night_next.lua
 mpv/gui/personal.py
 mpv/gui/picks.py
 mpv/gui/pick_cache.py
+mpv/gui/image_integrity.py
 mpv/gui/pick_feedback.py
 mpv/gui/picture.py
 mpv/gui/playback_bridge.py

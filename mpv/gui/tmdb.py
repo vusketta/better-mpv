@@ -25,6 +25,7 @@ from typing import Any
 
 import series_status
 import pick_cache
+import image_integrity
 import anime_titles
 import card_links
 import age_ratings
@@ -129,8 +130,8 @@ def _download_file(url: str, destination: Path, timeout: float = 12.0) -> bool:
     tmp = destination.with_suffix(destination.suffix + ".tmp")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
-            data = response.read(IMAGE_LIMIT + 1)
-        if not data or len(data) > IMAGE_LIMIT:
+            data = image_integrity.read_complete(response, IMAGE_LIMIT)
+        if not data or not image_integrity.complete_image(data):
             return False
         destination.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "wb") as handle:
@@ -1500,12 +1501,12 @@ class MetadataService:
         backdrop_file = f"backdrop_{media_id}.jpg"
         poster_path = str(details.get("poster_path") or "")
         backdrop_path = str(details.get("backdrop_path") or "")
-        poster_ok = (self.image_dir / poster_file).is_file()
+        poster_ok = image_integrity.complete_file(self.image_dir / poster_file, IMAGE_LIMIT)
         if not poster_ok and poster_path:
             poster_ok = self._download_image(f"{IMAGE_BASE}/w500{poster_path}", poster_file, epoch)
         if not current():
             return None
-        backdrop_ok = (self.image_dir / backdrop_file).is_file()
+        backdrop_ok = image_integrity.complete_file(self.image_dir / backdrop_file, IMAGE_LIMIT)
         if not backdrop_ok and backdrop_path:
             backdrop_ok = self._download_image(f"{IMAGE_BASE}/w1280{backdrop_path}", backdrop_file, epoch)
         if not current():

@@ -78,8 +78,16 @@ class MetadataTests(unittest.TestCase):
     def test_provider_size_limits(self):
         url = "https://example.invalid/data"
         target = self.meta.control_dir / "poster.jpg"
-        responses = [BytesIO(data) for data in (b"{}", b"{} ", b"ok", b"big")]
-        with patch.multiple(tmdb, JSON_LIMIT=2, IMAGE_LIMIT=2), patch(
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QImage
+        image = QImage(10, 15, QImage.Format_RGB32)
+        image.fill(0x00112233)
+        buffer = QBuffer()
+        buffer.open(QIODevice.WriteOnly)
+        self.assertTrue(image.save(buffer, "JPEG"))
+        raw = bytes(buffer.data())
+        responses = [BytesIO(data) for data in (b"{}", b"{} ", raw, raw + b"extra")]
+        with patch.multiple(tmdb, JSON_LIMIT=2, IMAGE_LIMIT=len(raw)), patch(
             "tmdb.urllib.request.urlopen", side_effect=responses
         ):
             self.assertEqual(tmdb.http_json(url), {})
@@ -87,7 +95,7 @@ class MetadataTests(unittest.TestCase):
                 tmdb.http_json(url)
             self.assertTrue(tmdb._download_file(url, target))
             self.assertFalse(tmdb._download_file(url, target))
-            self.assertEqual(target.read_bytes(), b"ok")
+            self.assertEqual(target.read_bytes(), raw)
 
     def test_bulk_image_checks_reuse_one_scan_and_recheck_missing_files(self):
         service = self.meta
