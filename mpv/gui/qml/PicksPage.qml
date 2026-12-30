@@ -102,8 +102,10 @@ Item {
             : tr('На этой странице нет новых вариантов. Можно посмотреть дальше.')
         if (exhausted && !forward.length && cards.length) return tr('Все варианты показаны')
         if (ageFilter && cards.length) return tr(ageFilter === 'unknown' ? 'Возрастная маркировка не найдена'
-                                              : 'Только варианты с подходящим возрастным рейтингом')
-        return tr(external ? 'Новое за пределами библиотеки' : 'Непросмотренное из вашей библиотеки')
+                                              : 'Только варианты с подходящим возрастным рейтингом') +
+            (canFillBatch ? ' (' + cards.length + '/' + batchSize + ')' : '')
+        return tr(external ? 'Новое за пределами библиотеки' : 'Непросмотренное из вашей библиотеки') +
+            (canFillBatch ? ' (' + cards.length + '/' + batchSize + ')' : '')
     }
     readonly property bool scopeReady: shownScope === scope
     property int requestedPage: 1
@@ -113,6 +115,8 @@ Item {
     property bool exhausted: false
     property bool emptyPage: false
     readonly property bool canReplay: cards.length > 0 && scopeReady && !forward.length && exhausted && !failed
+    readonly property bool canFillBatch: external && scopeReady && !forward.length &&
+        nextPage > 0 && cards.length > 0 && cards.length < batchSize
     property bool replaceHistory: true
     property bool replacing: false
     property bool refillAfterLoad: false
@@ -235,6 +239,11 @@ Item {
             history = history.concat([cards]).slice(-12)
             showRemembered(forward[0])
             forward = forward.slice(1)
+        } else if (canFillBatch) {
+            // A bounded online search can finish with only a few matches.
+            // Continue filling this shelf without penalizing the titles already
+            // found or consuming a history slot. Full shelves page normally.
+            refill(nextPage)
         } else if (nextPage) {
             if (explicitSkip && cards.length && !failed) app.skipPicks(cards)
             requestBatch(nextPage, false)
@@ -651,10 +660,12 @@ Item {
                         const n = baseColumns + (row < extra ? 1 : 0)
                         return n * cardWidth + Math.max(0, n - 1) * columnSpacing
                     }
-                    // One bounded repeater; resize only moves existing items.
-                    // This preserves focus, media identity and poster loading.
+                    // Keep the bounded delegates while unused slots are hidden.
+                    // A partial refill otherwise recreates every visible item
+                    // as its integer model expands and contracts, losing focus
+                    // and restarting poster bindings for retained titles.
                     Repeater {
-                        model: shelf.cardCount
+                        model: picks.batchSize
                         onItemAdded: (index, item) => {
                             if (index === 0) shelf.leadCard = item
                             shelf.previewItems = shelf.previewItems.concat([item])
@@ -665,6 +676,7 @@ Item {
                         }
                         PickCard {
                             required property int index
+                            visible: index < shelf.cardCount
                             readonly property int rowIndex: shelf.rowFor(index)
                             width: shelf.cardWidth
                             height: implicitHeight

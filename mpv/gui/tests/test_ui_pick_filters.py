@@ -199,6 +199,75 @@ class PickFilterTests(WindowTests):
             self.assertTrue(self.find('objectName', 'picks-age-reset').isVisible())
             self.assertTrue(self.find('objectName', 'picks-next').isEnabled())
 
+    def test_partial_online_age_continuation_fills_shelf_without_recording_skips(self):
+        self.check_partial_online_continuation('18+')
+
+    def test_partial_online_unfiltered_continuation_fills_shelf_without_recording_skips(self):
+        self.check_partial_online_continuation('')
+
+    def check_partial_online_continuation(self, age):
+        from pick_feedback import SKIP_OPTION
+        from picks import BATCH, Engine
+        rows = [dict(identity=f'tmdb:tv:{i + 1}', key='',
+                     title=f'Age match {i + 1}', kind='series', year='2021',
+                     genres='Drama', url=f'https://www.themoviedb.org/tv/{i + 1}',
+                     poster='', posterSource='', rating='', reason='',
+                     reasonGenre='', ageRating='18+', ageRatingRegion='US',
+                     ageRatingLabel='TV-MA', overview='Synthetic description')
+                for i in range(BATCH + 1)]
+        self.app.settings['features']['online'] = True
+        self.window.setProperty('picksState', {'external': True, 'kind': 'series',
+                                'filters': {'online:series': {'age': age}}})
+        calls = []
+
+        def sparse(engine, req, **kwargs):
+            if kwargs.get('warm'):
+                return [], '', 0
+            calls.append((req.page, req.limit, req.age))
+            return {1: ([], '', 2), 2: (rows[:1], '', 3), 3: ([], '', 4),
+                    4: (rows[1:BATCH], '', 5), 5: (rows[BATCH:], '', 0)}[req.page]
+
+        with patch.object(Engine, '_build', autospec=True, side_effect=sparse):
+            self.app.navigate('picks')
+            self.shelf = self.find('objectName', 'recommendation-shelf')
+            self.wait_for(lambda: not self.shelf.property('loading'))
+            self.assertTrue(self.find('objectName', 'picks-empty').isVisible())
+            QTest.qWait(50)  # Wait for the empty-state row to finish layout.
+            button = self.find('objectName', 'picks-empty-retry')
+            self.assertTrue(button.isEnabled())
+            self.assertTrue(self.shelf.property('scopeReady'))
+            self.assertEqual(self.shelf.property('nextPage'), 2)
+            self.click(button)
+            self.wait_for(lambda: len(calls) >= 2)
+            self.wait_for(lambda: not self.shelf.property('loading'))
+            self.assertEqual(self.titles(), {rows[0]['title']}, (calls, self.shelf.property('errorText')))
+            self.assertTrue(self.shelf.property('canFillBatch'))
+            self.assertIn(f'(1/{BATCH})', self.find('objectName', 'picks-status').property('text'))
+            first = self.find('objectName', 'pick-title')
+            # Even another empty provider page must retain the first match.
+            self.click(self.find('objectName', 'picks-next'))
+            self.wait_for(lambda: not self.shelf.property('loading'))
+            self.assertEqual(self.titles(), {rows[0]['title']})
+            self.assertTrue(self.shelf.property('emptyPage'))
+            self.assertTrue(self.shelf.property('canFillBatch'))
+            self.assertNotIn(SKIP_OPTION, self.app.journal.options)
+            self.click(self.find('objectName', 'picks-next'))
+            self.wait_for(lambda: not self.shelf.property('loading'))
+            self.assertEqual(self.titles(), {row['title'] for row in rows[:BATCH]})
+            self.assertEqual(self.named('pick-title')[0], first)
+            self.assertFalse(self.find('objectName', 'picks-back').isEnabled())
+            self.assertNotIn(SKIP_OPTION, self.app.journal.options)
+            self.assertFalse(self.shelf.property('canFillBatch'))
+            self.assertEqual(calls, [(1, BATCH, age), (2, BATCH, age),
+                                     (3, BATCH - 1, age), (4, BATCH - 1, age)])
+            # Once full, the existing explicit skip and normal pager remain.
+            self.click(self.find('objectName', 'picks-next'))
+            self.wait_for(lambda: not self.shelf.property('loading'))
+            self.assertEqual(self.titles(), {rows[-1]['title']})
+            self.assertTrue(self.find('objectName', 'picks-back').isEnabled())
+            self.assertEqual(len(self.app.journal.options[SKIP_OPTION]), BATCH)
+            self.assertEqual(calls[-1], (5, BATCH, age))
+
     def test_clear_age_while_loading_ignores_stale_provider_reply(self):
         self.prepare()
         from picks import Engine
