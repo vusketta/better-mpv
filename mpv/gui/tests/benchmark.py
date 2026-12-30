@@ -307,7 +307,8 @@ def scroll_test(app, engine, window):
         p95 = statistics.quantiles(times, n=100, method="inclusive")[94]
         print(f"{label}: median={statistics.median(times):.2f} ms p95={p95:.2f} ms "
               f">25ms={sum(t > 25 for t in times)} late_frames={sum(n > 0 for n in late)}/{len(rows)} "
-              f"missing={sum(late)}/{sum(visible)} ({sum(late)/sum(visible):.2%})", flush=True)
+              f"missing={sum(late)}/{sum(visible)} ({sum(late)/sum(visible):.2%}) "
+              f"long_steps={[i for i, t in enumerate(times, 1) if t > 25]}", flush=True)
         QTest.qWait(750)
     probe.deleteLater()
 

@@ -102,11 +102,42 @@ Column {
         model: app.libraryRows
         cellWidth: Math.max(1, Math.floor(width / columns))
         cellHeight: Math.max(1, Math.ceil(cardWidth * 1.5) + 94 + gap)
+        // Let GridView incubate up to two extra rows before the first scroll.
+        // Once ready, return them to the reuse pool instead of moving a larger
+        // delegate window through the whole library.
+        property bool priming: true
+        readonly property int initialRows: Math.ceil((height + displayMarginBeginning) / cellHeight)
+        // Navigation can publish an unfiltered model and immediately replace
+        // it with search results. Let that event finish before incubating rows.
+        Timer {
+            interval: 0
+            running: root.priming && !root.incubating && root.visible
+                     && root.count > (root.initialRows + 2) * root.columns
+            onTriggered: root.incubating = true
+        }
+        property bool incubating: false
+        cacheBuffer: incubating ? 2 * cellHeight : 0
+        function finishPriming() {
+            priming = false
+            incubating = false
+        }
+        function drainPriming() {
+            // Finish any pending asynchronous delegate while its index and
+            // QML context still exist. Force just this layout synchronously.
+            if (!incubating || disposing) return
+            drainPending = true
+            finishPriming()
+            forceLayout()
+            drainPending = false
+        }
         // Keep adjacent controls reachable with Tab and Backtab across resizes.
-        cacheBuffer: 0
         displayMarginBeginning: Math.round(cellHeight * (followKeyboardFocus ? 0.6 : 0.15))
-        displayMarginEnd: displayMarginBeginning
+        property bool drainPending: false
+        displayMarginEnd: displayMarginBeginning + (drainPending ? 2 * cellHeight : 0)
         reuseItems: true
+        function restoreTabOrder() {
+            if (!disposing) app.libraryRows.orderDelegates(contentItem)
+        }
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         bottomMargin: 20
@@ -170,7 +201,7 @@ Column {
         }
         onContentHeightChanged: wheelMotion.stop()
 
-        // Warm only the images beyond the viewport. No extra focusable delegates.
+        // During scrolling, look ahead with images alone.
         readonly property int posterWidth: Math.max(128, Math.ceil(cardWidth * Math.min(2, Screen.devicePixelRatio) / 64) * 64)
         property real previousY: 0
         property int ahead: 1
@@ -185,13 +216,15 @@ Column {
             const end = Math.max(0, Math.ceil((contentY + height + displayMarginEnd) / cellHeight))
             const edge = ahead > 0 ? end : first
             if (!force && edge === lastEdge) return
+            const refresh = force || lastEdge < 0
             lastEdge = edge
-            app.libraryRows.prefetchPosters(first * columns, end * columns, columns, ahead, posterWidth)
+            app.libraryRows.prefetchPosters(first * columns, end * columns, columns, ahead, posterWidth, refresh)
         }
         onContentYChanged: {
             const delta = contentY - previousY
             previousY = contentY
             if (!delta) return
+            if (priming && !incubating) finishPriming()
             const distance = Math.abs(delta) / cellHeight
             const next = (delta > 0 ? 1 : -1) * (distance >= 0.2 ? 3 : distance >= 0.08 ? 2 : 1)
             const changed = next !== ahead
@@ -201,7 +234,10 @@ Column {
         Component.onCompleted: preparePosters(true)
         onVisibleChanged: {
             if (visible) preparePosters(false)
-            else wheelMotion.stop()
+            else {
+                wheelMotion.stop()
+                drainPriming()
+            }
         }
         onPosterWidthChanged: preparePosters(true)
         onColumnsChanged: preparePosters(true)
@@ -254,11 +290,12 @@ Column {
         }
         Connections {
             target: root.disposing ? null : root.Window.window
+            function onClosing() { root.drainPriming() }
             function onActiveFocusItemChanged() { root.scheduleKeyboardReveal(true) }
         }
         Component.onDestruction: {
             disposing = true
-            app.libraryRows.prefetchPosters(0, 0, 0, 0, 0)
+            app.libraryRows.prefetchPosters(0, 0, 0, 0, 0, false)
             stopKeyboardFollow()
             if (headerPosition) headerPosition.stop()
         }
@@ -279,6 +316,7 @@ Column {
             if (!row || row.parent !== root.contentItem || row.pooled ||
                     !row.visible || row.index < 0 || row.index >= root.count)
                 return false
+            if (priming && !incubating) finishPriming()
             wheelMotion.stop()
             const top = item.mapToItem(root, 0, 0).y
             if (top < 0 || top + item.height > root.height) {
@@ -302,10 +340,12 @@ Column {
             target: app.libraryRows
             function onDataChanged() { root.preparePosters(true) }
             function onRowsInserted() { root.preparePosters(true) }
+            function onRowsAboutToBeRemoved() { root.drainPriming() }
             function onRowsRemoved() { root.preparePosters(true) }
         }
         Connections {
             target: app
+            function onPageAboutToChange() { root.drainPriming() }
             function onNavSectionChanged() {
                 wheelMotion.stop()
                 root.stopKeyboardFollow()
@@ -347,6 +387,11 @@ Column {
 
         delegate: Item {
             id: delegateRow
+            function checkBuffer() {
+                if (root.incubating && index + 1 >= Math.min(root.count, (root.initialRows + 2) * root.columns))
+                    Qt.callLater(root.finishPriming)
+            }
+            Component.onCompleted: checkBuffer()
             objectName: 'library-poster-row'
             required property int index
             required property var showCard
@@ -359,7 +404,11 @@ Column {
             onYChanged: root.focusedRowMoved(delegateRow)
             onHeightChanged: root.focusedRowMoved(delegateRow)
             GridView.onPooled: pooled = true
-            GridView.onReused: pooled = false
+            GridView.onReused: {
+                pooled = false
+                checkBuffer()
+                Qt.callLater(root.restoreTabOrder)
+            }
             PosterCard {
                 libraryPoster: true
                 width: root.cardWidth

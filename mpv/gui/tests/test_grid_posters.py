@@ -9,7 +9,7 @@ import main  # Configure the PySide6 DLL search path when this test runs alone.
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
-from grid_posters import GridPosters, poster_window
+from grid_posters import GridPosters, SAVE_IDLE_SECONDS, poster_window
 from ui_fixture import WindowTests, walk
 
 
@@ -63,6 +63,45 @@ class GridPosterTests(unittest.TestCase):
             self.cache.schedule(["ignored"], 192)
             self.assertEqual(work, [("first", 192), ("new", 320)])
 
+    def test_overlap_rechecks_only_new_or_invalidated_hits(self):
+        cache = self.cache
+        a, b, c = [poster(self.folder, n) for n in range(3)]
+        cache._prepare(a, 192)
+        cache._prepare(b, 192)
+        # Inspect the queue before workers drain it.
+        with patch.object(cache, "_limit", 0):
+            cache.schedule([a, b], 192)
+            cache.schedule([b, c], 192)
+            self.assertEqual(cache._pending, [(c, 192)])
+            cache.schedule([b, c], 192, refresh=True)
+            self.assertEqual(cache._pending, [(c, 192), (b, 192)])
+            cache.schedule([a, b], 192)
+            self.assertEqual(cache._pending, [(a, 192)])
+            cache.schedule([a, b], 256)
+            self.assertEqual(cache._pending, [(a, 256), (b, 256)])
+
+    def test_idle_delay_starts_after_slow_decode(self):
+        cache = self.cache
+        url = poster(self.folder, 1)
+        prepare = cache._prepare
+        saved = threading.Event()
+        with patch("grid_posters.time") as clock, patch.object(cache, "_save", lambda *_: saved.set()):
+            clock.monotonic.return_value = 10
+
+            def slow_decode(*args):
+                prepare(*args)
+                clock.monotonic.return_value = 12
+
+            with patch.object(cache, "_prepare", slow_decode):
+                cache.schedule([url], 192)
+                with cache._changed:
+                    self.assertTrue(cache._changed.wait_for(lambda: not cache._pending and not cache._busy, 3))
+                    self.assertFalse(saved.is_set())
+                    self.assertGreaterEqual(cache._save_after, 12 + SAVE_IDLE_SECONDS)
+                    clock.monotonic.return_value = 13
+                    cache._changed.notify_all()
+                self.assertTrue(saved.wait(2))
+
     def test_disk_hit_versioning_and_original_fallback(self):
         cache = self.cache
         url = poster(self.folder, 1)
@@ -100,6 +139,43 @@ class GridPosterTests(unittest.TestCase):
 
 
 class GridPosterUiTests(WindowTests):
+    def test_search_and_navigation_can_interrupt_initial_buffer(self):
+        app = self.app
+        app.setFeature("online", False)
+        app._publish_views([dict(app._all_views[0], id=f"test-{n}", displayTitle=f"Test {n:03d}")
+                            for n in range(80)])
+        for action in ("search", "leave"):
+            app.navigate("library")
+            grid = self.find("objectName", "library-grid")
+            QTest.qWait(10)
+            if action == "search":
+                app.setSearch("Test 000")
+                QTest.qWait(50)
+                self.assertEqual(app.librarySize, 1)
+                self.assertEqual(grid.property("cacheBuffer"), 0)
+                self.find("title", "Test 000")
+            app.navigate("continue")
+            QTest.qWait(50)
+        # tearDown also checks for Qt warnings about cancelled delegates.
+
+    def test_initial_buffer_is_released_and_not_rebuilt_on_return(self):
+        app = self.app
+        app.setFeature("online", False)
+        self.window.resize(1400, 900)
+        rows = [dict(app._all_views[0], id=f"test-{n}", displayTitle=f"Test {n:03d}") for n in range(80)]
+        app._publish_views(rows)
+        app.navigate("library")
+        grid = self.find("objectName", "library-grid")
+        self.wait_for(lambda: not grid.property("priming"))
+        self.assertEqual(grid.property("cacheBuffer"), 0)
+        grid.setProperty("contentY", grid.property("cellHeight") * 3)
+        QTest.qWait(70)
+        grid.setProperty("contentY", 0)
+        QTest.qWait(70)
+        self.assertEqual(grid.property("cacheBuffer"), 0)
+        self.assertTrue(grid.property("atYBeginning"))
+        self.find("title", "Test 000")
+
     def test_prefetched_grid_keeps_originals_and_clears_both_caches(self):
         app = self.app
         app.setFeature("online", False)

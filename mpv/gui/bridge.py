@@ -94,6 +94,7 @@ class _MetadataJob:
 
 class ControlBridge(PlaybackBridge):
     # --- сигналы свойств ---
+    pageAboutToChange = Signal()
     pageChanged = Signal()
     navSectionChanged = Signal()
     searchChanged = Signal()
@@ -1722,6 +1723,8 @@ class ControlBridge(PlaybackBridge):
             self.cancelDeletion()
         old_page = self._page
         old_nav = self._nav_section
+        if page != old_page:
+            self.pageAboutToChange.emit()
         self._page = page
         if page in LIST_PAGES:
             self._nav_section = page

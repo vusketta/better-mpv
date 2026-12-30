@@ -13,6 +13,7 @@ from PySide6.QtQuick import QQuickImageProvider
 
 RAM_LIMIT = 32 * 1024 * 1024
 DISK_LIMIT = 96 * 1024 * 1024
+SAVE_IDLE_SECONDS = 0.3
 _POSTER = re.compile(r"poster_(?:en_)?(?:movie_)?[0-9]+[.]jpg")
 _THUMBNAIL = re.compile(r"poster_(?:en_)?(?:movie_)?[0-9]+-[0-9]+-[0-9]+-[0-9]+[.]jpg")
 
@@ -35,6 +36,7 @@ class GridPosters:
         self.folder = image_dir / "grid-v1"
         self._changed = threading.Condition()
         self._pending = []
+        self._window = set()
         self._workers = []
         self._limit = min(5, max(1, (os.cpu_count() or 2) - 1))
         self._busy = set()
@@ -47,15 +49,24 @@ class GridPosters:
         self._files = None
         self._disk_bytes = 0
 
-    def schedule(self, urls, width):
+    def schedule(self, urls, width, *, refresh=False):
         with self._changed:
             if self._closed:
                 return
             keys = dict.fromkeys((url, width) for url in urls) if 128 <= width <= 512 else {}
-            # Validate previous hits behind fresh work, always off the GUI thread.
-            self._pending = sorted((key for key in keys if key not in self._busy),
-                                   key=self._images.__contains__)
-            self._save_after = time.monotonic() + 0.3
+            # Adjacent windows overlap by up to two rows. Recheck a RAM hit when
+            # it re-enters the window or the model changes, not at every step.
+            fresh, validate = [], []
+            for key in keys:
+                if key in self._busy:
+                    continue
+                if key not in self._images:
+                    fresh.append(key)
+                elif refresh or key not in self._window:
+                    validate.append(key)
+            self._window = set(keys)
+            self._pending = fresh + validate
+            self._save_after = time.monotonic() + SAVE_IDLE_SECONDS
             limit = min(self._limit, len(self._pending))
             while len(self._workers) < limit:
                 worker = threading.Thread(target=self._run, args=(not self._workers,),
@@ -68,6 +79,7 @@ class GridPosters:
         with self._changed:
             self._closed = True
             self._pending.clear()
+            self._window.clear()
             self._images.clear()
             self._by_name.clear()
             self._unsaved.clear()
@@ -101,7 +113,7 @@ class GridPosters:
         while True:
             with self._changed:
                 while not self._closed and not self._pending:
-                    if writer and self._unsaved:
+                    if writer and self._unsaved and not self._busy:
                         delay = self._save_after - time.monotonic()
                         if delay <= 0:
                             break
@@ -129,6 +141,11 @@ class GridPosters:
                 if key:
                     with self._changed:
                         self._busy.discard(key)
+                        # The last job may finish long after schedule(). Start the
+                        # idle period here so writing cannot race the first frames.
+                        if not self._busy and not self._pending and self._unsaved:
+                            self._save_after = time.monotonic() + SAVE_IDLE_SECONDS
+                            self._changed.notify_all()
 
     def _prepare(self, url, width):
         source = Path(QUrl(url).toLocalFile())
@@ -170,7 +187,6 @@ class GridPosters:
             self._bytes += image.sizeInBytes()
             if save:
                 self._unsaved[name] = None
-                self._changed.notify_all()
             while self._bytes > RAM_LIMIT:
                 self._discard(next(iter(self._images)))
 

@@ -112,6 +112,20 @@ class LibraryFocusTests(WindowTests):
         self.assertFalse(row.property('pooled'))
         return row.property('index')
 
+    def test_tab_order_after_scrolling_recycled_cards_back_to_start(self):
+        self.window.resize(1400, 900)
+        self.seed_rows()
+        grid = self.grid()
+        self.wait_for(lambda: not grid.property('priming'))
+        for offset in (1.5, 3.5, 1, 0):
+            grid.setProperty('contentY', grid.property('cellHeight') * offset)
+            QTest.qWait(70)
+        self.find('title', 'Fiction 000').forceActiveFocus(Qt.TabFocusReason)
+        forward = [self.tab() for _ in range(40)]
+        self.assertEqual(sorted(set(forward)), list(range(max(forward) + 1)))
+        self.assertEqual(forward, sorted(forward))
+        self.assertGreater(max(forward), grid.property('columns'))
+
     def test_tab_backtab_and_resize_reveal_without_replacing_focused_item(self):
         self.seed_rows()
         self.window.resize(1020, 700)
