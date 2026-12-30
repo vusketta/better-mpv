@@ -1981,6 +1981,9 @@ class MetadataService:
                 if not isinstance(ep, dict) or not series_status.number(ep.get("episode_number")) or "air_date" not in ep:
                     partial = True
                     continue
+                if "season_number" in ep and series_status.number(ep["season_number"]) != season:
+                    partial = True
+                    continue
                 number = str(ep["episode_number"])
                 day = series_status.air_date(ep.get("air_date"))
                 if ep["air_date"] not in (None, "") and not day:

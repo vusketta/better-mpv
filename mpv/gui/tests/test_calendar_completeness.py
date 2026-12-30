@@ -60,6 +60,18 @@ class ProviderCompletenessTests(unittest.TestCase):
             result = self.service._schedule(meta, old, "synthetic", self.service.cache_epoch)
         self.assertEqual(result["2"], {})
 
+    def test_tmdb_episode_from_another_season(self):
+        meta = dict(tmdb_id=42, last_season=2, ongoing=True)
+        old = {"schedule": {"2": {"3": self.today}}}
+        payload = dict(season_number=2, episodes=[
+            dict(season_number=1, episode_number=3, air_date=self.tomorrow),
+            dict(season_number=2, episode_number=4, air_date=self.tomorrow),
+        ])
+        with patch("tmdb.http_json", return_value=payload):
+            result = self.service._schedule(meta, old, "synthetic", self.service.cache_epoch)
+        self.assertEqual(result["2"], {"3": self.today, "4": self.tomorrow})
+        self.assertTrue(meta["schedule_error"])
+
     def test_tmdb_air_date_refreshes_at_hourly_interval(self):
         show = {"folder":"Example"}
         now = time.time()
@@ -122,6 +134,19 @@ class ProviderCompletenessTests(unittest.TestCase):
         self.assertTrue(event["aired"])
         self.assertEqual(event["episode"],1)
 
+    def test_anilist_missing_pagination_does_not_confirm_last_page(self):
+        now = int(time.time())
+        nodes = [dict(episode=n, airingAt=now+n*3600) for n in range(1, 26)]
+        for info in (None, {}, {"hasNextPage": "false"}):
+            page = dict(nodes=nodes, pageInfo=info)
+            with self.subTest(info=info), patch("anilist.request", return_value={
+                    "Media": dict(id=42, airingSchedule=page)}) as request:
+                result = anilist.schedule(42)
+                self.assertTrue(result.partial)
+                self.assertEqual(len(result), 25)
+                self.assertEqual(request.call_count, 1)
+                self.assertEqual(result.retry_after, anilist.RETRY_DELAY)
+
     def test_anilist_pagination_recent_exact_id_and_rate_limit(self):
         now = int(time.time())
         def response(page):
@@ -172,6 +197,29 @@ class CalendarCompletenessUiTests(WindowTests):
             self.window.resize(width,height)
             QTest.qWait(80)
             self.assertEqual(self.find("objectName","releaseFeed").property("count"),1)
+
+    def test_anilist_malformed_episode_keeps_previous_date(self):
+        app = self.app
+        client = app.anilist
+        now = int(time.time())
+        app.journal.save("anilist_cache", {"42": {"times": {"3": now+7200}, "updated": now}})
+        nodes = [dict(episode=2, airingAt=now+3600), dict(episode=3, airingAt=None)]
+        page = dict(nodes=nodes, pageInfo=dict(hasNextPage=False))
+        with patch("anilist.request", return_value={"Media": dict(id=42, airingSchedule=page)}), \
+                patch.object(app, "animeIds", return_value={42}), patch.object(client, "pump"):
+            def refresh():
+                result = anilist.schedule(42, include_titles=True)
+                client.finish((client.generation, 42, None, result, 0))
+
+            refresh()
+            self.assertEqual(client.cache["42"]["times"], {"2": now+3600, "3": now+7200})
+            self.assertTrue(client.cache["42"]["partial"])
+            self.assertIn(42, client.pending)
+            client.pending.pop(42)
+            nodes.pop()
+            refresh()
+            self.assertEqual(client.cache["42"]["times"], {"2": now+3600})
+            self.assertFalse(client.cache["42"].get("partial"))
 
     def test_anilist_partial_cache_retained_and_retries_bounded(self):
         app = self.app

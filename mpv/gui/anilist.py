@@ -129,10 +129,13 @@ def schedule(media, *, include_announcement=False, include_titles=False):
 
     def add(items, *, recent=False):
         for item in items:
-            if not isinstance(item, dict):
-                continue
-            ep, stamp = item.get("episode"), item.get("airingAt")
+            ep = item.get("episode") if isinstance(item, dict) else None
+            stamp = item.get("airingAt") if isinstance(item, dict) else None
             if type(ep) is not int or not 0 < ep <= 99999 or type(stamp) is not int or not 0 < stamp < 4102444800:
+                # A broken upcoming row cannot confirm that a cached episode was withdrawn.
+                if not recent:
+                    result.partial = True
+                    result.retry_after = RETRY_DELAY
                 continue
             if recent and (type(item.get("mediaId")) is not int or item["mediaId"] != media
                            or not since < stamp < until):
@@ -160,7 +163,11 @@ def schedule(media, *, include_announcement=False, include_titles=False):
             add(items)
             if isinstance(data.get("nextAiringEpisode"), dict):
                 add([data["nextAiringEpisode"]])
-            if not (connection.get("pageInfo") or {}).get("hasNextPage"):
+            page_info = connection.get("pageInfo")
+            more = page_info.get("hasNextPage") if isinstance(page_info, dict) else None
+            if type(more) is not bool:
+                raise ValueError("Invalid AniList pagination")
+            if not more:
                 break
         except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError,
                 RecursionError, OverflowError) as exc:
