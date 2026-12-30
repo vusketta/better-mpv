@@ -100,12 +100,13 @@ Item {
         if (emptyPage) return ageFilter
             ? tr('Подходящие рейтинги на этой странице не найдены. Можно продолжить поиск или сбросить возраст.')
             : tr('На этой странице нет новых вариантов. Можно посмотреть дальше.')
-        if (exhausted && !forward.length && cards.length) return tr('Все варианты показаны')
+        if (exhausted && !forward.length && cards.length) return tr('Все варианты показаны') +
+            (showBatchCount ? ' (' + cards.length + '/' + batchSize + ')' : '')
         if (ageFilter && cards.length) return tr(ageFilter === 'unknown' ? 'Возрастная маркировка не найдена'
                                               : 'Только варианты с подходящим возрастным рейтингом') +
-            (canFillBatch ? ' (' + cards.length + '/' + batchSize + ')' : '')
+            (showBatchCount ? ' (' + cards.length + '/' + batchSize + ')' : '')
         return tr(external ? 'Новое за пределами библиотеки' : 'Непросмотренное из вашей библиотеки') +
-            (canFillBatch ? ' (' + cards.length + '/' + batchSize + ')' : '')
+            (showBatchCount ? ' (' + cards.length + '/' + batchSize + ')' : '')
     }
     readonly property bool scopeReady: shownScope === scope
     property int requestedPage: 1
@@ -117,11 +118,12 @@ Item {
     readonly property bool canReplay: cards.length > 0 && scopeReady && !forward.length && exhausted && !failed
     readonly property bool canFillBatch: external && scopeReady && !forward.length &&
         nextPage > 0 && cards.length > 0 && cards.length < batchSize
+    readonly property bool showBatchCount: canFillBatch || (columns < batchSize && cards.length > columns)
     property bool replaceHistory: true
     property bool replacing: false
     property bool refillAfterLoad: false
     property bool replayAfterAgeReset: false
-    readonly property int batchSize: 8
+    readonly property int batchSize: app.pickBatchSize
     property string errorText: ''
     readonly property bool failed: errorText !== ''
     readonly property int columns: shelf.capacity
@@ -450,113 +452,137 @@ Item {
         }
     }
     ColumnLayout {
-        anchors.fill: parent
+        id: workspace
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
         anchors.bottomMargin: 8
+        width: Math.min(parent.width, 1520)
         spacing: 8
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            Rectangle {
-                implicitWidth: sources.implicitWidth + 6
-                implicitHeight: 40
-                color: app.theme.colors.panel
-                radius: T.radius
-                Row {
-                    id: sources; anchors.centerIn: parent; spacing: 2
-                    Choice { objectName: 'picks-online'; text: picks.tr('Найти новое'); checked: picks.external
-                        onClicked: picks.switchSource(true, picks.kind) }
-                    Choice { objectName: 'picks-local'; text: picks.tr('Из библиотеки'); checked: !picks.external
-                        onClicked: picks.switchSource(false, picks.kind) }
-                }
-            }
-            Item { Layout.fillWidth: true }
-            Row {
-                spacing: 2
-                Choice { objectName: 'picks-movie'; text: picks.tr('Фильмы'); checked: picks.kind === 'movie'
-                    onClicked: picks.switchSource(picks.external, 'movie') }
-                Choice { objectName: 'picks-series'; text: picks.tr('Сериалы'); checked: picks.kind === 'series'
-                    onClicked: picks.switchSource(picks.external, 'series') }
-                Choice { objectName: 'picks-anime'; text: picks.tr('Аниме'); checked: picks.kind === 'anime'
-                    onClicked: picks.switchSource(picks.external, 'anime') }
-            }
-        }
-        PickFilters { controller: picks }
-        Rectangle { Layout.fillWidth: true; height: 1; color: app.theme.colors.line }
-        RowLayout {
+        readonly property bool showShelf: picks.loading || picks.cards.length > 0
+        // Bound available height without referring back to actual card size.
+        readonly property int galleryBudget: Math.max(100, height - controls.implicitHeight -
+                                                            preview.panelHeight - 3 * spacing)
+        ColumnLayout {
+            id: controls
             Layout.fillWidth: true
             spacing: 8
-            Rectangle {
-                Layout.preferredWidth: 3
-                Layout.preferredHeight: 29
-                radius: 1.5; color: app.theme.colors.accent
-            }
-            ColumnLayout {
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: 0
-                Text {
-                    Layout.fillWidth: true
-                    text: picks.tr('Для вас')
-                    color: app.theme.colors.ink
-                    font.family: T.display; font.pixelSize: 22; font.bold: true
-                    elide: Text.ElideRight
+                spacing: 6
+                Rectangle {
+                    implicitWidth: sources.implicitWidth + 6
+                    implicitHeight: 40
+                    color: app.theme.colors.panel
+                    radius: T.radius
+                    Row {
+                        id: sources; anchors.centerIn: parent; spacing: 2
+                        Choice { objectName: 'picks-online'; text: picks.tr('Найти новое'); checked: picks.external
+                            onClicked: picks.switchSource(true, picks.kind) }
+                        Choice { objectName: 'picks-local'; text: picks.tr('Из библиотеки'); checked: !picks.external
+                            onClicked: picks.switchSource(false, picks.kind) }
+                    }
                 }
-                Text {
-                    objectName: 'picks-status'
-                    Layout.fillWidth: true
-                    text: picks.statusCaption()
-                    color: picks.failed ? app.theme.colors.gold : app.theme.colors.muted
-                    font.family: T.family; font.pixelSize: 12
-                    textFormat: Text.PlainText; elide: Text.ElideRight
-                    ToolTip.visible: truncated && statusHover.hovered
-                    ToolTip.text: text
-                    HoverHandler { id: statusHover }
+                Item { Layout.fillWidth: true }
+                Rectangle {
+                    implicitWidth: kinds.implicitWidth + 6
+                    implicitHeight: 40
+                    color: app.theme.colors.panel
+                    radius: T.radius
+                    Row {
+                        id: kinds; anchors.centerIn: parent; spacing: 2
+                    Choice { objectName: 'picks-movie'; text: picks.tr('Фильмы'); checked: picks.kind === 'movie'
+                        onClicked: picks.switchSource(picks.external, 'movie') }
+                    Choice { objectName: 'picks-series'; text: picks.tr('Сериалы'); checked: picks.kind === 'series'
+                        onClicked: picks.switchSource(picks.external, 'series') }
+                    Choice { objectName: 'picks-anime'; text: picks.tr('Аниме'); checked: picks.kind === 'anime'
+                        onClicked: picks.switchSource(picks.external, 'anime') }
+                    }
                 }
             }
-            IconButton {
-                objectName: 'picks-refresh'
-                visible: !picks.canReplay && (picks.loading || !!picks.cards.length)
-                implicitWidth: 36; implicitHeight: 36
-                glyph: 'refresh'; flatStyle: true
-                hint: picks.tr('Новая подборка')
-                enabled: !picks.loading && (!picks.scopeReady || !picks.exhausted || picks.failed)
-                onClicked: picks.skipAndRefresh()
-            }
-            IconButton {
-                objectName: 'picks-back'
-                visible: picks.loading || !!picks.cards.length || !!picks.history.length
-                implicitWidth: 36; implicitHeight: 36
-                glyph: 'arrow_back'
-                hint: picks.tr('Предыдущая подборка')
-                enabled: !picks.loading && picks.scopeReady && picks.history.length > 0
-                onClicked: picks.back()
-            }
-            UiButton {
-                objectName: 'picks-next'
-                visible: !picks.canReplay && (picks.loading || !!picks.cards.length)
-                implicitHeight: 36
-                glyph: 'arrow_forward'
-                text: picks.tr('Показать ещё')
-                enabled: !picks.loading && picks.scopeReady && (picks.forward.length > 0 || picks.nextPage > 0)
-                onClicked: picks.next(true)
-            }
-            UiButton {
-                objectName: 'picks-restart'
-                visible: picks.canReplay
-                enabled: !picks.loading
-                implicitHeight: 36
-                glyph: 'replay'
-                text: picks.tr('Показать заново')
-                onClicked: picks.restart()
-            }
-            UiButton {
-                objectName: 'picks-retry'
-                visible: picks.failed && picks.cards.length > 0
-                implicitHeight: 36; text: picks.tr('Повторить')
-                onClicked: picks.retry()
+            PickFilters { controller: picks }
+            Rectangle { Layout.fillWidth: true; height: 1; color: app.theme.colors.line }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Rectangle {
+                    Layout.preferredWidth: 3
+                    Layout.preferredHeight: 29
+                    radius: 1.5; color: app.theme.colors.accent
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 0
+                    Text {
+                        Layout.fillWidth: true
+                        text: picks.tr('Для вас')
+                        color: app.theme.colors.ink
+                        font.family: T.family; font.pixelSize: 20; font.bold: true
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        objectName: 'picks-status'
+                        Layout.fillWidth: true
+                        text: picks.statusCaption()
+                        color: picks.failed ? app.theme.colors.gold : app.theme.colors.muted
+                        font.family: T.family; font.pixelSize: 12
+                        textFormat: Text.PlainText; elide: Text.ElideRight
+                        ToolTip.visible: truncated && statusHover.hovered
+                        ToolTip.text: text
+                        HoverHandler { id: statusHover }
+                    }
+                }
+                IconButton {
+                    objectName: 'picks-refresh'
+                    visible: !picks.canReplay && (picks.loading || !!picks.cards.length)
+                    implicitWidth: 36; implicitHeight: 36
+                    glyph: 'refresh'; flatStyle: true
+                    hint: picks.tr('Новая подборка')
+                    enabled: !picks.loading && (!picks.scopeReady || !picks.exhausted || picks.failed)
+                    onClicked: picks.skipAndRefresh()
+                }
+                IconButton {
+                    objectName: 'picks-back'
+                    visible: picks.loading || !!picks.cards.length || !!picks.history.length
+                    implicitWidth: 36; implicitHeight: 36
+                    glyph: 'arrow_back'
+                    hint: picks.tr('Предыдущая подборка')
+                    enabled: !picks.loading && picks.scopeReady && picks.history.length > 0
+                    onClicked: picks.back()
+                }
+                UiButton {
+                    objectName: 'picks-next'
+                    visible: !picks.canReplay && (picks.loading || !!picks.cards.length)
+                    implicitHeight: 36
+                    glyph: 'arrow_forward'
+                    primary: true
+                    text: picks.tr('Показать ещё')
+                    enabled: !picks.loading && picks.scopeReady && (picks.forward.length > 0 || picks.nextPage > 0)
+                    onClicked: picks.next(true)
+                }
+                UiButton {
+                    objectName: 'picks-restart'
+                    visible: picks.canReplay
+                    enabled: !picks.loading
+                    implicitHeight: 36
+                    glyph: 'replay'
+                    text: picks.tr('Показать заново')
+                    onClicked: picks.restart()
+                }
+                UiButton {
+                    objectName: 'picks-retry'
+                    visible: picks.failed && picks.cards.length > 0
+                    implicitHeight: 36; text: picks.tr('Повторить')
+                    onClicked: picks.retry()
+                }
             }
         }
         Item {
             Layout.fillWidth: true; Layout.fillHeight: true
+            // The description sits immediately below the posters on tall
+            // windows; compact windows retain a scrollable gallery.
+            Layout.preferredHeight: workspace.showShelf ? Math.min(workspace.galleryBudget, shelf.implicitHeight) : -1
+            Layout.maximumHeight: workspace.showShelf ? Layout.preferredHeight : Number.POSITIVE_INFINITY
             Flickable {
                 id: scroller
                 objectName: 'picks-scroll'
@@ -566,7 +592,11 @@ Item {
                 contentWidth: width
                 contentHeight: shelf.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { width: 5 }
+                ScrollBar.vertical: ScrollBar {
+                    objectName: 'picks-scrollbar'
+                    width: 7
+                    policy: scroller.contentHeight > scroller.height + 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                }
                 // Clamp the scroll position if a reflow removes the lower row;
                 // when a keyboard control is focused, reveal it after layout.
                 onContentHeightChanged: {
@@ -604,23 +634,23 @@ Item {
                     id: shelf
                     objectName: 'picks-grid'
                     width: scroller.width
-                    // Reserve the same breathing room on both sides, including
-                    // room for the vertical scrollbar. Keep eight cards on a
-                    // single row when readable, otherwise use balanced rows.
-                    readonly property int columnSpacing: 12
-                    readonly property int rowSpacing: 17
+                    // Six cards at comfortable widths; compact viewports use
+                    // two balanced rows of three. Reserve scrollbar breathing
+                    // room and keep all slots independent of current results.
+                    readonly property int columnSpacing: 16
+                    readonly property int rowSpacing: 18
                     readonly property int sideInset: 9
-                    readonly property int minCardWidth: 180
+                    readonly property int minCardWidth: 182
                     readonly property int maxCardWidth: 232
                     readonly property real usableWidth: Math.max(0, width - 2 * sideInset)
                     readonly property int fitted: Math.max(1, Math.floor((usableWidth + columnSpacing) /
                                                                          (minCardWidth + columnSpacing)))
-                    readonly property int capacity: fitted >= 8 ? 8 : Math.min(4, fitted)
+                    readonly property int capacity: fitted >= picks.batchSize ? picks.batchSize : Math.min(3, fitted)
                     // On compact-height windows keep at least the first row,
                     // including its caption/actions, above the synopsis panel.
                     readonly property int captionHeight: leadCard ? leadCard.captionHeight : 88
                     readonly property int heightBoundWidth: Math.max(136,
-                        Math.floor((scroller.height - captionHeight - 1) / 1.5))
+                        Math.floor((workspace.galleryBudget - captionHeight - 1) / 1.5))
                     readonly property int cardWidth: Math.max(1, Math.min(maxCardWidth, heightBoundWidth,
                         Math.floor((usableWidth - (capacity - 1) * columnSpacing) / capacity)))
                     // Size from available space, not count; hiding just one
@@ -645,8 +675,8 @@ Item {
                     readonly property real rowHeight: leadCard ? leadCard.implicitHeight : 0
                     implicitHeight: rowCount ? rowCount * rowHeight + (rowCount - 1) * rowSpacing : 0
 
-                    // Rows differ by at most one card (5 => 3+2, 6 => 3+3,
-                    // 7 => 4+3). On wide screens all seven stay on one row.
+                    // Rows differ by at most one card (4 => 2+2, 5 => 3+2).
+                    // On wide screens the complete six-card shelf is one row.
                     function rowFor(index) {
                         const longCards = extra * (baseColumns + 1)
                         if (index < longCards)
@@ -767,7 +797,8 @@ Item {
             Layout.fillWidth: true
             Layout.leftMargin: shelf.sideInset
             Layout.rightMargin: shelf.sideInset
-            Layout.preferredHeight: picks.height >= 730 ? 120 : 96
+            readonly property int panelHeight: picks.height >= 730 ? 120 : 96
+            Layout.preferredHeight: panelHeight
             Layout.minimumHeight: Layout.preferredHeight
             Layout.maximumHeight: Layout.preferredHeight
             radius: T.radius
@@ -776,7 +807,7 @@ Item {
             clip: true
             // Make the synopsis use the entire panel at any window width;
             // scale the type moderately without changing the reserved height.
-            readonly property int descriptionSize: width >= 1600 ? 16 : width >= 1100 ? 15 : 13
+            readonly property int descriptionSize: picks.width >= 1600 ? 16 : width >= 1100 ? 15 : 13
             readonly property var row: picks.previewEntry
             // Show only the general title synopsis; spoiler protection applies
             // to unwatched episode titles, ratings and frames, never used here.
@@ -833,5 +864,6 @@ Item {
                 }
             }
         }
+        Item { Layout.fillHeight: true; visible: workspace.showShelf }
     }
 }

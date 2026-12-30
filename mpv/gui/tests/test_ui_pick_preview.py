@@ -75,7 +75,7 @@ class PickPreviewTests(WindowTests):
             self.assertLessEqual(first_card.mapToScene(first_card.boundingRect().bottomLeft()).y(), panel_top)
             before = (panel.height(), scroller.height(), scroller.property('contentHeight'),
                       [item.mapToScene(QPointF(0, 0)) for item in cards])
-            for i, art in enumerate(cards[:4]):
+            for i, art in enumerate(cards[:min(4, self.shelf.property('columns'))]):
                 self.move(art, QPointF(art.width() / 2, 55))
                 self.assertEqual(title.property('text'), titles[i])
                 self.assertEqual(description.property('text') == 'Нет описания', not descriptions[titles[i]])

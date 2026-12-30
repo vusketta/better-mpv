@@ -28,7 +28,7 @@ class PickLoadingUiTests(WindowTests):
                 return [remote(i) for i in range(1, 4)], 2
             started.set()
             release.wait(4)
-            return [remote(i) for i in range(4, 9)], 0
+            return [remote(i) for i in range(4, BATCH + 1)], 0
 
         def art(*args):
             art_started.set()
@@ -90,7 +90,7 @@ class PickLoadingUiTests(WindowTests):
             dict(sample, kind='series', id='refill-' + str(i), linkedId='', watchedCount=0,
                  manualWatched=False, genres=['Drama'], yearText='2024', posterUrl='',
                  displayTitle='Replacement ' + str(i))
-            for i in range(10)
+            for i in range(BATCH + 2)
         ]
         self.app._by_id = {row["id"]: row for row in self.app._all_views}
         self.window.setProperty('picksState', {'external': False, 'kind': 'series'})
@@ -98,24 +98,24 @@ class PickLoadingUiTests(WindowTests):
         self.wait_for(lambda: not self.shelf().property('loading'))
         shown = {r['identity'] for r in self.cards()}
         engine = self.app._picks_engine
-        for expected in (8, 8, 7):
+        for expected in (BATCH, BATCH, BATCH - 1):
             old = [r['identity'] for r in self.cards()]
             request_number = self.app._pick_request
             self.dismiss_last()
             self.wait_for(lambda: not self.shelf().property('loading'))
             ids = [r['identity'] for r in self.cards()]
             self.assertEqual(len(ids), expected)
-            self.assertEqual(ids[:7], old[:-1])
+            self.assertEqual(ids[:BATCH - 1], old[:-1])
             self.assertNotIn(old[-1], ids)
             self.assertEqual(len(self.variant('history')), 0)
-            if expected == 8:
+            if expected == BATCH:
                 self.assertGreater(self.app._pick_request, request_number)
                 self.assertEqual(self.app._pick_snapshot.limit, 1)
                 self.assertNotIn(ids[-1], shown)
                 shown.add(ids[-1])
             else:
                 self.assertEqual(self.app._pick_request, request_number)
-        self.assertEqual(len(engine.seen[(False, 'series')]), 10)
+        self.assertEqual(len(engine.seen[(False, 'series')]), BATCH + 2)
         self.assertEqual(self.shelf().property('nextPage'), 0)
 
     def test_dismiss_during_progress_refills_once_without_duplicate_or_extra_network(self):
@@ -152,7 +152,7 @@ class PickLoadingUiTests(WindowTests):
                 self.assertEqual(len(self.variant('history')), 0)
                 self.assertEqual(self.app._pick_snapshot.limit, 1)
                 self.assertEqual(calls, [1, 2])
-                self.assertEqual(len(self.app._picks_engine.seen[(True, 'series')]), 9)
+                self.assertEqual(len(self.app._picks_engine.seen[(True, 'series')]), BATCH + 1)
         finally:
             release.set()
             if self.app._picks_engine:
@@ -161,7 +161,7 @@ class PickLoadingUiTests(WindowTests):
 
     def test_refill_with_filtered_provider_pages_stops_at_budget(self):
         calls = []
-        rows = [remote(i, poster=False) for i in range(1, 9)]
+        rows = [remote(i, poster=False) for i in range(1, BATCH + 1)]
         self.app._all_views = []
         self.app._by_id = {}
         self.window.setProperty('picksState', {'external': True, 'kind': 'series'})
@@ -205,7 +205,7 @@ class PickLoadingUiTests(WindowTests):
                 return [remote(i, poster=False) for i in range(1, 4)], 2
             if calls.count(2) == 1:
                 raise MissingPickToken()
-            return [remote(i, poster=False) for i in range(4, 9)], 0
+            return [remote(i, poster=False) for i in range(4, BATCH + 1)], 0
 
         with patch.object(self.app.tmdb, 'discover_picks', side_effect=discover):
             self.app.navigate('picks')

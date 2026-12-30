@@ -201,7 +201,7 @@ RowLayout {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: filterPanel.controller.tr('TMDB: рейтинг RU или приблизительная международная маркировка. Если данных нет, рейтинг не предполагается.')
+                    text: filterPanel.controller.tr('TMDB: приблизительная международная маркировка. Если данных нет, рейтинг не предполагается.')
                     color: app.theme.colors.muted
                     font.family: T.family; font.pixelSize: 12
                     wrapMode: Text.Wrap

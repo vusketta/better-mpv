@@ -138,7 +138,7 @@ class PickAgeFilterTests(unittest.TestCase):
 
     def test_sparse_18plus_automatically_builds_full_stable_shelf(self):
         pages, calls, progress = [], [], []
-        wanted = {22, 41, 45, 59, 61, 65, 69, 73}
+        wanted = {22, 41, 59, 61, 65, 73}
         def discover(*args, page, **kwargs):
             pages.append(page)
             return [remote(i) for i in range((page - 1) * 20 + 1, page * 20 + 1)], page + 1
@@ -183,7 +183,7 @@ class PickAgeFilterTests(unittest.TestCase):
         cards, error, nxt = engine._build(request(1, "18+"))
         self.assertFalse(error)
         self.assertEqual(len(cards), picks.BATCH)
-        self.assertEqual(pages, [1, 2, 3, 4])
+        self.assertEqual(pages, [1, 2, 3])
         self.assertEqual(calls, [])
         self.assertGreater(nxt, 0)
 

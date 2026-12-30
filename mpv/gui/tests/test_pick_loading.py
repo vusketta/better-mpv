@@ -80,11 +80,11 @@ class LoadingTests(unittest.TestCase):
         self.assertEqual(calls, [1, 2])
 
     def test_recent_candidates_fill_remaining_slots_when_provider_exhausts(self):
-        rows = [remote(i, poster=False) for i in range(1, 10)]
+        rows = [remote(i, poster=False) for i in range(1, picks.BATCH + 2)]
         req = request(1)
         old = picks.Engine(self.service, lambda *args: None)
         old.latest = 1
-        with patch.object(self.service, "discover_picks", return_value=(rows[:7], 0)):
+        with patch.object(self.service, "discover_picks", return_value=(rows[:picks.BATCH - 1], 0)):
             first, _, _ = old._build(req)
         old.accepted(req, first)
         until(lambda: not old.impressions.writing)
@@ -98,7 +98,7 @@ class LoadingTests(unittest.TestCase):
         with patch.object(self.service, "discover_picks", return_value=(rows, 0)):
             second, _, _ = new._build(req)
         self.assertEqual(len(second), picks.BATCH)
-        self.assertEqual({r["identity"] for r in second[:2]}, {"tmdb:tv:8", "tmdb:tv:9"})
+        self.assertEqual({r["identity"] for r in second[:2]}, {f"tmdb:tv:{picks.BATCH}", f"tmdb:tv:{picks.BATCH + 1}"})
 
     def test_slow_speculation_does_not_block_new_visible_art(self):
         speculative_started, primary_started, release = (threading.Event() for _ in range(3))

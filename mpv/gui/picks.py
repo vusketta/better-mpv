@@ -15,7 +15,7 @@ import card_links
 from tmdb import (MissingPickToken, genre_key, pick_overview, canonical_pick_genres,
                   provider_genre_keys, canonical_pick_age)
 
-BATCH = 8
+BATCH = 6
 RECENT = 24
 MAX_DECKS = 9
 MAX_FILTER_SCOPES = 24

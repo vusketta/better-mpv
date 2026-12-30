@@ -87,15 +87,20 @@ class PickShelfTests(WindowTests):
             self.assertEqual(len(covers), BATCH)
             self.assertTrue(all(abs(p.height() - 1.5 * p.width()) <= 1 for p in covers))
             cols = self.shelf().property('columns')
-            self.assertGreaterEqual(cols, 4)
-            self.assertLess(cols, BATCH)
+            self.assertEqual(cols, 3 if width == 1020 else BATCH)
+            if cols < BATCH:
+                self.assertTrue(self.find('objectName', 'picks-scrollbar').isVisible())
+                self.assertIn(f'({BATCH}/{BATCH})', self.find('objectName', 'picks-status').property('text'))
             top = self.visible_named('pick-primary')[0]
             top.forceActiveFocus()
             self.assertLess(top.mapToScene(top.boundingRect().bottomLeft()).y(), height)
             target = self.visible_named('pick-more')[-1]
             target.forceActiveFocus()
             QTest.qWait(35)
-            self.assertGreater(scroller.property('contentY'), 0)
+            if cols < BATCH:
+                self.assertGreater(scroller.property('contentY'), 0)
+            else:
+                self.assertEqual(scroller.property('contentY'), 0)
             self.assertLessEqual(target.mapToScene(target.boundingRect().bottomLeft()).y(), height)
             QTest.keyClick(self.window, Qt.Key_Space)
             self.assertTrue(self.find('objectName', 'pick-watched').hasActiveFocus())
@@ -123,10 +128,10 @@ class PickShelfTests(WindowTests):
             self.assertGreaterEqual(right, 9)
             self.assertAlmostEqual(left, right, delta=1)
             for (prev_x, prev_w), (x, _) in zip(group, group[1:]):
-                self.assertAlmostEqual(x - prev_x - prev_w, 12, delta=1)
+                self.assertAlmostEqual(x - prev_x - prev_w, 16, delta=1)
         return widths[0]
 
-    def test_full_shelf_reflows_into_four_or_eight_without_new_request(self):
+    def test_full_shelf_reflows_into_three_or_six_without_new_request(self):
         self.rows(BATCH)
         self.open()
         self.wait_for(lambda: not self.shelf().property('loading'))
@@ -137,9 +142,9 @@ class PickShelfTests(WindowTests):
         # shrinks from one wide row back to two rows.
         target = self.visible_named('pick-more')[-1]
         target.forceActiveFocus()
-        for width, height, expected in ((1020, 700, [4, 4]), (1400, 900, [4, 4]),
-                                         (1920, 1080, [8]), (2560, 1440, [8]),
-                                         (1020, 700, [4, 4])):
+        for width, height, expected in ((1020, 700, [3, 3]), (1400, 900, [6]),
+                                         (1920, 1080, [6]), (2560, 1440, [6]),
+                                         (1020, 700, [3, 3])):
             self.window.resize(width, height)
             QTest.qWait(65)
             self.assert_balanced_rows(expected)
@@ -154,7 +159,7 @@ class PickShelfTests(WindowTests):
         self.window.resize(1920, 1080)
         self.window.setProperty('sidebarExpanded', True)
         QTest.qWait(65)
-        self.assert_balanced_rows([8])
+        self.assert_balanced_rows([6])
         self.assertEqual(self.app._pick_request, request)
         self.assertTrue(target.hasActiveFocus())
 
@@ -165,10 +170,9 @@ class PickShelfTests(WindowTests):
         narrow_width = None
         wide_width = None
         request = self.app._pick_request
-        row_counts = {8: [4, 4], 7: [4, 3], 6: [3, 3], 5: [3, 2],
-                      4: [4], 3: [3], 2: [2], 1: [1]}
+        row_counts = {6: [3, 3], 5: [3, 2], 4: [2, 2], 3: [3], 2: [2], 1: [1]}
         for remaining in range(BATCH, 0, -1):
-            self.window.resize(1400, 900)
+            self.window.resize(1020, 700)
             QTest.qWait(65)
             narrow = self.assert_balanced_rows(row_counts[remaining])
             self.window.resize(1920, 1080)
@@ -205,7 +209,8 @@ class PickShelfTests(WindowTests):
             QTest.keyClick(self.window, Qt.Key_Space)
             self.wait_for(lambda: not self.shelf().property('loading'))
             self.assertEqual(self.find('objectName', 'pick-title').property('text'), row['displayTitle'])
-            self.assertTrue(self.find('objectName', 'pick-primary').isEnabled())
+            self.assertFalse(self.visible_named('pick-primary'))
+            self.assertTrue(self.find('objectName', 'pick-bookmark').isEnabled())
             self.assertEqual(self.find('objectName', 'pick-art').property('path'), '')
         self.click(self.find('objectName', 'picks-local'))
         self.click(self.find('objectName', 'picks-anime'))

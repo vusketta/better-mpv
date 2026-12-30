@@ -170,18 +170,18 @@ Item {
                 objectName: 'pick-primary'
                 anchors.left: parent.left; anchors.bottom: parent.bottom
                 anchors.margins: 7
-                visible: !!card.entry
+                visible: !!card.entry && !card.external
                 enabled: card.available
-                glyph: card.external ? 'add' : 'arrow_forward'
-                readonly property string actionText: card.tr(card.external ? 'Добавить' : 'Открыть')
-                text: card.external || hovered || visualFocus ? actionText : ''
+                glyph: 'arrow_forward'
+                readonly property string actionText: card.tr('Открыть')
+                text: hovered || visualFocus ? actionText : ''
                 width: text ? Math.min(implicitWidth, art.width - 14) : 33
                 height: 32
                 Accessible.name: actionText + ': ' + card.titleText
                 ToolTip.visible: hovered
-                ToolTip.text: card.external ? card.tr('Добавить в библиотеку') : card.titleText
+                ToolTip.text: card.titleText
                 onActiveFocusChanged: if (activeFocus) card.revealRequested(primary)
-                onClicked: if (card.available) card.external ? card.addRequested(false, false) : card.openRequested()
+                onClicked: if (card.available) card.openRequested()
             }
         }
         RowLayout {
@@ -229,7 +229,7 @@ Item {
                     id: menu
                     parent: more
                     x: more.width - width; y: -height - 5
-                    width: 218
+                    width: 248
                     padding: 8; margins: 8
                     modal: true; focus: true
                     onOpened: watchedAction.forceActiveFocus()
@@ -241,6 +241,14 @@ Item {
                     }
                     contentItem: ColumnLayout {
                         spacing: 3
+                        UiButton {
+                            objectName: 'pick-add'
+                            visible: card.external
+                            Layout.fillWidth: true
+                            flatStyle: true; alignStart: true
+                            glyph: 'add'; text: card.tr('Добавить в библиотеку')
+                            onClicked: { menu.close(); if (card.available) card.addRequested(false, false) }
+                        }
                         UiButton {
                             id: watchedAction
                             objectName: 'pick-watched'

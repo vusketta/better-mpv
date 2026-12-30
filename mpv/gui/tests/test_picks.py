@@ -305,7 +305,7 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(len(ids), picks.BATCH)
         self.assertEqual(len(set(ids)), picks.BATCH)
         self.assertNotIn("tmdb:tv:99", ids)
-        self.assertEqual(pages, [1, 2, 3, 4])
+        self.assertEqual(pages, [1, 2, 3])
         self.assertTrue(progress)
         self.assertTrue(all(prefix == ids[:len(prefix)] for prefix in progress))
         self.assertGreater(nxt, 0)
