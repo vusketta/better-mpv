@@ -346,10 +346,9 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
     # age certificates, or open the recommendation DB, during library build.
     age_cache = getattr(tmdb, "age_ratings", None)
     if isinstance(age_cache, age_ratings.AgeRatings):
-        age_rating = age_cache.peek(provider_type, provider_id, meta)
+        age_fact = age_cache.peek_fact(provider_type, provider_id, meta)
     else:
-        fact = age_ratings.metadata_record(meta, provider_type, provider_id)
-        age_rating = fact[0] if fact else None
+        age_fact = age_ratings.metadata_fact(meta, provider_type, provider_id)
     if movie:
         primary_label = tr('Смотреть')
         if progress:
@@ -416,7 +415,9 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "kind": show.get("kind") or "series",
         "catalogKind": catalog_kind,
         "japaneseAnimation": japanese_animation,
-        "ageRating": age_rating,
+        "ageRating": age_fact.rating if age_fact else None,
+        "ageRatingRegion": age_fact.region if age_fact else "",
+        "ageRatingLabel": age_fact.label if age_fact else "",
         "missing": missing,
         "offline": bool(show.get("offline")),
         "kindLabel": tr('Аниме-фильм') if anime_film else

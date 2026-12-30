@@ -853,7 +853,8 @@ class MetadataService:
             image = row.get("poster_path") or ""
             cards.append(dict(displayTitle=title[:250], genres=[names[g] for g in tags if type(g) is int and g in names],
                               overview=pick_overview(row.get("overview")), japaneseAnimation=classification,
-                              **({"ageRating": age_rating, "ageRatingSource": "discover"} if exact_movie_cert else {}),
+                              **({"ageRating": age_rating, "ageRatingSource": "discover",
+                                 "ageRatingRegion": "RU", "ageRatingLabel": age_rating} if exact_movie_cert else {}),
                               yearText=str(row.get("release_date") or row.get("first_air_date") or "")[:4],
                               rating=max(0., min(10., parse_float(row.get("vote_average"), 0.))),
                               votes=max(0, parse_int(row.get("vote_count"), 0)),
@@ -1896,10 +1897,9 @@ class MetadataService:
         if old.get("tmdb_id") != tmdb_id:
             old = {}
         if "age_rating" not in result:
-            previous_age = age_ratings.metadata_record(old, category, tmdb_id)
+            previous_age = age_ratings.metadata_fact(old, category, tmdb_id)
             if previous_age:
-                result.update(age_rating=previous_age[0], age_rating_region="RU",
-                              age_rating_checked_at=previous_age[1])
+                result.update(age_ratings.fact_fields(previous_age))
         if not movie:
             if anime:
                 aliases, complete = anime_titles.translations(details, category, tmdb_id)

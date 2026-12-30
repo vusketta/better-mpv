@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 import json
 from queue import Queue, Empty
 import pick_cache
+from age_ratings import AgeFact, VERSION as AGE_VERSION
 import pick_feedback as feedback
 import random
 import re
@@ -18,7 +19,7 @@ BATCH = 8
 RECENT = 24
 MAX_DECKS = 9
 MAX_FILTER_SCOPES = 24
-MAX_AGE_LOOKUPS = 12
+MAX_AGE_LOOKUPS = 20  # One TMDB page; still capped by AGE_WAIT and three workers.
 MAX_AGE_WORKERS = 3
 AGE_WAIT = 3.5
 AGE_RETRY = 30.0
@@ -242,6 +243,8 @@ def make_card(item):
                 overview=pick_overview(row.get("overview")),
                 overviewLocale=row.get("overviewLocale", ""),
                 ageRating=canonical_pick_age(row.get("ageRating")),
+                ageRatingRegion=row.get("ageRatingRegion", ""),
+                ageRatingLabel=row.get("ageRatingLabel", ""),
                 kind=row.get("kind", ""), year=row.get("yearText", ""),
                 genres=" · ".join(row.get("genres") or ()), url=row.get("url", ""),
                 poster=row.get("posterUrl", ""), rating=f"{rating:.1f}" if 0 < rating <= 10 else "",
@@ -602,6 +605,12 @@ class Engine:
             sources.insert(min(1, len(sources)), (default_type, 0))
             if req.kind == "anime":
                 sources.insert(min(2, len(sources)), ("movie", 0))
+        if age not in ("", "unknown"):
+            # Keep the cheap exact RU movie query, but also scan a bounded
+            # ordinary Discover cursor when it cannot supply enough matches.
+            # That second cursor verifies the typed international certificates.
+            sources += [(source[0], source[1], source[2] if len(source) > 2 else (), "international")
+                        for source in sources if source[0] == "movie" and not source[1]]
         key = (req.kind, req.locale, self.service.cache_epoch, tuple(preferred), tuple(seeds), filters, age)
         with self.lock:
             deck = self.decks.get(key)
@@ -616,13 +625,21 @@ class Engine:
         kind, locale, epoch, genres, _, filters, age = deck.key
         category, number = source[:2]
         query_genres = source[2] if len(source) > 2 else ()
+        international = len(source) > 3 and source[3] == "international"
         default_type = "movie" if kind == "movie" else "tv"
         # Preserve old cache keys for the original provider lane; the new
         # anime movie source has a typed key, separate even for equal IDs.
-        cache_source = number if category == default_type and not query_genres else source
+        cache_source = number if category == default_type and not query_genres and not international else source
         cache_key = (kind, locale, cache_source, () if number else genres, page)
         if filters or age:
-            cache_key += (filters, age)
+            # TV and international fallback queries do not send an age
+            # parameter to TMDB. Reuse their public pages across age bands,
+            # while the filtered decks still have independent seen sets.
+            page_age = (age if category == "movie" and not international and age not in ("", "unknown")
+                        else "age-scan" if age else "")
+            cache_key += (filters, page_age)
+        if age:
+            cache_key += (AGE_VERSION,)
         key = json.dumps(cache_key, ensure_ascii=False)
         saved = pick_cache.read_page(self.service, key)
         unsafe = False
@@ -644,7 +661,7 @@ class Engine:
                                                        page=page, locale=locale)
             else:
                 options = {"filter_genres": query_genres} if query_genres else {}
-                if category == "movie" and age not in ("", "unknown"):
+                if category == "movie" and age not in ("", "unknown") and not international:
                     options["age_rating"] = age
                 rows, nxt = self.service.discover_picks(category, genres, set(), anime=kind == "anime",
                                                         page=page, locale=locale, **options)
@@ -699,7 +716,10 @@ class Engine:
             if not self.closed and deck.key[2] == self.service.cache_epoch:
                 for r in rows:
                     k = identity(r)
-                    if k and k not in deck.rows:
+                    if k and (k not in deck.rows or (r.get("ageRatingSource") == "discover"
+                            and deck.rows[k].get("ageRatingSource") != "discover")):
+                        # A later exact-RU cursor may provide stronger evidence
+                        # for a title already found via ordinary Discover.
                         media_kind = "movie" if source[0] == "movie" else req.kind
                         deck.rows[k] = dict(r, kind=media_kind, seedTitle=seeds.get(source, ""))
                     # Retain recently fetched items; prioritize discarding cards
@@ -734,18 +754,27 @@ class Engine:
             return self.service.cache_epoch, key
         return None
 
+    @staticmethod
+    def _age_evidence(value):
+        """Normalize typed provider results; accept legacy helper/test strings."""
+        if isinstance(value, AgeFact):
+            rating = canonical_pick_age(value.rating)
+            return (rating, value.region, value.label) if rating else None
+        rating = canonical_pick_age(value)
+        return (rating, "RU", rating) if rating and rating != "unknown" else (rating, "", "") if rating else None
+
     def _cached_age_conflict(self, key):
         helper = getattr(self.service, "age_ratings", None)
         if not helper:
-            return ""
+            return None
         _, category, number = key[1].split(":")
-        value = ""
+        value = None
         try:
-            # No network: the exact Discover query already proves one release.
-            # Prefer a cached verified multi-release fact when it exists.
-            peek = getattr(helper, "peek", None)
+            # No network: exact Discover proves one RU release. Prefer a
+            # cached verified RU fact covering all releases when it exists.
+            peek = getattr(helper, "peek_fact", None) or getattr(helper, "peek", None)
             if peek:
-                value = canonical_pick_age(peek(category, int(number)))
+                value = self._age_evidence(peek(category, int(number)))
             if not value:
                 with self.lock:
                     already = key in self.age_probed
@@ -753,9 +782,9 @@ class Engine:
                     self.age_probed.move_to_end(key)
                     while len(self.age_probed) > AGE_MEMORY:
                         self.age_probed.popitem(last=False)
-                cached = getattr(helper, "cached", None)
+                cached = getattr(helper, "cached_fact", None) or getattr(helper, "cached", None)
                 if cached and not already:
-                    value = canonical_pick_age(cached(category, int(number)))
+                    value = self._age_evidence(cached(category, int(number)))
         except Exception:
             pass
         if value:
@@ -768,34 +797,46 @@ class Engine:
         return value
 
     def _age_partition(self, req, rows):
-        """Return verified matches, unchecked typed candidates, not false unknowns."""
+        """Return verified/indicative matches and unresolved typed candidates."""
         age = canonical_pick_age(req.age)
         if not age:
             return rows, []
         matched, pending = [], []
         for row in rows:
             known = canonical_pick_age(row.get("ageRating"))
+            evidence = ((known, row.get("ageRatingRegion", "RU" if known != "unknown" else ""),
+                         row.get("ageRatingLabel", known if known != "unknown" else "")) if known else None)
             key = self._age_key(row)
+            discover = row.get("ageRatingSource") == "discover"
             if key:
                 with self.lock:
                     checked = self.age_values.get(key)
-                if checked and checked[0] > time.monotonic():
-                    # Global verified facts take priority over a single
-                    # release selected by Discover, without network.
-                    known = checked[1]
-                elif row.get("ageRatingSource") == "discover":
-                    known = self._cached_age_conflict(key) or known
-            if known:
-                if known == age:
-                    matched.append(dict(row, ageRating=known))
+                value = checked[1] if checked and checked[0] > time.monotonic() else None
+                if not value and discover:
+                    value = self._cached_age_conflict(key)
+                if value and (not discover or value[1] == "RU"):
+                    # A foreign/absent certificate must not override explicit
+                    # evidence of a current Russian certificate from Discover.
+                    evidence = value
+            if evidence:
+                if evidence[0] == age:
+                    matched.append(dict(row, ageRating=evidence[0], ageRatingRegion=evidence[1],
+                                        ageRatingLabel=evidence[2]))
             elif not req.external and (not key or not req.online):
-                # An unbound/offline local file genuinely has no recorded
-                # age tag, but don't label a failed online verification.
+                # Local files without a recorded tag may be browsed as
+                # unlabelled, but do not claim a provider's failed verification.
                 if age == "unknown":
                     matched.append(row)
             elif key and req.online:
                 pending.append(row)
         return matched, pending
+
+    def _pending_age_more(self, pending):
+        """Do not advertise a dead next-page button during failure cooldown."""
+        with self.lock:
+            now = time.monotonic()
+            return any((key := self._age_key(row)) and (key not in self.age_failures or
+                       now - self.age_failures[key] >= AGE_RETRY) for row in pending)
 
     def _verify_ages(self, req, pending, budget, deadline, on_update):
         """At most three daemon workers and a bounded explicit-filter budget."""
@@ -831,8 +872,9 @@ class Engine:
                         if not current() or self.service.cache_epoch != key[0]:
                             return
                         _, category, number = key[1].split(":")
-                        value = helper.lookup(category, int(number), should_continue=current, deadline=deadline)
-                        results.put((key, canonical_pick_age(value)))
+                        lookup = getattr(helper, "lookup_fact", None) or helper.lookup
+                        value = lookup(category, int(number), should_continue=current, deadline=deadline)
+                        results.put((key, self._age_evidence(value)))
                     except Exception:
                         results.put((key, ""))
                     finally:
@@ -946,13 +988,15 @@ class Engine:
                    and not r.get("manualWatched") and not req.ratings.get(r.get("id"))
                    and not req.ratings.get(r.get("linkedId"))]
             available, pending = filter_age(unique_candidates(raw, hidden, seen))
-            more = bool(pending)
+            more = self._pending_age_more(pending)
         else:
             if not req.online:
                 return [], "Включите онлайн-метаданные", 0
             excluded = seen | {k for row in req.views for k in signals(row) if k.startswith("tmdb:")}
             deck, seeds = self._deck(req, favorite, learned)
             failure = None
+            with self.lock:
+                initial_calls = deck.calls
             for i in range((1 if warm else MAX_FETCH) + 1):
                 with self.lock:
                     rows = list(deck.rows.values())
@@ -961,7 +1005,7 @@ class Engine:
                     calls = deck.calls
                 eligible = unique_candidates((r for r in rows if matches_genres(r, filters)), hidden, excluded)
                 available, pending = filter_age(eligible)
-                more = provider_more or bool(pending)
+                more = provider_more or self._pending_age_more(pending)
                 # A partially filtered provider page is not a complete shelf.
                 # Emit fresh cards now while bounded foreground refill continues;
                 # the final result preserves that prefix, even after a failure.
@@ -993,16 +1037,19 @@ class Engine:
                     return [], "", 0
                 rows = list(deck.rows.values())
                 provider_more = bool(deck.sources or deck.busy)
+                made_progress = deck.calls > initial_calls
             eligible = unique_candidates((r for r in rows if matches_genres(r, filters)), hidden, excluded)
             available, pending = self._age_partition(req, eligible)
-            more = provider_more or bool(pending)
-            if failure and not available:
+            more = provider_more or self._pending_age_more(pending)
+            if failure and not available and not (age and (made_progress or self._pending_age_more(pending))):
                 raise failure
         if not self.current(req):
             return [], "", 0
         # Unlike strict in-session suppression, previous runs only demote
         # impressions: a tiny finite library can still be browsed on restart.
         select(available)
+        if age and not selected and not more and pending:
+            return [], "Не удалось загрузить метаданные из TMDB", 0
         return selected, "", req.page + 1 if more or len(available) > len(selected) else 0
 
     def accepted(self, request, cards, *, refresh=False):
