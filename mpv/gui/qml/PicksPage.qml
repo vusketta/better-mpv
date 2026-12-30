@@ -52,13 +52,15 @@ Item {
         const keys = new Set(genreOptions.map(option => option.key))
         const next = Array.from(new Set(genres.filter(key => keys.has(key)))).sort()
         if (next.join('|') === filterGenres.join('|') && age === ageFilter) return
+        const clearedAge = !!ageFilter && !age &&
+            next.join('|') === filterGenres.join('|')
         const fresh = Object.assign({}, pickFilters)
         fresh[filterKey] = {genres: next, age: age}
         pickFilters = fresh
         history = []
         forward = []
         saveFilterState()
-        refresh()
+        requestBatch(1, true, 0, clearedAge)
     }
     function genreCaption() {
         const prefix = tr('Жанры') + ': '
@@ -70,6 +72,38 @@ Item {
         return prefix + filterGenres.length
     }
     function ageCaption(age) { return age === 'unknown' ? tr('Не указан') : age || tr('Все') }
+    function emptyTitle() {
+        if (failed) return tr('Не удалось загрузить подборку')
+        if (ageFilter && !exhausted)
+            return tr(ageFilter === 'unknown' ? 'Нет вариантов без возрастной маркировки'
+                                             : 'Нет новых вариантов с выбранным возрастом')
+        if (emptyPage) return tr('Пока нет новых вариантов')
+        if (exhausted) return tr('Все варианты показаны')
+        return tr('Нет вариантов для этих фильтров')
+    }
+    function emptyDescription() {
+        if (failed) return errorText
+        if (ageFilter) {
+            if (exhausted) return tr('В этой подборке больше нет новых вариантов.')
+            if (emptyPage) return tr('Подходящие рейтинги на этой странице не найдены. Можно продолжить поиск или сбросить возраст.')
+            return tr('Возрастная маркировка есть не у всех тайтлов. Сбросьте фильтр возраста или выберите другой рейтинг.')
+        }
+        if (emptyPage) return tr('На этой странице нет новых вариантов. Можно посмотреть дальше.')
+        if (exhausted) return tr('В этой подборке больше нет новых вариантов.')
+        return tr('Попробуйте другой тип контента или смените источник.')
+    }
+    function statusCaption() {
+        if (loading) return ageFilter ? tr('Проверяем возрастные рейтинги…') :
+                          tr(cards.length ? 'Обновляем подборку…' : 'Загрузка…')
+        if (failed) return errorText
+        if (emptyPage) return ageFilter
+            ? tr('Подходящие рейтинги на этой странице не найдены. Можно продолжить поиск или сбросить возраст.')
+            : tr('На этой странице нет новых вариантов. Можно посмотреть дальше.')
+        if (exhausted && !forward.length && cards.length) return tr('Все варианты показаны')
+        if (ageFilter && cards.length) return tr(ageFilter === 'unknown' ? 'Возрастная маркировка не найдена'
+                                              : 'Только варианты с подходящим возрастным рейтингом')
+        return tr(external ? 'Новое за пределами библиотеки' : 'Непросмотренное из вашей библиотеки')
+    }
     readonly property bool scopeReady: shownScope === scope
     property int requestedPage: 1
     property int nextPage: 0
@@ -81,6 +115,7 @@ Item {
     property bool replaceHistory: true
     property bool replacing: false
     property bool refillAfterLoad: false
+    property bool replayAfterAgeReset: false
     readonly property int batchSize: 8
     property string errorText: ''
     readonly property bool failed: errorText !== ''
@@ -120,7 +155,7 @@ Item {
         }
     }
 
-    function requestBatch(page, replace, replacementLimit) {
+    function requestBatch(page, replace, replacementLimit, allowAgeResetReplay) {
         request = -1
         retainedArt.stop()
         app.cancelPicks()
@@ -128,6 +163,18 @@ Item {
         replaceHistory = replace
         replacing = !!replacementLimit
         refillAfterLoad = false
+        replayAfterAgeReset = !!allowAgeResetReplay
+        // A failed request for a new filter scope must never leave the old
+        // (potentially age-inappropriate) cards visible under the new filter.
+        // Progressive refills in the same scope retain accepted cards.
+        if (!scopeReady) {
+            cards = []
+            history = []
+            forward = []
+            nextPage = 0
+            exhausted = false
+            emptyPage = false
+        }
         loading = true
         errorText = ''
         requestedScope = scope
@@ -293,6 +340,7 @@ Item {
         function onPicksReady(number, rows, error, followingPage) {
             if (number !== picks.request || picks.requestedScope !== picks.scope) return
             if (error) {
+                picks.replayAfterAgeReset = false
                 picks.loading = false
                 // A fresh profile with no TMDB credentials is useful locally.
                 // A user-selected online source always explains the failure.
@@ -305,6 +353,17 @@ Item {
             }
             picks.autoSource = false
             const incoming = picks.visibleRows(rows)
+            // Clearing age is an explicit action to recover the normal
+            // shelf. If its previously viewed candidates are exhausted,
+            // replay that scope once; do not loop or clear skip/dismiss data.
+            const replay = picks.replayAfterAgeReset && !incoming.length && !followingPage &&
+                app.hasSeenPicks(picks.external, picks.kind, picks.filterGenres, picks.ageFilter)
+            picks.replayAfterAgeReset = false
+            if (replay) {
+                app.restartPicks(picks.external, picks.kind, picks.filterGenres, picks.ageFilter)
+                picks.requestBatch(1, true)
+                return
+            }
             showIncoming(number, incoming)
             picks.nextPage = followingPage
             picks.emptyPage = !incoming.length && followingPage > 0
@@ -422,11 +481,7 @@ Item {
                 Text {
                     objectName: 'picks-status'
                     Layout.fillWidth: true
-                    text: picks.loading ? picks.tr(picks.cards.length ? 'Обновляем подборку…' : 'Загрузка…') :
-                          picks.failed ? picks.errorText : picks.emptyPage ?
-                          picks.tr('На этой странице нет новых вариантов. Можно посмотреть дальше.') : picks.exhausted && !picks.forward.length && picks.cards.length ?
-                          picks.tr('Все варианты показаны') : picks.tr(picks.external ?
-                          'Новое за пределами библиотеки' : 'Непросмотренное из вашей библиотеки')
+                    text: picks.statusCaption()
                     color: picks.failed ? app.theme.colors.gold : app.theme.colors.muted
                     font.family: T.family; font.pixelSize: 12
                     textFormat: Text.PlainText; elide: Text.ElideRight
@@ -607,6 +662,7 @@ Item {
                             onHeightChanged: if (previewFocused) scroller.updateFocusReveal()
                             entry: picks.cards[index] || null
                             busy: !picks.scopeReady
+                            showAge: !!picks.ageFilter
                             previewed: available && !!picks.previewEntry &&
                                        picks.previewEntry.identity === cardIdentity
                             posterPath: entry ? (entry.poster || picks.posters[entry.identity + '|' + entry.posterSource] || '') : ''
@@ -637,9 +693,8 @@ Item {
                 Text {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
-                    text: picks.tr(picks.failed ? 'Не удалось загрузить подборку' : picks.emptyPage ?
-                                   'Пока нет новых вариантов' : picks.exhausted ?
-                                   'Все варианты показаны' : 'Нет вариантов для этих фильтров')
+                    objectName: 'picks-empty-title'
+                    text: picks.emptyTitle()
                     font.family: T.display; font.pixelSize: 25; font.bold: true
                     wrapMode: Text.Wrap
                     color: app.theme.colors.ink
@@ -648,9 +703,8 @@ Item {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     textFormat: Text.PlainText
-                    text: picks.failed ? picks.errorText : picks.tr(picks.emptyPage ?
-                                'На этой странице нет новых вариантов. Можно посмотреть дальше.' : picks.exhausted ?
-                                'В этой подборке больше нет новых вариантов.' : 'Попробуйте другой тип контента или смените источник.')
+                    objectName: 'picks-empty-description'
+                    text: picks.emptyDescription()
                     font.family: T.family; font.pixelSize: 14
                     wrapMode: Text.Wrap
                     color: app.theme.colors.muted
@@ -665,7 +719,14 @@ Item {
                                                 : picks.emptyPage ? picks.next() : picks.restart()
                     }
                     UiButton {
+                        objectName: 'picks-empty-age-reset'
+                        visible: !!picks.ageFilter
+                        text: picks.tr('Сбросить возраст')
+                        onClicked: picks.applyFilters(picks.filterGenres, '')
+                    }
+                    UiButton {
                         objectName: 'picks-empty-switch'
+                        visible: !picks.ageFilter
                         text: picks.tr(picks.external ? 'Из библиотеки' : 'Найти новое')
                         onClicked: picks.switchSource(!picks.external, picks.kind)
                     }

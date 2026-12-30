@@ -1,4 +1,5 @@
 """Recommendation filters are independent of saved taste and use actual results."""
+import threading
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
@@ -149,6 +150,87 @@ class PickFilterTests(WindowTests):
         self.assertTrue(self.option('drama').property('checked'))
         self.assertEqual(self.find('objectName', 'pick-genre-apply').property('text'), 'Apply')
         self.click(self.find('objectName', 'pick-genre-cancel'))
+
+    def test_empty_age_filter_offers_clear_without_losing_genre(self):
+        self.prepare()
+        self.genres()
+        self.click(self.option('drama'))
+        self.click(self.find('objectName', 'pick-genre-apply'))
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.age('0+')
+        self.assertTrue(self.find('objectName', 'picks-empty').isVisible())
+        self.assertIn('возрастом', self.find('objectName', 'picks-empty-title').property('text'))
+        self.assertIn('не у всех', self.find('objectName', 'picks-empty-description').property('text'))
+        reset = self.find('objectName', 'picks-empty-age-reset')
+        self.assertTrue(reset.isVisible())
+        self.click(reset)
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertFalse(self.find('objectName', 'picks-age-filter').property('checked'))
+        self.assertTrue(self.find('objectName', 'picks-genre-filter').property('checked'))
+        self.assertEqual(self.titles(), {'Drama title', 'Other drama'})
+
+    def test_age_error_removes_stale_scope_and_reset_restores_normal_results(self):
+        self.prepare()
+        self.assertEqual(len(self.titles()), 5)
+        with patch('picks.Engine._build', return_value=([], 'Synthetic age provider failure', 0)):
+            self.age('12+')
+            self.assertTrue(self.shelf.property('failed'))
+            self.assertEqual(self.titles(), set())
+            self.assertTrue(self.find('objectName', 'picks-empty').isVisible())
+            self.assertEqual(self.find('objectName', 'picks-empty-description').property('text'),
+                             'Synthetic age provider failure')
+        reset = self.find('objectName', 'picks-age-reset')
+        self.assertTrue(reset.isVisible())
+        self.click(reset)
+        self.wait_for(lambda: not self.shelf.property('loading'))
+        self.assertFalse(self.shelf.property('failed'))
+        self.assertEqual(len(self.titles()), 5)
+
+    def test_age_partial_card_displays_approximation_and_clear(self):
+        self.prepare()
+        card = dict(identity='local:synthetic-age', key='synthetic-age',
+                    title='International rating', kind='series', year='2021', genres='Drama',
+                    url='', poster='', rating='', reason='', reasonGenre='', ageRating='16+',
+                    ageRatingRegion='US', ageRatingLabel='TV-14')
+        with patch('picks.Engine._build', return_value=([card], '', 2)):
+            self.age('16+')
+            self.assertEqual(self.titles(), {'International rating'})
+            self.assertTrue(self.find('objectName', 'pick-meta').property('text').startswith('≈16+'))
+            self.assertTrue(self.find('objectName', 'picks-age-reset').isVisible())
+            self.assertTrue(self.find('objectName', 'picks-next').isEnabled())
+
+    def test_clear_age_while_loading_ignores_stale_provider_reply(self):
+        self.prepare()
+        from picks import Engine
+        original = Engine._build
+        entered, release = threading.Event(), threading.Event()
+
+        def delayed(engine, req, **kwargs):
+            if req.age:
+                entered.set()
+                release.wait(5)
+                return [], 'Late synthetic age failure', 0
+            return original(engine, req, **kwargs)
+
+        try:
+            with patch.object(Engine, '_build', autospec=True, side_effect=delayed):
+                self.click(self.find('objectName', 'picks-age-filter'))
+                self.click(self.find('objectName', 'pick-age-12+'))
+                self.wait_for(lambda: entered.is_set())
+                self.assertTrue(self.shelf.property('loading'))
+                self.assertIn('возрастные рейтинги', self.find('objectName', 'picks-status').property('text'))
+                self.assertFalse(any(t for t in self.titles()))
+                reset = self.find('objectName', 'picks-age-reset')
+                self.assertTrue(reset.isEnabled())
+                self.click(reset)
+                release.set()
+                self.wait_for(lambda: not self.shelf.property('loading'))
+                QTest.qWait(80)
+                self.assertFalse(self.shelf.property('failed'))
+                self.assertFalse(self.shelf.property('ageFilter'))
+                self.assertEqual(len(self.titles()), 5)
+        finally:
+            release.set()
 
     def test_long_genre_menu_reveals_keyboard_focus_above_footer(self):
         sample = self.app._all_views[0]

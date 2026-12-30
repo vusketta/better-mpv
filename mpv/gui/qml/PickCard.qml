@@ -10,6 +10,16 @@ Item {
     property var entry: null
     property string posterPath: ''
     property bool busy: false
+    property bool showAge: false
+    readonly property string ageBand: entry ? entry.ageRating || '' : ''
+    readonly property string ageRegion: entry ? entry.ageRatingRegion || '' : ''
+    readonly property string ageLabel: entry ? entry.ageRatingLabel || '' : ''
+    readonly property string ageCaption: !showAge || !entry ? '' :
+        ageBand === 'unknown' || !ageBand ? tr('Не указан') :
+        ageRegion && ageRegion !== 'RU' ? '≈' + ageBand : ageBand
+    readonly property string ageSourceCaption: ageCaption && ageRegion && ageRegion !== 'RU' ?
+        tr('Приблизительный возраст: ') + ageCaption + ' (' + ageRegion +
+        (ageLabel ? ' ' + ageLabel : '') + ')' : ageCaption
     readonly property bool available: !!entry && !busy
     readonly property bool external: !!entry && !!entry.url
     readonly property bool bookmarked: !!entry && !external && !!Window.window &&
@@ -266,14 +276,16 @@ Item {
         }
         Text {
             width: parent.width; height: 17
-            text: card.entry ? [card.entry.year, card.entry.genres].filter(Boolean).join(' · ') : ''
+            objectName: 'pick-meta'
+            text: card.entry ? [card.ageCaption, card.entry.year, card.entry.genres].filter(Boolean).join(' · ') : ''
             textFormat: Text.PlainText
             font.family: T.family; font.pixelSize: 12
             color: app.theme.colors.muted
             elide: Text.ElideRight
             HoverHandler { id: metaHover }
-            ToolTip.visible: truncated && metaHover.hovered
-            ToolTip.text: text
+            ToolTip.visible: (truncated || card.ageSourceCaption !== card.ageCaption) && metaHover.hovered
+            ToolTip.text: card.ageSourceCaption !== card.ageCaption
+                ? [card.ageSourceCaption, card.entry.year, card.entry.genres].filter(Boolean).join(' · ') : text
         }
         RowLayout {
             width: parent.width; height: 18
