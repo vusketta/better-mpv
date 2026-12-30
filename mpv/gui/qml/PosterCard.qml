@@ -5,6 +5,7 @@ import 'theme.js' as T
 Item {
     id: card
     property var show: ({})
+    property bool libraryPoster: false
     property bool hovered: false
     objectName: 'poster-card'
     activeFocusOnTab: !!show && !!show.id
@@ -61,6 +62,7 @@ Item {
 
     Poster {
         id: art
+        gridPoster: card.libraryPoster
         width: parent.width
         height: width * 1.5
         path: card.artPath
@@ -110,16 +112,18 @@ Item {
             fraction: card.pr ? Number(card.pr.percentBar || 0) / 100.0 : 0
             fillColor: card.pr && card.pr.barGreen ? win.themeColors.green : win.themeColors.accent
         }
-        Tag {
-            visible: !!(card.show && card.show.missing)
+        Loader {
+            active: !!(card.show && card.show.missing)
             anchors.left: parent.left
             anchors.bottom: parent.bottom
             anchors.leftMargin: 8
             anchors.bottomMargin: 9
-            text: card.show && card.show.offline
-                ? win.tr('Папка недоступна')
-                : win.tr('Нет на диске')
-            ink: win.themeColors.ink
+            sourceComponent: Tag {
+                text: card.show && card.show.offline
+                    ? win.tr('Папка недоступна')
+                    : win.tr('Нет на диске')
+                ink: win.themeColors.ink
+            }
         }
     }
 

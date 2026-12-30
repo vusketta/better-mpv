@@ -214,6 +214,7 @@ def _run_center(app: QGuiApplication, args: argparse.Namespace, local_server: QL
                        bridge.settings["config_dir"], bridge.settings["state_dir"])
 
     engine = QQmlApplicationEngine()
+    bridge.libraryRows.install_posters(engine, bridge.tmdb.image_dir)
     engine.rootContext().setContextProperty("app", bridge)
 
     def on_warnings(warnings) -> None:
