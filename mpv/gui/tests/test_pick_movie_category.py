@@ -176,4 +176,6 @@ class MovieCategoryUiTests(WindowTests):
             self.wait_for(lambda: self.app.journal.manual_entry("manual:pick-movie-1") is not None)
             entry = self.app.journal.manual_entry("manual:pick-movie-1")
             self.assertEqual(entry["kind"], "movie")
+            self.assertFalse(entry["watched"])
+            self.assertNotIn(entry["id"], self.app.watchlist)
             self.assertIsNone(self.app.journal.manual_entry("manual:pick-tv-1"))

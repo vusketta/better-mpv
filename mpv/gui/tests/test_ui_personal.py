@@ -143,6 +143,7 @@ class PersonalTests(WindowTests):
                 QTest.qWait(160)
                 self.assertGreaterEqual(len(ticks), 4)
                 self.assertFalse(self.find("objectName", "pick-primary").isEnabled())
+                self.assertFalse(self.find("objectName", "pick-bookmark").isEnabled())
                 self.click(self.find("objectName", "picks-local"))
                 self.wait_for(lambda: self.find("objectName", "pick-primary").isEnabled())
                 self.assertTrue(all(t.startswith("Local ") for t in self.pick_titles()))
