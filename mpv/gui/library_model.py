@@ -53,6 +53,87 @@ def catalog_kind(view):
     return view.get("catalogKind") or view.get("kind")
 
 
+# Read-only catalogue projections. The bridge owns publication order, cache
+# generations, selection, and notifications; these helpers never touch them.
+def same_rows(views, previous):
+    return len(views) == len(previous) and all(a is b for a, b in zip(views, previous))
+
+
+def activity_projection_changed(previous, current, views):
+    return previous.keys() != current.keys() or any(
+        previous[v["id"]].get(field) != v.get(field)
+        for v in views for field in ("posterUrl", "backdropUrl", "displayTitle"))
+
+
+def view_facets(views):
+    return dict(genre=sorted({g for v in views for g in v["genres"]}),
+                year=sorted({v["yearText"] for v in views if v["yearText"]}, reverse=True))
+
+
+def view_index(views):
+    return {view["id"]: view for view in views}
+
+
+def linked_aliases(views):
+    return {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
+
+
+def continuing_views(views):
+    return [view for view in views if view["canContinue"]]
+
+
+def view_counts(views, continuing_count, *, catalog_kind=catalog_kind):
+    series_count = sum(1 for view in views if catalog_kind(view) == "series")
+    anime_count = sum(1 for view in views if catalog_kind(view) == "anime")
+    counts = {
+        "continue": continuing_count,
+        "series": series_count,
+        "anime": anime_count,
+        "movie": sum(1 for view in views if catalog_kind(view) == "movie"),
+        "missing": sum(1 for view in views if view["kind"] == "movie" and view.get("missing") and not view.get("offline")),
+        "all": len(views),
+    }
+    return counts
+
+
+def watchlist_selection(views, saved, kind, *, catalog_kind=catalog_kind):
+    # Return a new list for the bridge's optional priority sort; never mutate the index.
+    return [v for v in views if v["id"] in saved and (kind == "all" or catalog_kind(v) == kind)]
+
+
+def calendar_progress_changed(previous, current):
+    # Within the same catalog and metadata revision only start/finish transitions
+    # affect calendar rows. Check each episode, including moves between episodes
+    # that leave the aggregate counts unchanged.
+    if previous.keys() != current.keys():
+        return True
+    for key, show in current.items():
+        old = previous[key]
+        if old is show:
+            continue
+        if show.get("manual") or old.get("linked_id") != show.get("linked_id"):
+            return True
+        for a, b in zip(old["episodes"], show["episodes"]):
+            before, after = a.get("progress") or {}, b.get("progress") or {}
+            if (bool(before.get("finished")) != bool(after.get("finished")) or
+                    ((before.get("position") or 0) > 0) != ((after.get("position") or 0) > 0)):
+                return True
+    return False
+
+
+def manual_link_candidates(entry, built_by_id, by_id):
+    source = built_by_id.get(entry, {})
+    if not source.get("manual") or source.get("pending_link"):
+        return []
+    reserved = {s.get("pending_link") for s in built_by_id.values()}
+    return [dict(key=s["id"], title=by_id[s["id"]]["displayTitle"], path=s["show_dir"])
+            for s in built_by_id.values()
+            if s["kind"] == source["kind"] and not s.get("manual") and not s.get("linked_id")
+            and s["id"] not in reserved
+            and not s.get("missing") and not s.get("offline")
+            and any(not e.get("missing") for e in s["episodes"])]
+
+
 # The grid never displays the full overview, episode paths or playback actions.
 # Limit QVariant conversion to the values consumed by PosterCard and its children.
 _POSTER_FIELDS = (

@@ -35,6 +35,7 @@ from release_notifications import ReleaseAlerts
 from release_discovery import Discovery
 import anilist
 from i18n import tr
+import library_model
 from library_model import LibraryIndex, LibraryRows, card_at, catalog_kind, index_shows, update_episode_indices
 from playback_bridge import PlaybackBridge
 from config import APP_VERSION, load_settings, save_library_folders
@@ -974,23 +975,7 @@ class ControlBridge(PlaybackBridge):
         self._publish_views(views)
 
     def _calendar_progress_changed(self, previous):
-        # Within the same catalog and metadata revision only start/finish transitions
-        # affect calendar rows. Check each episode, including moves between episodes
-        # that leave the aggregate counts unchanged.
-        if previous.keys() != self._built_by_id.keys():
-            return True
-        for key, show in self._built_by_id.items():
-            old = previous[key]
-            if old is show:
-                continue
-            if show.get("manual") or old.get("linked_id") != show.get("linked_id"):
-                return True
-            for a, b in zip(old["episodes"], show["episodes"]):
-                before, after = a.get("progress") or {}, b.get("progress") or {}
-                if (bool(before.get("finished")) != bool(after.get("finished")) or
-                        ((before.get("position") or 0) > 0) != ((after.get("position") or 0) > 0)):
-                    return True
-        return False
+        return library_model.calendar_progress_changed(previous, self._built_by_id)
 
     def _publish_views(self, views: list[dict[str, Any]], *, prepared=None) -> None:
         self._views_pending = False
@@ -1003,22 +988,19 @@ class ControlBridge(PlaybackBridge):
             if self.tmdb.generation == self._last_meta_gen:
                 self._published_revisions = revisions
             self._view_generation = self._last_meta_gen
-        if len(views) == len(self._all_views) and all(a is b for a, b in zip(views, self._all_views)):
+        if library_model.same_rows(views, self._all_views):
             self._update_header()
             return
-        refresh_activity = self._page in ("history", "stats") and (
-            self._by_id.keys() != self._built_by_id.keys() or any(
-                self._by_id[v["id"]].get(field) != v.get(field)
-                for v in views for field in ("posterUrl", "backdropUrl", "displayTitle")))
+        refresh_activity = self._page in ("history", "stats") and library_model.activity_projection_changed(
+            self._by_id, self._built_by_id, views)
         self._all_views = views
-        facets = dict(genre=sorted({g for v in views for g in v["genres"]}),
-                      year=sorted({v["yearText"] for v in views if v["yearText"]}, reverse=True))
+        facets = library_model.view_facets(views)
         if self._facets != facets:
             self._facets = facets
             self.filtersChanged.emit()
         previous_selected = self._by_id.get(self._selected_id)
-        self._by_id = {view["id"]: view for view in views}
-        aliases = {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
+        self._by_id = library_model.view_index(views)
+        aliases = library_model.linked_aliases(views)
         # Learn stable aliases before an updated catalogue row can disappear,
         # even when the Recommendations screen has never been opened.
         self._learn_hidden_pick_aliases(aliases)
@@ -1033,22 +1015,12 @@ class ControlBridge(PlaybackBridge):
             self.storageChanged.emit()
         if refresh_activity:
             self.activityChanged.emit()
-        continuing = [view for view in views if view["canContinue"]]
-        if len(continuing) != len(self._continue_views) or any(
-                a is not b for a, b in zip(continuing, self._continue_views)):
+        continuing = library_model.continuing_views(views)
+        if not library_model.same_rows(continuing, self._continue_views):
             self._continue_views = continuing
             self.continueShowsChanged.emit()
 
-        series_count = sum(1 for view in views if catalog_kind(view) == "series")
-        anime_count = sum(1 for view in views if catalog_kind(view) == "anime")
-        counts = {
-            "continue": len(self._continue_views),
-            "series": series_count,
-            "anime": anime_count,
-            "movie": sum(1 for view in views if catalog_kind(view) == "movie"),
-            "missing": sum(1 for view in views if view["kind"] == "movie" and view.get("missing") and not view.get("offline")),
-            "all": len(views),
-        }
+        counts = library_model.view_counts(views, len(self._continue_views), catalog_kind=catalog_kind)
         if counts != self._counts:
             self._counts = counts
             self.countsChanged.emit()
@@ -1267,16 +1239,7 @@ class ControlBridge(PlaybackBridge):
 
     @Slot(str, result="QVariantList")
     def linkCandidates(self, entry):
-        source = self._built_by_id.get(entry, {})
-        if not source.get("manual") or source.get("pending_link"):
-            return []
-        reserved = {s.get("pending_link") for s in self._built_by_id.values()}
-        return [dict(key=s["id"], title=self._by_id[s["id"]]["displayTitle"], path=s["show_dir"])
-                for s in self._built_by_id.values()
-                if s["kind"] == source["kind"] and not s.get("manual") and not s.get("linked_id")
-                and s["id"] not in reserved
-                and not s.get("missing") and not s.get("offline")
-                and any(not e.get("missing") for e in s["episodes"])]
+        return library_model.manual_link_candidates(entry, self._built_by_id, self._by_id)
 
     @Slot(str, str, result=bool)
     def linkManual(self, entry, target):
@@ -1305,7 +1268,7 @@ class ControlBridge(PlaybackBridge):
         if page == "watchlist":
             saved = self.watchlist
             kind = self.watchlistKind
-            views = [v for v in views if v["id"] in saved and (kind == "all" or catalog_kind(v) == kind)]
+            views = library_model.watchlist_selection(views, saved, kind, catalog_kind=catalog_kind)
             if self.watchlistSort == "priority":
                 priorities = self.watchlistPriorities
                 views.sort(key=lambda v: -backlog.rank(priorities.get(v["id"], backlog.DEFAULT)))
