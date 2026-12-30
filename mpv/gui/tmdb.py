@@ -789,8 +789,8 @@ class MetadataService:
         if locale not in ("ru-RU", "en-US"):
             raise ValueError("Invalid discovery locale")
         filters = canonical_pick_genres(filter_genres)
-        age_rating = canonical_pick_age(age_rating)
-        exact_movie_cert = category == "movie" and not seed_id and age_rating not in ("", "unknown")
+        # Age facets are verified per title from international certificates.
+        # Discovery never asserts a rating or queries a Russian certification.
         strict_ids = provider_genre_ids(category, filters)
         if filters and not strict_ids:
             return [], 0
@@ -804,10 +804,6 @@ class MetadataService:
         else:
             path = f"discover/{category}"
             params.update({"include_adult": "false", "vote_count.gte": 50})
-            if exact_movie_cert:
-                # The exact RU certification query is provider-side evidence.
-                # TV and unknown ratings require a separate typed lookup.
-                params.update(certification_country="RU", region="RU", certification=age_rating)
             ids = [str(i) for i in (strict_ids if filters else provider_genre_ids(category, genres))]
             if anime:
                 # The engine splits mixed anime OR selections into one cursor
@@ -853,8 +849,6 @@ class MetadataService:
             image = row.get("poster_path") or ""
             cards.append(dict(displayTitle=title[:250], genres=[names[g] for g in tags if type(g) is int and g in names],
                               overview=pick_overview(row.get("overview")), japaneseAnimation=classification,
-                              **({"ageRating": age_rating, "ageRatingSource": "discover",
-                                 "ageRatingRegion": "RU", "ageRatingLabel": age_rating} if exact_movie_cert else {}),
                               yearText=str(row.get("release_date") or row.get("first_air_date") or "")[:4],
                               rating=max(0., min(10., parse_float(row.get("vote_average"), 0.))),
                               votes=max(0, parse_int(row.get("vote_count"), 0)),
