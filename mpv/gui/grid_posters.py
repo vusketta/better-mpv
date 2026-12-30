@@ -12,6 +12,9 @@ from PySide6.QtQuick import QQuickImageProvider
 
 
 RAM_LIMIT = 32 * 1024 * 1024
+# A bounded handoff keeps a selected decoded image alive until Qt can ask
+# for it, even if a decoder evicts its ordinary RAM entry in the meantime.
+HANDOFF_LIMIT = 4 * 1024 * 1024
 DISK_LIMIT = 96 * 1024 * 1024
 SAVE_IDLE_SECONDS = 0.3
 _POSTER = re.compile(r"poster_(?:en_)?(?:movie_)?[0-9]+[.]jpg")
@@ -44,6 +47,8 @@ class GridPosters:
         self._images = OrderedDict()
         self._by_name = {}
         self._bytes = 0
+        self._handoff = OrderedDict()
+        self._handoff_bytes = 0
         self._unsaved = {}
         self._save_after = 0
         self._files = None
@@ -82,6 +87,8 @@ class GridPosters:
             self._window.clear()
             self._images.clear()
             self._by_name.clear()
+            self._handoff.clear()
+            self._handoff_bytes = 0
             self._unsaved.clear()
             self._bytes = 0
             self._changed.notify_all()
@@ -95,11 +102,27 @@ class GridPosters:
             if not name:
                 return url
             self._images.move_to_end(key)
+            # The source binding and Qt's provider call are separate. A
+            # concurrent decoder can evict between them. Retain the already
+            # decoded image (no pixel copy) for a bounded recent handoff.
+            image = self._by_name[name]
+            if name in self._handoff:
+                self._handoff.move_to_end(name)
+            elif image.sizeInBytes() > HANDOFF_LIMIT:
+                # An unusual oversized aspect ratio cannot be handed off
+                # within the memory budget; let Qt decode the original.
+                return url
+            else:
+                self._handoff[name] = image
+                self._handoff_bytes += image.sizeInBytes()
+                while self._handoff_bytes > HANDOFF_LIMIT:
+                    _, evicted = self._handoff.popitem(last=False)
+                    self._handoff_bytes -= evicted.sizeInBytes()
             return "image://grid/" + name
 
     def image(self, name):
         with self._changed:
-            return self._by_name.get(name) or QImage()
+            return self._by_name.get(name) or self._handoff.get(name) or QImage()
 
     def _discard(self, key):
         name = self._images.pop(key, None)
@@ -216,7 +239,7 @@ class GridPosters:
 
 
 class PosterProvider(QQuickImageProvider):
-    """Synchronous RAM hits only. On a miss QML loads the original asynchronously."""
+    """Synchronous RAM hits or recent handoffs; QML owns original-file fallback."""
 
     def __init__(self, model):
         super().__init__(QQuickImageProvider.Image)

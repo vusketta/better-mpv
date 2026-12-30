@@ -34,11 +34,31 @@ Rectangle {
         fillMode: Image.PreserveAspectCrop
         readonly property string resolvedPath: box.gridPoster && box.path
             ? app.libraryRows.posterSource(box.path, targetWidth) : box.path
-        asynchronous: !resolvedPath.startsWith('image://grid/')
+        property string failedGridPath: ''
+        readonly property string loadPath: failedGridPath && failedGridPath === resolvedPath
+            ? box.path : resolvedPath
+        onResolvedPathChanged: failedGridPath = ''
+        // A provider URI can become unavailable if both the RAM cache and its
+        // bounded handoff are evicted (or the cache is cleared). Use the same
+        // original URL once, asynchronously; failure of that URL stays a
+        // normal missing-poster state. A new source or width resets the guard.
+        // An image-provider error can be synchronous inside source binding
+        // evaluation. Defer the source change to avoid a binding cycle;
+        // the child timer cannot outlive this delegate or act on a stale row.
+        onStatusChanged: if (status === Image.Error && recoverGrid) recoverGrid.restart()
+        Component.onCompleted: if (status === Image.Error) recoverGrid.restart()
+        Timer {
+            id: recoverGrid
+            interval: 0
+            onTriggered: if (photo.status === Image.Error && photo.loadPath === photo.resolvedPath &&
+                               photo.resolvedPath.startsWith('image://grid/'))
+                photo.failedGridPath = photo.resolvedPath
+        }
+        asynchronous: !loadPath.startsWith('image://grid/')
         cache: true
         smooth: true
         horizontalAlignment: box.width > box.height ? Image.AlignRight : Image.AlignHCenter
-        source: resolvedPath
+        source: loadPath
         // Декодируем под плотность экрана. Ступени уменьшают число
         // повторных загрузок при изменении размеров окна.
         readonly property real scaleFactor: Math.min(2, Screen.devicePixelRatio)
