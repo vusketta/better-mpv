@@ -131,6 +131,7 @@ mpv/gui/storage_delete.py
 mpv/gui/theme.py
 mpv/gui/thumbs.py
 mpv/gui/tmdb.py
+mpv/gui/tmdb_store.py
 mpv/gui/tmdb_catalog.py
 mpv/gui/provider_diagnostics.py
 mpv/gui/video_host.py

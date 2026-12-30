@@ -29,6 +29,7 @@ import anime_titles
 import card_links
 import age_ratings
 import certificate_transport
+import tmdb_store
 import provider_diagnostics
 from tmdb_catalog import (
     _GENRE_EN, _PICK_GENRES, _MOVIE_GENRE_IDS, _TV_GENRE_IDS, _PICK_IMAGE_PATH,
@@ -196,19 +197,7 @@ class MetadataService:
     # ---------- кэш на диске ----------
 
     def _load_meta(self) -> dict[str, Any]:
-        try:
-            with open(self.meta_path, "r", encoding="utf-8-sig") as handle:
-                raw = json.load(handle)
-            if isinstance(raw, dict) and isinstance(raw.get("shows"), dict):
-                ratings = raw.get("episode_ratings")
-                return {
-                    "version": 1,
-                    "shows": raw["shows"],
-                    "episode_ratings": ratings if isinstance(ratings, dict) else {},
-                }
-        except (OSError, ValueError, RecursionError):
-            pass
-        return {"version": 1, "shows": {}, "episode_ratings": {}}
+        return tmdb_store.load_meta(self.meta_path)
 
     def flush_cache(self, *, queued: bool = False) -> None:
         with self._disk_lock:
@@ -223,55 +212,13 @@ class MetadataService:
                     self._pending_writes -= pending
 
     def _save_meta(self, snapshot: dict[str, Any]) -> bool:
-        tmp = self.meta_path.with_suffix(".json.tmp")
-        try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as handle:
-                json.dump(snapshot, handle, ensure_ascii=False, separators=(",", ":"))
-            os.replace(tmp, self.meta_path)
-            return True
-        except OSError:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            return False
+        return tmdb_store.save_meta(self.meta_path, self.cache_dir, snapshot)
 
     def _load_overrides(self) -> dict[str, dict[str, Any]]:
-        try:
-            with open(self.overrides_path, "r", encoding="utf-8-sig") as handle:
-                raw = json.load(handle)
-            shows = raw.get("shows") if isinstance(raw, dict) else None
-            if not isinstance(shows, dict):
-                return {}
-            result: dict[str, dict[str, Any]] = {}
-            for key, value in shows.items():
-                if not isinstance(key, str) or not key or not isinstance(value, dict):
-                    continue
-                tmdb_id = max(0, parse_int(value.get("tmdb_id"), 0))
-                title = value.get("title")
-                title = title.strip() if isinstance(title, str) else ""
-                if tmdb_id > 0 or title:
-                    result[key] = {"tmdb_id": tmdb_id, "title": title}
-            return result
-        except (OSError, ValueError, RecursionError):
-            return {}
+        return tmdb_store.load_overrides(self.overrides_path)
 
     def _save_overrides(self, *, strict=False) -> None:
-        tmp = self.overrides_path.with_suffix(".json.tmp")
-        try:
-            self.control_dir.mkdir(parents=True, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as handle:
-                json.dump({"version": 1, "shows": self._overrides}, handle,
-                          ensure_ascii=False, separators=(",", ":"))
-            os.replace(tmp, self.overrides_path)
-        except OSError:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            if strict:
-                raise
+        tmdb_store.save_overrides(self.overrides_path, self.control_dir, self._overrides, strict=strict)
 
     def _write_override_locked(self, key, value):
         """Keep the live binding identical to the last durable override."""
