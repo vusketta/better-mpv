@@ -5,7 +5,7 @@ from unittest.mock import patch
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
-from picks import BATCH
+from picks import BATCH, MAX_REFILL_FETCH
 from tmdb import MissingPickToken
 from test_pick_cache import remote
 from ui_fixture import WindowTests, walk
@@ -182,7 +182,12 @@ class PickLoadingUiTests(WindowTests):
             number = self.app._pick_request
             QTest.qWait(100)
             self.assertEqual(self.app._pick_request, number)
-            self.assertLessEqual(len(calls) - before, 2)
+            # Underfilled shelves may scan beyond the ordinary two-page path.
+            fetched = calls[before:]
+            self.assertGreater(len(fetched), 0)
+            self.assertLessEqual(len(fetched), MAX_REFILL_FETCH)
+            self.assertEqual(fetched, list(range(calls[before - 1] + 1,
+                                                 calls[before - 1] + 1 + len(fetched))))
             self.assertEqual([r['identity'] for r in self.cards()], old[:-1])
             self.assertTrue(self.shelf().property('emptyPage'))
             self.assertGreater(self.shelf().property('nextPage'), 0)
