@@ -1,5 +1,7 @@
 """Real native keyboard, mouse, and popup navigation of the virtualized library."""
-from PySide6.QtCore import Qt
+from unittest.mock import patch
+
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
 
@@ -15,6 +17,63 @@ def all_items(item):
 class LibraryFocusTests(WindowTests):
     def grid(self):
         return self.find('objectName', 'library-grid')
+
+    def test_wheel_accumulates_reverses_and_leaves_precision_input_to_qt(self):
+        self.seed_rows()
+        grid = self.grid()
+        point = grid.mapToScene(grid.boundingRect().center())
+
+        def wheel(delta):
+            QTest.wheelEvent(self.window, point, QPoint(0, delta))
+
+        old_lines = self.qt.styleHints().wheelScrollLines()
+        self.addCleanup(self.qt.styleHints().setWheelScrollLines, old_lines)
+        self.qt.styleHints().setWheelScrollLines(3)
+        wheel(-120)
+        wheel(-120)
+        self.wait_for(lambda: abs(grid.property("contentY") - 114) < 0.1)
+        # A reversal interrupts the previous destination, even in the same frame.
+        wheel(-360)
+        wheel(120)
+        self.wait_for(lambda: abs(grid.property("contentY") - 57) < 0.1)
+        wheel(-60)
+        self.wait_for(lambda: grid.property("contentY") > 58)
+        self.wait_for(lambda: not grid.property("moving"))
+        y = grid.property("contentY")
+        QTest.wheelEvent(self.window, point, QPoint(0, -120), QPoint(0, -20),
+                         Qt.NoModifier, Qt.ScrollUpdate)
+        self.wait_for(lambda: grid.property("contentY") > y)
+        self.wait_for(lambda: not grid.property("moving"))
+        wheel(-24000)
+        self.wait_for(lambda: grid.property("atYEnd"))
+        wheel(24000)
+        self.wait_for(lambda: grid.property("atYBeginning"))
+        wheel(-360)
+        self.app.setSearch("Fiction 00")
+        QTest.qWait(240)
+        self.assertTrue(grid.property("atYBeginning"))
+
+    def test_return_stops_wheel_and_does_not_restart_unchanged_prefetch(self):
+        self.app.setFeature("online", False)
+        self.app.navigate("library")
+        self.window.resize(1020, 700)
+        QTest.qWait(80)
+        grid = self.grid()
+        point = grid.mapToScene(grid.boundingRect().center())
+        QTest.wheelEvent(self.window, point, QPoint(0, -360))
+        self.wait_for(lambda: grid.property("contentY") > 0)
+        self.app.openShow(self.app.libraryCard(0)["id"])
+        offset = grid.property("contentY")
+        QTest.qWait(180)
+        cache = self.app.libraryRows.posters
+        with patch.object(cache, "schedule", wraps=cache.schedule) as prefetch:
+            self.app.goBack()
+            QTest.qWait(180)
+            self.assertIs(grid, self.grid())
+            self.assertAlmostEqual(grid.property("contentY"), offset, delta=1)
+            prefetch.assert_not_called()
+            self.app._publish_views([dict(v, displayTitle="Updated") for v in self.app._all_views])
+            self.assertTrue(prefetch.called)
 
     def seed_rows(self, count=72):
         app = self.app

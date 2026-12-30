@@ -1,4 +1,4 @@
-"""Run from mpv/gui. For scrolling use --scroll [--native] [--heavy] [--fast]."""
+"""Run from mpv/gui. For scrolling use --scroll [--native] [--heavy] [--fast | --wheel]."""
 import json
 import logging
 import os
@@ -17,7 +17,7 @@ if NATIVE_SCROLL:
 if "WINDIR" in os.environ:
     os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
 
-from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer, QUrl, qInstallMessageHandler
+from PySide6.QtCore import QEvent, QEventLoop, QPoint, Qt, QTimer, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication, QFont, QImage
 from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
 from PySide6.QtQuick import QQuickItem, QQuickWindow
@@ -118,6 +118,13 @@ def navigation_test(app, window):
 
     view = grid()
     row = view.property("cellHeight")
+    if "--posters" in sys.argv:
+        def subtree(item):
+            yield item
+            for child in item.childItems():
+                yield from subtree(child)
+        card = next(item for item in subtree(view) if item.objectName() == "poster-card")
+        print("First card items", sum(1 for _ in subtree(card)))
     measure({"Scroll one row": lambda: view.setProperty("contentY", view.property("contentY") + row)}, 14)
     view.setProperty("contentY", 0)
     QTest.qWait(90)
@@ -269,21 +276,34 @@ def scroll_test(app, engine, window):
     probe = component.createWithInitialProperties({"grid": grid, "speed": 0.3 if "--fast" in sys.argv else 0.1})
     assert probe, component.errors()
     assert grid.property("contentHeight") > grid.height() + 160 * probe.property("speed") * grid.property("cellHeight")
+    wheel = "--wheel" in sys.argv
+    if wheel:
+        pos = grid.mapToScene(grid.boundingRect().center())
+        probe.setProperty("wheelMode", True)
+        probe.wheelTick.connect(lambda delta: QTest.wheelEvent(window, pos, QPoint(0, delta)))
     print(window.rendererInterface().graphicsApi().name, "columns", grid.property("columns"),
-          "rows/frame", probe.property("speed"), flush=True)
+          "wheel lines" if wheel else "rows/frame",
+          QGuiApplication.styleHints().wheelScrollLines() if wheel else probe.property("speed"), flush=True)
     loop = QEventLoop()
     probe.finished.connect(loop.quit)
     timeout = QTimer()
     timeout.setSingleShot(True)
     timeout.timeout.connect(loop.quit)
     for label in ("first", "return"):
+        start = grid.property("contentY")
         timeout.start(20000)
         probe.beginRun(label == "return")
         loop.exec()
         timeout.stop()
         rows = probe.property("samples").toVariant()
         assert len(rows) == 160, (len(rows), errors[:3])
-        times, late, visible = zip(*rows)
+        times, late, visible, positions = zip(*rows)
+        if wheel:
+            steps = [b - a for a, b in zip((start, *positions), positions)]
+            assert abs(sum(steps)) > 1, "wheel events did not reach grid"
+            print(f"wheel distance={sum(steps):.1f} px max_step={max(map(abs, steps)):.1f} px "
+                  f"moving={sum(abs(d) > 0.1 for d in steps[:150])}/150 "
+                  f"first_motion={next(i for i, d in enumerate(steps, 1) if abs(d) > 0.1)}")
         p95 = statistics.quantiles(times, n=100, method="inclusive")[94]
         print(f"{label}: median={statistics.median(times):.2f} ms p95={p95:.2f} ms "
               f">25ms={sum(t > 25 for t in times)} late_frames={sum(n > 0 for n in late)}/{len(rows)} "

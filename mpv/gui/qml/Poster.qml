@@ -22,7 +22,7 @@ Rectangle {
         font.family: T.display
         font.pixelSize: Math.min(24, Math.max(15, width / 9))
         textFormat: Text.PlainText
-        text: box.title
+        text: photo.status === Image.Ready ? '' : box.title
         maximumLineCount: 3
         wrapMode: Text.Wrap
         elide: Text.ElideRight

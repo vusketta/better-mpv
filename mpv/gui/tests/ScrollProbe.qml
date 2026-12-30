@@ -7,6 +7,8 @@ FrameAnimation {
     property var samples: []
     property bool backwards
     property int step
+    property bool wheelMode: false
+    signal wheelTick(int delta)
     signal finished()
 
     function beginRun(reverse) {
@@ -32,7 +34,7 @@ FrameAnimation {
                     visible++
                 }
             }
-            samples.push([frameTime * 1000, missing, visible])
+            samples.push([frameTime * 1000, missing, visible, grid.contentY])
         }
         if (step === 160) {
             running = false
@@ -40,6 +42,11 @@ FrameAnimation {
             return
         }
         step++
+        if (wheelMode) {
+            // 30 notches, five animation ticks apart, then ten ticks to settle.
+            if (step <= 150 && step % 5 === 1) wheelTick(backwards ? 120 : -120)
+            return
+        }
         grid.contentY = grid.cellHeight * speed * (backwards ? 160 - step : step)
     }
 }

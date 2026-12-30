@@ -1834,8 +1834,9 @@ class ControlBridge(PlaybackBridge):
             target = "continue"
         self._selected_id = ""
         self._selected_view = {}
-        self.selectedShowChanged.emit()
+        # Detach the detail page before notifying bindings about the cleared selection.
         self._set_page_internal(target)
+        self.selectedShowChanged.emit()
         if target in LIST_PAGES:
             self._recompute_library_views()
         if target == "status":

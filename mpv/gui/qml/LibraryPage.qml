@@ -110,7 +110,65 @@ Column {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         bottomMargin: 20
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 7 }
+        ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            width: 7
+            onPressedChanged: if (pressed) wheelMotion.stop()
+        }
+
+        // Only smooth discrete mouse notches. Leave pixel deltas, touchpad
+        // momentum and modified gestures to Flickable.
+        MouseArea {
+            parent: root
+            anchors.fill: parent
+            acceptedButtons: Qt.NoButton
+            scrollGestureEnabled: false
+            z: 1
+            onWheel: function(event) {
+                const delta = event.angleDelta.y
+                const lines = Qt.styleHints.wheelScrollLines
+                if (!delta || delta % 120 || event.pixelDelta.y || event.pixelDelta.x ||
+                        event.phase !== Qt.NoScrollPhase || event.angleDelta.x || lines <= 0 ||
+                        event.modifiers !== Qt.NoModifier || root.dragging ||
+                        root.contentHeight + root.bottomMargin <= root.height) {
+                    wheelMotion.stop()
+                    event.accepted = false
+                    return
+                }
+                event.accepted = true
+                root.stopKeyboardFollow()
+                root.cancelFlick()
+                // Match the native Windows grid's ~57 logical pixels for three lines.
+                const step = -delta / 120 * Math.min(root.height, 19 * lines)
+                // Accumulate notches in the same direction. Discard momentum on reversal.
+                const pending = wheelMotion.running ? wheelMotion.destination - root.contentY : 0
+                const start = root.originY
+                const end = root.originY + root.contentHeight + root.bottomMargin - root.height
+                const dest = root.contentY + step + (pending * step > 0 ? pending : 0)
+                wheelMotion.destination = Math.max(start, Math.min(end, dest))
+                wheelMotion.remaining = 0.13
+                wheelMotion.running = wheelMotion.destination !== root.contentY
+            }
+        }
+        FrameAnimation {
+            id: wheelMotion
+            property real destination: 0
+            property real remaining: 0
+            // Integrate an ease-out without restarting an animation timeline
+            // (which would insert a stationary frame at every new notch).
+            onTriggered: {
+                const left = Math.max(0, remaining - frameTime)
+                const ratio = left / remaining
+                root.contentY = destination - (destination - root.contentY) * ratio * ratio
+                remaining = left
+                if (!left) stop()
+            }
+        }
+        onMovementStarted: {
+            wheelMotion.stop()
+            stopKeyboardFollow()
+        }
+        onContentHeightChanged: wheelMotion.stop()
 
         // Warm only the images beyond the viewport. No extra focusable delegates.
         readonly property int posterWidth: Math.max(128, Math.ceil(cardWidth * Math.min(2, Screen.devicePixelRatio) / 64) * 64)
@@ -118,7 +176,11 @@ Column {
         property int ahead: 1
         property int lastEdge: -1
         function preparePosters(force) {
-            if (disposing || !visible || !cellHeight || !columns) return
+            if (disposing || !cellHeight || !columns) return
+            if (!visible) {
+                lastEdge = -1
+                return
+            }
             const first = Math.max(0, Math.floor(contentY / cellHeight))
             const end = Math.max(0, Math.ceil((contentY + height + displayMarginEnd) / cellHeight))
             const edge = ahead > 0 ? end : first
@@ -137,7 +199,10 @@ Column {
             preparePosters(changed)
         }
         Component.onCompleted: preparePosters(true)
-        onVisibleChanged: if (visible) preparePosters(true)
+        onVisibleChanged: {
+            if (visible) preparePosters(false)
+            else wheelMotion.stop()
+        }
         onPosterWidthChanged: preparePosters(true)
         onColumnsChanged: preparePosters(true)
 
@@ -145,9 +210,9 @@ Column {
         // Follow keyboard focus, not mouse focus or every model publication.
         property bool followKeyboardFocus: false
         property bool disposing: false
-        onMovementStarted: stopKeyboardFollow()
         onWidthChanged: if (followKeyboardFocus) scheduleKeyboardReveal(false)
         onHeightChanged: {
+            wheelMotion.stop()
             if (followKeyboardFocus) scheduleKeyboardReveal(false)
             preparePosters(true)
         }
@@ -214,6 +279,7 @@ Column {
             if (!row || row.parent !== root.contentItem || row.pooled ||
                     !row.visible || row.index < 0 || row.index >= root.count)
                 return false
+            wheelMotion.stop()
             const top = item.mapToItem(root, 0, 0).y
             if (top < 0 || top + item.height > root.height) {
                 root.positionViewAtIndex(row.index, GridView.Contain)
@@ -233,17 +299,25 @@ Column {
         }
 
         Connections {
+            target: app.libraryRows
+            function onDataChanged() { root.preparePosters(true) }
+            function onRowsInserted() { root.preparePosters(true) }
+            function onRowsRemoved() { root.preparePosters(true) }
+        }
+        Connections {
             target: app
-            function onLibraryShowsChanged() { root.preparePosters(true) }
             function onNavSectionChanged() {
+                wheelMotion.stop()
                 root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
             }
             function onFilterSelectionChanged() {
+                wheelMotion.stop()
                 root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
             }
             function onSearchChanged() {
+                wheelMotion.stop()
                 root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
             }
