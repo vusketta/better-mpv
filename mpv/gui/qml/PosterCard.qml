@@ -5,6 +5,7 @@ import 'theme.js' as T
 Item {
     id: card
     property var show: ({})
+    property bool libraryPoster: false
     property bool hovered: false
     objectName: 'poster-card'
     activeFocusOnTab: !!show && !!show.id
@@ -61,6 +62,7 @@ Item {
 
     Poster {
         id: art
+        gridPoster: card.libraryPoster
         width: parent.width
         height: width * 1.5
         path: card.artPath

@@ -4,7 +4,7 @@ import unicodedata
 from functools import lru_cache
 from typing import Any
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt, Slot
 
 from media import normalize_key
 
@@ -178,6 +178,22 @@ class LibraryRows(QAbstractListModel):
     def __init__(self, parent: QObject):
         super().__init__(parent)
         self._rows: list[dict[str, Any]] = []
+        self.posters = None
+
+    def install_posters(self, engine, image_dir):
+        from grid_posters import GridPosters, PosterProvider
+        self.posters = GridPosters(image_dir)
+        engine.addImageProvider("grid", PosterProvider(self))
+
+    @Slot(str, int, result=str)
+    def posterSource(self, url, width):
+        return self.posters.source(url, width) if self.posters else url
+
+    @Slot(int, int, int, int, int)
+    def prefetchPosters(self, first, end, columns, ahead, width):
+        if self.posters:
+            from grid_posters import poster_window
+            self.posters.schedule(poster_window(self._rows, first, end, columns, ahead), width)
 
     def roleNames(self):
         return {self.CardRole: b"showCard"}

@@ -112,13 +112,45 @@ Column {
         bottomMargin: 20
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 7 }
 
+        // Warm only the images beyond the viewport. No extra focusable delegates.
+        readonly property int posterWidth: Math.max(128, Math.ceil(cardWidth * Math.min(2, Screen.devicePixelRatio) / 64) * 64)
+        property real previousY: 0
+        property int ahead: 1
+        property int lastEdge: -1
+        function preparePosters(force) {
+            if (disposing || !visible || !cellHeight || !columns) return
+            const first = Math.max(0, Math.floor(contentY / cellHeight))
+            const end = Math.max(0, Math.ceil((contentY + height + displayMarginEnd) / cellHeight))
+            const edge = ahead > 0 ? end : first
+            if (!force && edge === lastEdge) return
+            lastEdge = edge
+            app.libraryRows.prefetchPosters(first * columns, end * columns, columns, ahead, posterWidth)
+        }
+        onContentYChanged: {
+            const delta = contentY - previousY
+            previousY = contentY
+            if (!delta) return
+            const distance = Math.abs(delta) / cellHeight
+            const next = (delta > 0 ? 1 : -1) * (distance >= 0.2 ? 3 : distance >= 0.08 ? 2 : 1)
+            const changed = next !== ahead
+            ahead = next
+            preparePosters(changed)
+        }
+        Component.onCompleted: preparePosters(true)
+        onVisibleChanged: if (visible) preparePosters(true)
+        onPosterWidthChanged: preparePosters(true)
+        onColumnsChanged: preparePosters(true)
+
         // Tab can reach a delegate instantiated just outside the viewport.
         // Follow keyboard focus, not mouse focus or every model publication.
         property bool followKeyboardFocus: false
         property bool disposing: false
         onMovementStarted: stopKeyboardFollow()
         onWidthChanged: if (followKeyboardFocus) scheduleKeyboardReveal(false)
-        onHeightChanged: if (followKeyboardFocus) scheduleKeyboardReveal(false)
+        onHeightChanged: {
+            if (followKeyboardFocus) scheduleKeyboardReveal(false)
+            preparePosters(true)
+        }
 
         // Loader may destroy this page during navigation. A child Timer
         // coalesces pending work and cannot outlive this GridView's context.
@@ -161,6 +193,7 @@ Column {
         }
         Component.onDestruction: {
             disposing = true
+            app.libraryRows.prefetchPosters(0, 0, 0, 0, 0)
             stopKeyboardFollow()
             if (headerPosition) headerPosition.stop()
         }
@@ -201,6 +234,7 @@ Column {
 
         Connections {
             target: app
+            function onLibraryShowsChanged() { root.preparePosters(true) }
             function onNavSectionChanged() {
                 root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
@@ -253,6 +287,7 @@ Column {
             GridView.onPooled: pooled = true
             GridView.onReused: pooled = false
             PosterCard {
+                libraryPoster: true
                 width: root.cardWidth
                 x: (parent.index % root.columns) * (width + root.gap - root.cellWidth)
                 show: parent.showCard || ({})

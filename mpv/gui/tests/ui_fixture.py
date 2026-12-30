@@ -81,6 +81,7 @@ class WindowTests(unittest.TestCase):
         app._reload_library(True, True)
         app._sync_player()
         self.engine = QQmlApplicationEngine()
+        app.libraryRows.install_posters(self.engine, app.tmdb.image_dir)
         self.engine.rootContext().setContextProperty("app", app)
         self.engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1] / "qml" / "Main.qml")))
         self.assertTrue(self.engine.rootObjects(), self.messages)

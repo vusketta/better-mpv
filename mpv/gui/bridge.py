@@ -2492,6 +2492,8 @@ class ControlBridge(PlaybackBridge):
         # startup reconciliation. Do not flush, terminate an unrelated player,
         # or continue scanning an uncertain profile in this process.
         self._closing = True
+        if self._library_rows.posters:
+            self._library_rows.posters.stop()
         if self._timer is not None:
             self._timer.stop()
         if self._reload_timer is not None:
@@ -2688,6 +2690,8 @@ class ControlBridge(PlaybackBridge):
 
     def _remove_cache_files(self, target: str) -> list[str]:
         cleared: list[str] = []
+        if target in ("posters", "all") and self._library_rows.posters:
+            self._library_rows.posters.stop()
         if target in ("intro_skip", "all"):
             clear_intro_skip_cache(self.settings["intro_cache_file"])
             cleared.append("intro_skip")
@@ -2713,6 +2717,9 @@ class ControlBridge(PlaybackBridge):
     def _refresh_after_cache_clear(self, target: str) -> None:
         if target in ("posters", "all"):
             # Перерисовать карточки без немедленной повторной загрузки с TMDB.
+            if self._library_rows.posters:
+                from grid_posters import GridPosters
+                self._library_rows.posters = GridPosters(self.tmdb.image_dir)
             self._sync_metadata_state(self.tmdb.generation)
             self._rebuild_views_only()
             self._refresh_player_view()
@@ -2893,6 +2900,8 @@ class ControlBridge(PlaybackBridge):
             return
         self._closing = True
         self.cancelMetadataRequests()
+        if self._library_rows.posters:
+            self._library_rows.posters.stop()
         with self._title_suggestion_lock:
             self._title_suggestion_number += 1
             self._title_suggestion_pending = None

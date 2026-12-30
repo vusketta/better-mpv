@@ -8,6 +8,7 @@ Rectangle {
     property bool showTitle: true
     property real imageRadius: 0
     property int maxSourceWidth: 0
+    property bool gridPoster: false
 
     radius: imageRadius
     clip: imageRadius > 0
@@ -31,11 +32,13 @@ Rectangle {
         id: photo
         anchors.fill: parent
         fillMode: Image.PreserveAspectCrop
-        asynchronous: true
+        readonly property string resolvedPath: box.gridPoster && box.path
+            ? app.libraryRows.posterSource(box.path, targetWidth) : box.path
+        asynchronous: !resolvedPath.startsWith('image://grid/')
         cache: true
         smooth: true
         horizontalAlignment: box.width > box.height ? Image.AlignRight : Image.AlignHCenter
-        source: (box.path && box.path.length > 0) ? box.path : ''
+        source: resolvedPath
         // Декодируем под плотность экрана. Ступени уменьшают число
         // повторных загрузок при изменении размеров окна.
         readonly property real scaleFactor: Math.min(2, Screen.devicePixelRatio)

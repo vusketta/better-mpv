@@ -23,6 +23,7 @@ mpv/gui/bridge.py
 mpv/gui/card_links.py
 mpv/gui/config.py
 mpv/gui/episode_metadata.py
+mpv/gui/grid_posters.py
 mpv/gui/i18n.py
 mpv/gui/journal.py
 mpv/gui/journal_values.py
