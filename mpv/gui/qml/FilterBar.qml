@@ -3,20 +3,21 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import 'theme.js' as T
 
-RowLayout {
+Flow {
     id: bar
     function tr(source) { return app.translations[source] || source }
     spacing: 6
+    height: implicitHeight
     component Facet: UiButton {
         id: facet
         visible: field === 'collection' ? app.features.collections : app.features.filters
         required property string field
         required property string caption
         required property var choices
-        Layout.fillWidth: true
-        Layout.minimumWidth: 68
-        Layout.preferredWidth: field === 'collection' ? 164 : 122
-        implicitHeight: 39
+        width: Math.min(field === 'collection' ? 166 : 140, Math.max(70, implicitWidth))
+        implicitHeight: 34
+        height: implicitHeight
+        objectName: 'library-filter-' + field
         checked: !!app.filters[field]
         text: app.filters[field] ? bar.tr(app.filters[field]) : bar.tr(caption)
         readonly property string fullLabel: checked ? bar.tr(caption) + ': ' + text : text
@@ -68,18 +69,18 @@ RowLayout {
     Facet { field: 'year'; caption: 'Год'; choices: app.facets.year || [] }
     Facet { field: 'rating'; caption: 'Рейтинг'; choices: ['5+','6+','7+','8+','9+'] }
     Facet { field: 'collection'; caption: 'Коллекция'; choices: Object.keys(app.collections).sort() }
-    IconButton { visible: app.features.collections; glyph: 'collections_bookmark'; hint: bar.tr('Управление коллекциями'); onClicked: groups.open() }
+    IconButton { visible: app.features.collections; glyph: 'collections_bookmark'; implicitWidth: 34; implicitHeight: 34; hint: bar.tr('Управление коллекциями'); onClicked: groups.open() }
     UiButton {
         objectName: 'clear-missing'
         visible: bar.hasMissing
         text: app.translations['Убрать все отсутствующие фильмы'] || 'Убрать все отсутствующие фильмы'
-        implicitHeight: 39
+        implicitHeight: 34
         onClicked: removal.ask(app.missingMovies())
     }
     RemoveMovies { id: removal }
     Collections { id: groups }
     IconButton {
-        glyph: 'close'; hint: bar.tr('Сбросить фильтры'); flatStyle: true
+        glyph: 'close'; implicitWidth: 34; implicitHeight: 34; hint: bar.tr('Сбросить фильтры'); flatStyle: true
         visible: Object.keys(app.filters).length > 0 || bar.hasMissing
         enabled: Object.keys(app.filters).length > 0
         onClicked: app.setFilter('', '')

@@ -31,7 +31,7 @@ Item {
         mouseArea.mouseX >= art.x + watchedBadge.x && mouseArea.mouseX < art.x + watchedBadge.x + watchedBadge.width &&
         mouseArea.mouseY >= art.y + watchedBadge.y && mouseArea.mouseY < art.y + watchedBadge.y + watchedBadge.height
 
-    implicitHeight: linkButtons.y + linkButtons.height + 4
+    implicitHeight: linkButtons.y + linkButtons.height + (libraryPoster ? 0 : 4)
     implicitWidth: 182
 
     function simpleWatchStatus(status) {
@@ -129,16 +129,20 @@ Item {
 
     Text {
         id: titleText
+        objectName: 'poster-title'
         textFormat: Text.PlainText
         width: parent.width
-        y: art.height + 10
+        y: art.height + (card.libraryPoster ? 5 : 10)
         text: card.title
         color: win.themeColors.ink
         font.family: T.family
-        font.pixelSize: 17
+        font.pixelSize: card.libraryPoster ? 15 : 17
         font.weight: Font.Bold
         elide: Text.ElideRight
-        maximumLineCount: 1
+        wrapMode: card.libraryPoster ? Text.Wrap : Text.NoWrap
+        maximumLineCount: card.libraryPoster ? 2 : 1
+        height: card.libraryPoster ? 42 : implicitHeight
+        verticalAlignment: Text.AlignTop
     }
 
     Text {
@@ -146,11 +150,11 @@ Item {
         objectName: 'poster-subtext'
         textFormat: Text.PlainText
         width: parent.width
-        y: art.height + 36
+        y: card.libraryPoster ? titleText.y + titleText.height : art.height + 36
         text: card.secondLine()
         color: win.themeColors.muted
         font.family: T.family
-        font.pixelSize: 14
+        font.pixelSize: card.libraryPoster ? 12 : 14
         elide: Text.ElideRight
         maximumLineCount: 1
     }
@@ -183,7 +187,8 @@ Item {
 
     CardLinks {
         id: linkButtons
-        y: subText.text ? subText.y + subText.implicitHeight + 4 : art.height + 34
+        y: card.libraryPoster ? art.height + 64 : subText.text ? subText.y + subText.implicitHeight + 4 : art.height + 34
+        compact: card.libraryPoster
         show: card.show
         z: 11
     }

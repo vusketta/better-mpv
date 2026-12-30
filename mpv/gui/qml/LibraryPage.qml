@@ -12,16 +12,30 @@ Column {
     readonly property bool scanFailed: app.libraryError.length > 0
     readonly property var trMap: app.translations
     function tr(source) { return trMap[source] || source }
-    spacing: 15
+    spacing: 10
     readonly property bool saved: app.navSection === 'watchlist'
-    readonly property bool showActions: saved || offline || scanFailed
+    readonly property bool showActions: !saved && (offline || scanFailed)
     readonly property bool showFilters: !saved && (app.features.filters || app.features.collections || hasMissing)
-    KindTabs {
+    RowLayout {
         id: kinds
         visible: libraryPage.saved
-        prefix: 'watchlist'
-        current: app.watchlistKind
-        onSelected: kind => app.setWatchlistKind(kind)
+        width: parent.width
+        height: implicitHeight
+        spacing: 14
+        KindTabs {
+            prefix: 'watchlist'
+            current: app.watchlistKind
+            onSelected: kind => app.setWatchlistKind(kind)
+        }
+        UiButton {
+            objectName: 'watchlist-sort'
+            glyph: 'sort'
+            implicitHeight: 34
+            text: libraryPage.tr(app.watchlistSort === 'priority' ? 'По приоритету' : 'По названию')
+            Accessible.name: libraryPage.tr('Сортировка') + ': ' + text
+            onClicked: app.setWatchlistSort(app.watchlistSort === 'priority' ? 'title' : 'priority')
+        }
+        Item { Layout.fillWidth: true }
     }
     FilterBar {
         id: bar
@@ -34,22 +48,6 @@ Column {
         width: parent.width
         height: 42
         spacing: 10
-        UiButton {
-            objectName: 'manual-add'
-            visible: libraryPage.saved
-            glyph: 'add'
-            text: libraryPage.tr('Добавить без файла')
-            onClicked: manualDialog.openFor('', libraryPage.saved)
-        }
-        Item { visible: libraryPage.saved; Layout.fillWidth: true }
-        UiButton {
-            objectName: 'watchlist-sort'
-            visible: libraryPage.saved
-            glyph: 'sort'
-            text: libraryPage.tr(app.watchlistSort === 'priority' ? 'По приоритету' : 'По названию')
-            Accessible.name: libraryPage.tr('Сортировка') + ': ' + text
-            onClicked: app.setWatchlistSort(app.watchlistSort === 'priority' ? 'title' : 'priority')
-        }
         Text {
             objectName: "library-recovery-message"
             visible: !libraryPage.saved && (libraryPage.offline || libraryPage.scanFailed)
@@ -95,13 +93,14 @@ Column {
         id: root
         objectName: 'library-grid'
         readonly property bool hasShows: app.librarySize > 0
-        readonly property int gap: 16
+        readonly property int gap: 12
+        readonly property int rowGap: 10
         readonly property int columns: Math.max(2, Math.floor((width + gap) / (168 + gap)))
         readonly property real cardWidth: (width - (columns - 1) * gap) / columns
 
         model: app.libraryRows
         cellWidth: Math.max(1, Math.floor(width / columns))
-        cellHeight: Math.max(1, Math.ceil(cardWidth * 1.5) + 94 + gap)
+        cellHeight: Math.max(1, Math.ceil(cardWidth * 1.5) + 92 + rowGap)
         // Let GridView incubate up to two extra rows before the first scroll.
         // Once ready, return them to the reuse pool instead of moving a larger
         // delegate window through the whole library.
@@ -455,7 +454,10 @@ Column {
             centerActions: !libraryPage.saved
             title: libraryPage.tr('Ничего не найдено')
             text: libraryPage.tr('По запросу «') + app.search.trim() + libraryPage.tr('» ничего не найдено.')
-            actions: (libraryPage.saved ? [] : [
+            actions: (libraryPage.saved ? [
+                { label: libraryPage.tr('Открыть библиотеку'), glyph: 'search', primary: true,
+                  action: 'library-search', objectName: 'watchlist-search-library' }
+            ] : [
                 { label: libraryPage.tr('Добавить без файла'), glyph: 'add', primary: true,
                   action: 'add', objectName: 'library-add-missing', enabled: !app.scanActive }
             ]).concat([
@@ -463,6 +465,11 @@ Column {
             ])
             onActionTriggered: function (action) {
                 if (action === 'clear') app.clearSearch()
+                else if (action === 'library-search') {
+                    const query = app.search
+                    app.navigate('library')
+                    app.setSearch(query)
+                }
                 else if (action === 'add' && !libraryPage.saved && !app.loading && !app.scanActive &&
                          !root.filtered && !root.hasShows && app.search.trim())
                     manualDialog.openFor('', false, app.search.trim(), app.page)

@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 Row {
     id: row
     required property var show
+    property bool compact: false
     readonly property string showKey: String(show && show.id || '')
     readonly property var info: {
         const revision = app.downloadRevision
@@ -17,7 +18,7 @@ Row {
         objectName: 'card-tmdb-' + row.showKey
         enabled: !!row.info.tmdbAvailable
         implicitWidth: 68
-        implicitHeight: 32
+        implicitHeight: row.compact ? 28 : 32
         // Fixed-size content avoids the generic label, metrics and spinner on every card.
         horizontalPadding: 6
         verticalPadding: 4
@@ -48,7 +49,7 @@ Row {
         objectName: 'card-download-' + row.showKey
         enabled: !!row.showKey
         implicitWidth: 36
-        implicitHeight: 32
+        implicitHeight: row.compact ? 28 : 32
         glyph: 'file_download'
         contentItem: UiIcon { glyph: download.glyph; color: download.ink }
         hint: row.info.customUrl ? win.tr('Открыть сохранённую ссылку')

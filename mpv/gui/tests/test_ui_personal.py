@@ -242,27 +242,13 @@ class PersonalTests(WindowTests):
         calls = []
 
         def menu():
-            name = "showExternalSearch" if app.page == "show" else "libraryExternalSearch"
-            self.click(self.find("objectName", name))
+            self.click(self.find("objectName", "showExternalSearch"))
 
         with patch("links.open_url", side_effect=lambda url: calls.append(url) or True):
             app.navigate("continue")
             QTest.qWait(50)
-            menu()
-            QTest.keyClick(self.window, Qt.Key_Escape)
-            QTest.qWait(50)
-            self.assertFalse(calls)
-            menu()
-            self.click(self.find("text", "RuTracker"))
-            self.assertEqual(calls, ["https://rutracker.org/forum/tracker.php"])
-            app.setSearch("Матрица")
-            QTest.qWait(50)
-            menu()
-            QTest.keyClick(self.window, Qt.Key_Down)
-            QTest.keyClick(self.window, Qt.Key_Space)
-            QTest.qWait(50)
-            self.assertEqual(parse_qs(urlparse(calls[-1]).query)["q"], ["Матрица"])
-            app.clearSearch()
+            self.assertFalse(any(item.objectName() == "libraryExternalSearch"
+                                 for item in walk(self.window.contentItem())))
             show_id = app.latestCard["id"]
             key = app.tmdb.cache_key(app._built_by_id[show_id])
             app.tmdb._meta["shows"][key] = {"title": "Настоящее шоу", "updated": int(time.time())}
@@ -270,8 +256,19 @@ class PersonalTests(WindowTests):
             app.openShow(show_id)
             QTest.qWait(60)
             menu()
+            QTest.keyClick(self.window, Qt.Key_Escape)
+            QTest.qWait(50)
+            self.assertFalse(calls)
+            menu()
             self.click(self.find("text", "RuTracker"))
             self.assertEqual(parse_qs(urlparse(calls[-1]).query)["nm"], ["Настоящее шоу"])
+            menu()
+            QTest.keyClick(self.window, Qt.Key_Down)
+            QTest.keyClick(self.window, Qt.Key_Space)
+            QTest.qWait(50)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(urlparse(calls[-1]).netloc, "thepiratebay.org")
+            self.assertTrue(parse_qs(urlparse(calls[-1]).query).get("q"))
             app.navigate("player")
             QTest.qWait(60)
             self.click(self.find("text", "Настройки и действия"))
@@ -310,8 +307,8 @@ class PersonalTests(WindowTests):
         self.wait_for(find_card)
         card = find_card()
         label = next(item for item in card.childItems() if item.property("text") == title)
-        self.assertEqual(label.property("maximumLineCount"), 1)
-        self.wait_for(lambda: label.width() > 0)
+        self.assertEqual(label.property("maximumLineCount"), 2)
+        self.wait_for(lambda: label.width() > 0 and label.property("lineCount") == 2)
         self.assertTrue(label.property("truncated"))
         elides_right = QQmlExpression(QQmlEngine.contextForObject(label), label, "elide === Text.ElideRight")
         self.assertTrue(elides_right.evaluate()[0], elides_right.error().toString())
@@ -322,13 +319,13 @@ class PersonalTests(WindowTests):
 
     def test_external_search_layout_and_language(self):
         app = self.app
-        app.navigate("library")
+        app.openShow(app.latestCard["id"])
         for width, height, language in ((1020, 700, "ru"), (1400, 900, "en")):
             self.window.resize(width, height)
             app.setLanguage(language)
             QTest.qWait(120)
-            button = self.find("objectName", "libraryExternalSearch")
-            self.assertEqual(button.property("text"), "" if width == 1020 else "Search the web")
+            button = self.find("objectName", "showExternalSearch")
+            self.assertEqual(button.property("caption"), "Искать в интернете" if language == "ru" else "Search the web")
             self.assertGreaterEqual(button.width(), 40)
             self.click(button)
             for site in ("RuTracker", "The Pirate Bay"):
@@ -346,13 +343,14 @@ class PersonalTests(WindowTests):
             return any(item.property(key) == value for item in walk(self.window.contentItem()))
 
         controls = (
-            ("objectName", "libraryExternalSearch"),
             ("placeholderText", "Поиск по библиотеке"),
             ("hint", "Обновить данные"),
         )
         for page in ("continue", "recent", "movie", "series", "anime", "library"):
             app.navigate(page)
             QTest.qWait(100)
+            self.assertFalse(visible("objectName", "libraryExternalSearch"))
+            self.assertFalse(visible("glyph", "folder_open") and visible("text", "Папки библиотеки"))
             for key, value in controls:
                 self.assertTrue(visible(key, value), f"{key}={value!r} missing on {page}")
 

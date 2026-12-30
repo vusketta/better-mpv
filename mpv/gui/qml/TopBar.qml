@@ -204,7 +204,7 @@ Item {
         }
 
         UiButton {
-            visible: ['library', 'recent', 'movie', 'series', 'anime', 'status', 'continue', 'storage'].includes(app.page)
+            visible: ['status', 'storage'].includes(app.page)
             glyph: 'folder_open'
             text: root.tr('Папки библиотеки')
             implicitHeight: 42
@@ -228,12 +228,6 @@ Item {
                 font.family: T.family; font.pixelSize: 14; color: app.theme.colors.ink2
             }
         }
-        ExternalSearch {
-            visible: root.libraryPage
-            Layout.preferredHeight: 42
-            compact: root.width < 1020 || (root.width < 1120 && app.page === 'continue')
-        }
-
         IconButton {
             spinning: app.refreshBusy
             glyph: app.refreshBusy ? 'autorenew' : 'refresh'
