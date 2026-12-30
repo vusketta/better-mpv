@@ -17,6 +17,7 @@ Item {
     property bool external: false
     property bool autoSource: false
     property string shownScope: ''
+    property string shownAge: ''
     property var pickFilters: ({})
     property bool filtersInitialized: false
     property string requestedScope: ''
@@ -164,10 +165,11 @@ Item {
         replacing = !!replacementLimit
         refillAfterLoad = false
         replayAfterAgeReset = !!allowAgeResetReplay
-        // A failed request for a new filter scope must never leave the old
-        // (potentially age-inappropriate) cards visible under the new filter.
+        // Never show potentially age-inappropriate cards while switching
+        // filters into or out of an age-limited scope. Preserve the existing
+        // dimmed shelf during unrelated source/category changes.
         // Progressive refills in the same scope retain accepted cards.
-        if (!scopeReady) {
+        if (!scopeReady && (ageFilter || shownAge)) {
             cards = []
             history = []
             forward = []
@@ -328,6 +330,7 @@ Item {
                 picks.cards = incoming
             }
             picks.shownScope = picks.scope
+            picks.shownAge = picks.ageFilter
             if (incoming.length) scroller.contentY = 0
         }
         function onPicksProgress(number, rows) {
@@ -347,6 +350,16 @@ Item {
                 if (picks.autoSource && picks.external && error === picks.tr('Токен TMDB не найден')) {
                     picks.switchSource(false, picks.kind)
                     return
+                }
+                if (!picks.scopeReady) {
+                    // A failed new scope must not leave the disabled cards
+                    // from an unrelated source/category obscuring the error.
+                    picks.cards = []
+                    picks.history = []
+                    picks.forward = []
+                    picks.nextPage = 0
+                    picks.exhausted = false
+                    picks.emptyPage = false
                 }
                 picks.errorText = error
                 return
