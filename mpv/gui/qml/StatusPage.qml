@@ -497,7 +497,7 @@ ListView {
                     Layout.fillWidth: true
                     spacing: 8
                     UiIcon { glyph: 'image'; size: 17; color: app.theme.colors.muted; Layout.alignment: Qt.AlignVCenter }
-                    Text { Layout.alignment: Qt.AlignVCenter; text: 'TMDB'; color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 14; font.weight: Font.DemiBold; Layout.preferredWidth: 52 }
+                    Text { Layout.alignment: Qt.AlignVCenter; text: app.translations['Кэш TMDB'] || 'Кэш TMDB'; color: app.theme.colors.ink; font.family: T.family; font.pixelSize: 14; font.weight: Font.DemiBold }
                     Text {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
@@ -508,11 +508,7 @@ ListView {
                         font.pixelSize: 13
                         elide: Text.ElideRight
                     }
-                    Tag {
-                        Layout.alignment: Qt.AlignVCenter
-                        text: page.meta.tokenPresent ? (app.translations['токен найден'] || 'токен найден') : (app.translations['нет токена'] || 'нет токена')
-                        ink: page.meta.tokenPresent ? app.theme.colors.green : app.theme.colors.accent
-                    }
+
                 }
                 Text {
                     textFormat: Text.PlainText
@@ -556,6 +552,32 @@ ListView {
                         text: page.st.player ? ((page.st.player.label || (app.translations['mpv не запущен'] || 'mpv не запущен')).replace('idle', (app.translations['без файла'] || 'без файла'))) : (app.translations['mpv не запущен'] || 'mpv не запущен')
                         ink: page.st.player && page.st.player.ok ? app.theme.colors.green : app.theme.colors.muted
                     }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        Layout.fillWidth: true
+                        text: app.translations['Размер программы'] || 'Размер программы'
+                        color: app.theme.colors.muted
+                        font.family: T.family
+                        font.pixelSize: 14
+                    }
+                    Text {
+                        objectName: "programSize"
+                        text: page.info.programSizeText || '—'
+                        color: app.theme.colors.ink
+                        font.family: T.family
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: app.translations['Файлы программы и собственная среда Python, без кэша и личных данных.'] || 'Файлы программы и собственная среда Python, без кэша и личных данных.'
+                    color: app.theme.colors.faint
+                    font.family: T.family
+                    font.pixelSize: 12
+                    wrapMode: Text.WordWrap
                 }
                 Text {
                     textFormat: Text.PlainText
@@ -606,16 +628,7 @@ ListView {
                 color: app.theme.colors.ink2
                 wrapMode: Text.WordWrap
             }
-            Text {
-                Layout.fillWidth: true
-                visible: app.languageId !== "en"
-                textFormat: Text.PlainText
-                text: "Продукт использует API TMDB, но не одобрен и не сертифицирован TMDB."
-                font.family: T.family
-                font.pixelSize: 13
-                color: app.theme.colors.ink2
-                wrapMode: Text.WordWrap
-            }
+
         }
 
         // ================= Примечание =================

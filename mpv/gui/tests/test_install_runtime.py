@@ -136,6 +136,9 @@ class RuntimeInstallTests(unittest.TestCase):
             self.assertFalse((failed[0] / "Lib/sub/__pycache__").exists())
 
             install(fail=False)
+            installed = (target / "gui/installed-files.txt").read_text(encoding="utf-8").splitlines()
+            self.assertIn("gui/main.py", installed)
+            self.assertNotIn("intro_skip/.env", installed)
             old = list(source.glob("python-runtime.old-*"))
             self.assertEqual(len(old), 1)
             self.assertEqual((old[0] / "previous.txt").read_bytes(), b"old working runtime")

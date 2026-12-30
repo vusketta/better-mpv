@@ -24,6 +24,7 @@ mpv/gui/card_links.py
 mpv/gui/config.py
 mpv/gui/episode_metadata.py
 mpv/gui/i18n.py
+mpv/gui/installation_size.py
 mpv/gui/journal.py
 mpv/gui/journal_values.py
 mpv/gui/library_model.py
