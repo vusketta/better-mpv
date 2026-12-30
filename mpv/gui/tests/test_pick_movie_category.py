@@ -168,10 +168,14 @@ class MovieCategoryUiTests(WindowTests):
             movie = cards[movie_index]
             self.assertEqual(movie["kind"], "movie")
             self.assertEqual(movie["url"], "https://www.themoviedb.org/movie/1")
-            primary = [v for v in walk(self.window.contentItem()) if v.objectName() == 'pick-primary']
+            self.assertFalse([v for v in walk(self.window.contentItem()) if v.objectName() == 'pick-primary'])
+            actions = [v for v in walk(self.window.contentItem()) if v.objectName() == 'pick-more']
             with patch.object(self.app.tmdb, "_token", return_value=""):
-                self.click(primary[movie_index])
+                self.click(actions[movie_index])
+                self.click(self.find('objectName', 'pick-add'))
             self.wait_for(lambda: self.app.journal.manual_entry("manual:pick-movie-1") is not None)
             entry = self.app.journal.manual_entry("manual:pick-movie-1")
             self.assertEqual(entry["kind"], "movie")
+            self.assertFalse(entry["watched"])
+            self.assertNotIn(entry["id"], self.app.watchlist)
             self.assertIsNone(self.app.journal.manual_entry("manual:pick-tv-1"))

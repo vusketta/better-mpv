@@ -1,8 +1,10 @@
-"""Bounded verification of Russian age certificates from typed TMDB titles.
+"""Bounded verification of indicative age bands from public TMDB certificates.
 
-A result is a supported RU certificate, 'unknown' for a successful response
-without a supported RU certificate, or None for unavailable/unverified data.
-No other region, adult flag, language or genre can imply an age certificate.
+Use only supported international certificates (US, GB, DE, JP). Russian
+certificates are deliberately ignored, including legacy cached facts. Map the
+selected certificate conservatively to a display band, retaining actual region
+and label. Unknown (successful lookup) differs from unavailable/unverified data.
+Neither an adult flag nor genre, language or title can imply an age rating.
 """
 from collections import OrderedDict
 from contextlib import closing
@@ -10,12 +12,62 @@ import math
 import sqlite3
 import threading
 import time
+from typing import NamedTuple
 
 from pick_cache import META_NAME
 
 RATINGS = ("0+", "6+", "12+", "16+", "18+")
 UNKNOWN = "unknown"
 VERIFIED = RATINGS + (UNKNOWN,)
+VERSION = 3
+
+
+class AgeFact(NamedTuple):
+    rating: str | None
+    stamp: float
+    region: str
+    label: str
+
+
+# These international classifications are *indicative* display bands.
+# Round numerical restrictions upwards to the nearest supported age band;
+# PG (parental guidance, no hard age) is placed in the conservative 12+ band.
+# Sources: tvguidelines.org/ratings.html, filmratings.com/ratings-guide/,
+# bbfc.co.uk/our-age-ratings, eirin.jp/english/009.html and German FSK ratings.
+_NUMERIC = {"0": "0+", "6": "6+", "12": "12+", "16": "16+", "18": "18+"}
+_GERMAN = {**_NUMERIC, **{v: v for v in RATINGS}}
+_BRITISH = {"U": "0+", "PG": "12+", "12": "12+", "12A": "12+", "15": "16+", "18": "18+", "R18": "18+"}
+_FOREIGN = {
+    "movie": {
+        "DE": _GERMAN, "GB": _BRITISH,
+        "JP": {"G": "0+", "PG12": "12+", "R15+": "16+", "R18+": "18+"},
+        "US": {"G": "0+", "PG": "12+", "PG-13": "16+", "R": "18+", "NC-17": "18+"},
+    },
+    "tv": {
+        "DE": _GERMAN, "GB": _BRITISH,
+        "US": {"TV-Y": "0+", "TV-G": "0+", "TV-Y7": "12+", "TV-Y7-FV": "12+",
+               "TV-PG": "12+", "TV-14": "16+", "TV-MA": "18+"},
+    },
+}
+# Prefer the widely used US film/TV ratings; fall back in stable market order.
+# A secondary market must not override a supported primary-market rating.
+_REGION_ORDER = ("US", "GB", "DE", "JP")
+
+
+def _mapped(category, region, label):
+    if not isinstance(region, str) or not isinstance(label, str):
+        return None
+    label = label.strip()
+    return _FOREIGN.get(category, {}).get(region, {}).get(label)
+
+
+def _valid_fact(fact, category):
+    if not isinstance(fact, AgeFact):
+        return False
+    if fact.rating in (UNKNOWN, None):
+        return not fact.region and not fact.label
+    return fact.rating in RATINGS and _mapped(category, fact.region, fact.label) == fact.rating
+
 MEMORY_LIMIT = 256
 DISK_LIMIT = 1024
 KNOWN_TTL = 7 * 86400
@@ -27,25 +79,16 @@ LOOKUP_BUDGET = 3.5
 TMDB_BASE = "https://api.themoviedb.org/3"
 
 
-def normalize_ru(value):
-    """Recognize only the five explicit Russian certificate labels."""
-    if isinstance(value, str):
-        result = value.strip()
-        if result in RATINGS:
-            return result
-    return None
-
-
 def _identity(category, number):
     return category in ("movie", "tv") and type(number) is int and 0 < number < 10**16
 
 
-def response_rating(category, payload):
-    """Parse an official release_dates/content_ratings *results* payload.
+def response_fact(category, payload, now=None):
+    """Return the chosen international certificate and actual provenance.
 
-    No usable RU certificate in a structurally valid response is a verified
-    absence. Malformed structures are unverified, never 'unknown'. For
-    multiple Russian releases, use the highest supported certificate.
+    Select the first supported market in the fixed preference order and the
+    highest band within that market. Ignore RU entirely. A malformed relevant
+    response with no valid certificate is unverified, not unknown.
     """
     if category not in ("movie", "tv") or not isinstance(payload, dict):
         return None
@@ -53,50 +96,79 @@ def response_rating(category, payload):
     if not isinstance(results, list):
         return None
     found = []
+    malformed = False
+    stamp = time.time() if now is None else now
     for row in results:
         if not isinstance(row, dict):
-            return None
+            malformed = True
+            continue
         region = row.get("iso_3166_1")
         if not isinstance(region, str) or len(region) != 2 or not region.isascii() or not region.isalpha() or not region.isupper():
-            return None
-        if region != "RU":
+            malformed = True
+            continue
+        if region not in _FOREIGN[category]:
             continue
         if category == "movie":
             releases = row.get("release_dates")
-            if not isinstance(releases, list):
-                return None
-            if any(not isinstance(item, dict) or not isinstance(item.get("certification"), str)
-                   for item in releases):
-                return None
+            if not isinstance(releases, list) or any(
+                    not isinstance(item, dict) or not isinstance(item.get("certification"), str) for item in releases):
+                malformed = True
+                continue
             values = [item["certification"] for item in releases]
         else:
             if not isinstance(row.get("rating"), str):
-                return None
+                malformed = True
+                continue
             values = [row["rating"]]
-        found.extend(rating for value in values if (rating := normalize_ru(value)))
-    return max(found, key=RATINGS.index) if found else UNKNOWN
+        found.extend(AgeFact(rating, stamp, region, value.strip()) for value in values
+                     if (rating := _mapped(category, region, value)))
+    if not found:
+        return None if malformed else AgeFact(UNKNOWN, stamp, "", "")
+    return max(found, key=lambda x: (-_REGION_ORDER.index(x.region),
+                                     RATINGS.index(x.rating), x.label))
+
+
+def response_rating(category, payload):
+    fact = response_fact(category, payload)
+    return fact.rating if fact else None
 
 
 def _fresh(record, now):
-    if not isinstance(record, tuple) or len(record) != 2:
+    if not isinstance(record, AgeFact):
         return False
-    value, stamp = record
+    value, stamp = record.rating, record.stamp
     if (value is not None and value not in VERIFIED) or type(stamp) not in (int, float):
         return False
     ttl = FAILURE_TTL if value is None else UNKNOWN_TTL if value == UNKNOWN else KNOWN_TTL
     return 0 <= stamp < 1e11 and math.isfinite(stamp) and 0 <= now - stamp <= ttl
 
 
-def metadata_record(entry, category, number, now=None):
-    """Read only explicitly verified, fresh, same-type metadata rating facts."""
+def metadata_fact(entry, category, number, now=None):
+    """Fresh typed facts from the international-only policy."""
     if (not _identity(category, number) or not isinstance(entry, dict)
             or entry.get("media_type") != category or type(entry.get("tmdb_id")) is not int
-            or entry["tmdb_id"] != number or entry.get("age_rating_region") != "RU"):
+            or entry["tmdb_id"] != number):
         return None
-    record = (entry.get("age_rating"), entry.get("age_rating_checked_at"))
-    if record[0] not in VERIFIED:
+    value = entry.get("age_rating")
+    region = entry.get("age_rating_region", "")
+    label = entry.get("age_rating_label", "")
+    if entry.get("age_rating_version") != VERSION:
+        return None  # Older policies included RU and used different precedence.
+    fact = AgeFact(value, entry.get("age_rating_checked_at"), region, label)
+    if value not in VERIFIED or not _valid_fact(fact, category):
         return None
-    return record if _fresh(record, time.time() if now is None else now) else None
+    return fact if _fresh(fact, time.time() if now is None else now) else None
+
+
+def metadata_record(entry, category, number, now=None):
+    fact = metadata_fact(entry, category, number, now)
+    return (fact.rating, fact.stamp) if fact else None
+
+
+def fact_fields(fact):
+    return {"age_rating": fact.rating, "age_rating_region": fact.region,
+            "age_rating_label": fact.label, "age_rating_checked_at": int(fact.stamp),
+            "age_rating_version": VERSION}
 
 
 def details_fields(category, number, payload, now=None):
@@ -108,11 +180,8 @@ def details_fields(category, number, payload, now=None):
     child = payload.get(endpoint)
     if isinstance(child, dict) and "id" in child and (type(child["id"]) is not int or child["id"] != number):
         return {}
-    rating = response_rating(category, child)
-    if rating is None:
-        return {}
-    return {"age_rating": rating, "age_rating_region": "RU",
-            "age_rating_checked_at": int(time.time() if now is None else now)}
+    fact = response_fact(category, child, now)
+    return fact_fields(fact) if fact is not None else {}
 
 
 class AgeRatings:
@@ -153,18 +222,22 @@ class AgeRatings:
             while len(self.memory) > MEMORY_LIMIT:
                 self.memory.popitem(last=False)
 
-    def peek(self, category, number, metadata=None):
+    def peek_fact(self, category, number, metadata=None):
         """Fast GUI-safe read: supplied bound metadata or in-memory facts."""
         if not _identity(category, number):
             return None
         now = time.time()
         epoch = self.service.cache_epoch
         record = self._memory((epoch, category, number), now)
-        existing = metadata_record(metadata, category, number, now)
+        existing = metadata_fact(metadata, category, number, now)
         options = [item for item in (record, existing) if item and item[0] is not None]
         if self.service.cache_epoch != epoch or not options:
             return None
-        return max(options, key=lambda item: item[1])[0]
+        return max(options, key=lambda item: item[1])
+
+    def peek(self, category, number, metadata=None):
+        fact = self.peek_fact(category, number, metadata)
+        return fact.rating if fact else None
 
     def _metadata(self, category, number, now, epoch):
         # Only explicit requests scan local metadata by exact typed ID.
@@ -172,7 +245,7 @@ class AgeRatings:
             if self.service.cache_epoch != epoch:
                 return None
             matches = [record for entry in self.service._meta["shows"].values()
-                       if (record := metadata_record(entry, category, number, now))]
+                       if (record := metadata_fact(entry, category, number, now))]
         return max(matches, key=lambda item: item[1]) if matches else None
 
     def _disk(self, category, number, now, epoch):
@@ -183,18 +256,22 @@ class AgeRatings:
                 if service.cache_epoch != epoch or not path.is_file():
                     return None
                 with closing(sqlite3.connect(path, timeout=.25)) as db:
-                    record = db.execute(
-                        "SELECT rating, stamp FROM age_certificates WHERE category=? AND media_id=?",
-                        (category, number)).fetchone()
-            if record and record[0] in VERIFIED and _fresh(record, now):
-                return record
+                    try:
+                        row = db.execute(
+                            "SELECT rating, stamp, region, label FROM age_certificates_v3 WHERE category=? AND media_id=?",
+                            (category, number)).fetchone()
+                    except sqlite3.Error:
+                        row = None
+                    if row:
+                        fact = AgeFact(*row)
+                        return fact if _valid_fact(fact, category) and _fresh(fact, now) else None
         except (OSError, sqlite3.Error, ValueError, TypeError):
             pass
         return None
 
     def _write(self, category, number, record, epoch):
         service = self.service
-        if record[0] not in VERIFIED:
+        if record.rating not in VERIFIED or not _valid_fact(record, category):
             return
         try:
             with service._disk_lock:
@@ -202,14 +279,14 @@ class AgeRatings:
                     return
                 service.cache_dir.mkdir(parents=True, exist_ok=True)
                 with closing(sqlite3.connect(service.cache_dir / META_NAME, timeout=.25)) as db, db:
-                    db.execute("CREATE TABLE IF NOT EXISTS age_certificates ("
-                               "category TEXT, media_id INTEGER, rating TEXT, stamp REAL, "
+                    db.execute("CREATE TABLE IF NOT EXISTS age_certificates_v3 ("
+                               "category TEXT, media_id INTEGER, rating TEXT, stamp REAL, region TEXT, label TEXT, "
                                "PRIMARY KEY(category, media_id))")
-                    db.execute("INSERT OR REPLACE INTO age_certificates VALUES (?, ?, ?, ?)",
+                    db.execute("INSERT OR REPLACE INTO age_certificates_v3 VALUES (?, ?, ?, ?, ?, ?)",
                                (category, number, *record))
-                    db.execute("DELETE FROM age_certificates WHERE stamp < ?", (time.time() - KNOWN_TTL,))
-                    db.execute("DELETE FROM age_certificates WHERE rowid IN (SELECT rowid "
-                               "FROM age_certificates ORDER BY stamp DESC LIMIT -1 OFFSET ?)",
+                    db.execute("DELETE FROM age_certificates_v3 WHERE stamp < ?", (time.time() - KNOWN_TTL,))
+                    db.execute("DELETE FROM age_certificates_v3 WHERE rowid IN (SELECT rowid "
+                               "FROM age_certificates_v3 ORDER BY stamp DESC LIMIT -1 OFFSET ?)",
                                (DISK_LIMIT,))
         except (OSError, sqlite3.Error, ValueError, TypeError):
             pass
@@ -234,7 +311,7 @@ class AgeRatings:
             return newest
         return memory  # A short negative cache cools transient failures only.
 
-    def cached(self, category, number):
+    def cached_fact(self, category, number):
         """Worker-only verified cache probe, including local metadata/disk.
 
         Unlike lookup(), a missing or expired fact never requests TMDB.
@@ -244,9 +321,17 @@ class AgeRatings:
             return None
         epoch = self.service.cache_epoch
         record = self._cached(category, number, epoch)
-        return record[0] if record is not None and self.service.cache_epoch == epoch else None
+        return record if record is not None and record.rating is not None and self.service.cache_epoch == epoch else None
+
+    def cached(self, category, number):
+        fact = self.cached_fact(category, number)
+        return fact.rating if fact else None
 
     def lookup(self, category, number, should_continue=lambda: True, *, deadline=None):
+        fact = self.lookup_fact(category, number, should_continue, deadline=deadline)
+        return fact.rating if fact else None
+
+    def lookup_fact(self, category, number, should_continue=lambda: True, *, deadline=None):
         """Resolve an exact TMDB identity; call only for an active age filter.
 
         Up to three requests per service can be active, even across replaced
@@ -268,7 +353,7 @@ class AgeRatings:
 
         cached = self._cached(category, number, epoch)
         if cached is not None:
-            return cached[0] if current() else None
+            return cached if current() else None
         if not current() or not service._downloads or time.monotonic() >= end:
             return None
         try:
@@ -287,7 +372,7 @@ class AgeRatings:
             while current() and time.monotonic() < end:
                 if event.wait(min(.05, max(0., end - time.monotonic()))):
                     cached = self._cached(category, number, epoch)
-                    return cached[0] if cached is not None and current() else None
+                    return cached if cached is not None and current() else None
             return None
 
         acquired = False
@@ -301,7 +386,7 @@ class AgeRatings:
             # Another writer might have published between cache check and claim.
             cached = self._cached(category, number, epoch)
             if cached is not None:
-                return cached[0] if current() else None
+                return cached if current() else None
             remaining = end - time.monotonic()
             if remaining <= 0 or not current():
                 return None
@@ -310,18 +395,18 @@ class AgeRatings:
                 payload = self.fetch(f"{TMDB_BASE}/{category}/{number}/{endpoint}",
                                      {"Authorization": "Bearer " + token},
                                      timeout=min(REQUEST_TIMEOUT, service.timeout, remaining))
-                value = (response_rating(category, payload)
+                fact = (response_fact(category, payload)
                          if isinstance(payload, dict) and type(payload.get("id")) is int
                          and payload["id"] == number else None)
             except Exception:
-                value = None
+                fact = None
             if not current() or not service._downloads:
                 return None
-            record = (value, time.time())
+            record = fact if fact is not None else AgeFact(None, time.time(), "", "")
             self._remember(key, record)
-            if value is not None:
+            if record.rating is not None:
                 self._write(category, number, record, epoch)
-            return value if current() else None
+            return record if current() else None
         finally:
             if acquired:
                 self.slots.release()

@@ -339,13 +339,26 @@ class WindowTests(WindowTests):
         for width, height in ((1020, 700), (1400, 900)):
             self.window.resize(width, height)
             QTest.qWait(70)
-            self.click(self.find("objectName", "manual-add"))
+            self.assertFalse(any(item.objectName() == "manual-add"
+                                 for item in walk(self.window.contentItem())))
+            query = "Fictional deferred title " + str(width)
+            app.setSearch(query)
+            QTest.qWait(70)
+            self.click(self.find("objectName", "watchlist-search-library"))
+            self.assertEqual(app.page, "library")
+            self.assertEqual(app.search, query)
+            self.click(self.find("objectName", "library-add-missing"))
             QTest.qWait(40)
-            self.find("placeholderText", "Название").setProperty("text", "Длинное синтетическое название " + str(width))
+            self.assertEqual(self.find("placeholderText", "Название").property("text"), query)
             self.click(self.find("text", "Добавить"))
-            self.wait_for(lambda: len(app.watchlist) == (1 if width == 1020 else 2))
+            self.wait_for(lambda: any(str(width) in x["title"] for x in app.journal.manual_entries()))
             key = next(x["id"] for x in app.journal.manual_entries() if str(width) in x["title"])
-            QTest.qWait(40)
+            QTest.qWait(60)
+            self.click(self.find("objectName", "bookmark-" + key))
+            self.wait_for(lambda: len(app.watchlist) == (1 if width == 1020 else 2))
+            app.navigate("watchlist")
+            app.clearSearch()
+            QTest.qWait(60)
             priority = self.find("objectName", "backlog-priority-" + key)
             self.assertIn("Обычный", priority.property("hint"))
             self.click(priority)
@@ -470,7 +483,9 @@ class WindowTests(WindowTests):
         app.navigate("library")
         QTest.qWait(80)
         card = self.find("objectName", "poster-card")
-        base = card.property("show")
+        base = dict(card.property("show"))
+        # Direct synthetic card mutations bypass the normal model projection.
+        base.pop("secondaryText", None)
         for completed, status in ((False, "Ждём продолжения"),
                                   (False, "Все доступные серии просмотрены"),
                                   (True, "Нет на диске")):
@@ -727,7 +742,7 @@ class WindowTests(WindowTests):
     def test_movie_and_storage_pages(self):
         app = self.app
         self.click(self.find("section", "movie"))
-        self.click(self.find("text", "Папки библиотеки"))
+        self.click(self.find("text", "Выбрать папки"))
         editor = self.window.findChild(QObject, "libraryFolders")
         other = Path(self.first).parents[2] / "Films"
         other.mkdir()
@@ -885,11 +900,14 @@ class WindowTests(WindowTests):
         self.assertIn("Подключите диск", warning.property("text"))
         self.click(self.find("objectName", "retry-library"))
         self.assertFalse(app.libraryRoots[0]["exists"])
-        self.click(self.find("text", "Папки библиотеки"))
+        self.open_settings_folders()
         editor = self.window.findChild(QObject, "libraryFolders")
         editor.applySelection(0, QUrl.fromLocalFile(str(unplugged)))
         self.click(self.find("text", "Отмена"))
         self.assertEqual(app.settings["library_roots"], [str(folder)])
+        app.navigate("library")
+        QTest.qWait(50)
+        warning = self.find("objectName", "library-recovery-message")
         unplugged.rename(folder)
         self.click(self.find("objectName", "retry-library"))
         self.wait_for(lambda: not warning.isVisible())
@@ -930,10 +948,17 @@ class WindowTests(WindowTests):
         self.wait_for(lambda: not warning.isVisible()
                       and grid.mapRectToScene(grid.boundingRect()) == normal)
 
+    def open_settings_folders(self):
+        if self.app.page != "settings":
+            self.app.navigate("settings")
+            QTest.qWait(40)
+        self.click(self.find("objectName", "settings-tab-1"))
+        self.click(self.find("objectName", "settings-library-folders"))
+
     def test_library_folder_picker_and_cancel(self):
         self.app.navigate("library")
         QTest.qWait(30)
-        self.click(self.find("text", "Папки библиотеки"))
+        self.open_settings_folders()
         self.click(self.find("text", "Изменить"))
         # Offscreen uses Qt's own picker. Exercise its real acceptance signal.
         picker = next(w for w in self.qt.topLevelWindows() if w.isVisible() and w != self.window)
@@ -948,7 +973,7 @@ class WindowTests(WindowTests):
         original = Path(self.first).parents[1]
         self.find("path", str(original / "Sample 02"))
         self.click(self.find("text", "Отмена"))
-        self.click(self.find("text", "Папки библиотеки"))
+        self.open_settings_folders()
         self.find("path", str(original))
         self.window.requestActivate()
         QTest.qWait(20)
@@ -961,7 +986,7 @@ class WindowTests(WindowTests):
         app.enable_async_scans()
         app.navigate("library")
         QTest.qWait(30)
-        self.click(self.find("text", "Папки библиотеки"))
+        self.open_settings_folders()
         editor = self.window.findChild(QObject, "libraryFolders")
         other = Path(self.first).parents[2] / "Подборка #2"
         (other / "Beta").mkdir(parents=True)
@@ -974,7 +999,7 @@ class WindowTests(WindowTests):
         self.wait_for(lambda: not (app.scanActive or app._status_active))
         self.assertEqual((app.counts["series"], app.counts["anime"]), (18, 1))
         self.assertEqual(app.status["library"]["animeCount"], 1)
-        self.click(self.find("text", "Папки библиотеки"))
+        self.open_settings_folders()
         self.assertEqual(self.find("path", str(other)).property("kind"), "anime")
         editor.applySelection(-1, QUrl.fromLocalFile(str(other)))
         QTest.qWait(40)
@@ -982,7 +1007,7 @@ class WindowTests(WindowTests):
         self.assertTrue(editor.property("visible"))
         self.assertIn("уже есть", editor.property("error"))
         self.click(self.find("text", "Отмена"))
-        self.click(self.find("text", "Папки библиотеки"))
+        self.open_settings_folders()
         self.click(self.find("hint", "Убрать из библиотеки"))
         self.click(self.find("text", "Сохранить"))
         self.wait_for(lambda: not (app.scanActive or app._status_active))
@@ -1002,7 +1027,7 @@ class WindowTests(WindowTests):
         app.library.build = delayed
         app.manualRefresh()
         try:
-            self.click(self.find("text", "Папки библиотеки"))
+            self.open_settings_folders()
             self.click(self.find("hint", "Убрать из библиотеки"))
             self.assertFalse(self.find("text", "Сканирую…").isEnabled())
             self.assertTrue(app.saveLibraryFolders([]))
@@ -1013,6 +1038,7 @@ class WindowTests(WindowTests):
         self.click(self.find("text", "Сохранить"))
         self.wait_for(lambda: not (app.scanActive or app._status_active))
         self.assertEqual(app.counts["all"], 0)
+        app.navigate("continue")
         QTest.qWait(60)  # Let the new empty state finish layout before hit testing.
         self.click(self.find("text", "Выбрать папки"))
         self.find("text", "Нет папок для сканирования")

@@ -13,11 +13,14 @@ import tempfile
 import urllib.error
 import urllib.request
 
+import image_integrity
+
 # Only public CDN art is admitted; URLs from manual cards or query parameters
 # must never become arbitrary downloads, file names or cache entries.
 ART = re.compile(r"https://image[.]tmdb[.]org/t/p/w342/([a-zA-Z0-9_-]{1,120}[.](?:jpg|jpeg|png|webp))")
 ART_FILES = 240
 ART_BYTES = 48 * 1024 * 1024
+MAX_SPECULATIVE_ART = 6  # One full next shelf, still one worker.
 META_NAME = "pick-pages-v1.sqlite"
 FRESH = 6 * 3600
 STALE = 7 * 86400
@@ -332,7 +335,7 @@ def read_art_bytes(source):
         req = urllib.request.Request(source, headers=headers)
         try:
             with urllib.request.build_opener(_NoRedirect).open(req, timeout=4) as response:
-                return response.read(_ART_LIMIT + 1)
+                return image_integrity.read_complete(response, _ART_LIMIT)
         except urllib.error.HTTPError as error:
             error.close()
             return b""
@@ -349,8 +352,8 @@ def read_art_bytes(source):
                 if response.status != 200:
                     _close_connection()
                     return b""
-                data = response.read(_ART_LIMIT + 1)
-                if len(data) > _ART_LIMIT:
+                data = image_integrity.read_complete(response, _ART_LIMIT)
+                if not data:
                     _close_connection()
                 return data
         except (OSError, http.client.HTTPException) as exc:
@@ -376,15 +379,7 @@ def download_art(service, source, filename, epoch):
         return False
     if not 0 < len(data) <= _ART_LIMIT or epoch != service.cache_epoch:
         return False
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-    from PySide6.QtGui import QImageReader
-    buf = QBuffer()
-    buf.setData(QByteArray(data))
-    buf.open(QIODevice.ReadOnly)
-    reader = QImageReader(buf)
-    size = reader.size()
-    if (bytes(reader.format()).lower() not in (b"png", b"jpg", b"jpeg", b"webp")
-            or not 0 < size.width() <= 684 or not 0 < size.height() <= 2048 or reader.read().isNull()):
+    if not image_integrity.complete_image(data, max_width=684, max_height=2048):
         return False
     with service._disk_lock:
         if epoch != service.cache_epoch:
@@ -413,6 +408,7 @@ class PosterQueue:
         self.pending = OrderedDict()
         self.active = set()
         self.primary_jobs = set()
+        self.scheduled = set()
         self.finished = set()
         self.listeners = defaultdict(set)
         self.primary = []
@@ -426,6 +422,11 @@ class PosterQueue:
         for card in cards:
             source = card.get("poster", "")
             match = ART.fullmatch(source) if isinstance(source, str) else None
+            if not match:
+                # A warm card can already contain a local path or an empty
+                # unresolved poster. Recheck its captured public source.
+                source = card.get("posterSource", "")
+                match = ART.fullmatch(source) if isinstance(source, str) else None
             if not match:
                 card['poster'] = ''
                 continue
@@ -442,7 +443,7 @@ class PosterQueue:
             if self.closed or (generation is not None and generation != self.generation):
                 return
             if speculative:
-                self.spec = list(cards[:4])
+                self.spec = list(cards[:MAX_SPECULATIVE_ART])
             else:
                 self.primary = list(cards[:16])
             self._schedule_locked(epoch)
@@ -461,11 +462,14 @@ class PosterQueue:
             queue[job] = None
             if index < len(self.primary):
                 primary_jobs.add(job)
-            listeners[job].add(str(card.get("identity", "")))
+                # Speculation is disk-only. Do not send invisible art to QML;
+                # a promoted in-flight URL acquires the normal UI listener.
+                listeners[job].add(str(card.get("identity", "")))
         with self.lock:
             if self.closed:
                 return
             self.primary_jobs = primary_jobs
+            self.scheduled = set(queue)
             # A progress update or speculative schedule must not re-download
             # a failed thumbnail repeatedly during the same UI request.
             self.finished.intersection_update(queue)
@@ -482,6 +486,7 @@ class PosterQueue:
                 self.generation = generation
             self.pending.clear()
             self.primary_jobs.clear()
+            self.scheduled.clear()
             self.finished.clear()
             self.primary.clear()
             self.spec.clear()
@@ -523,7 +528,7 @@ class PosterQueue:
                 with self.lock:
                     self.active.discard((epoch, source))
                     targets = self.listeners.pop((epoch, source), ()) if not self.closed else ()
-                    if targets:
+                    if not self.closed and (epoch, source) in self.scheduled:
                         self.finished.add((epoch, source))
             if ok and self.service.cache_epoch == epoch:
                 for key in targets:

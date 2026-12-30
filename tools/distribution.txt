@@ -20,11 +20,14 @@ mpv/gui/backup.py
 mpv/gui/backup_progress.py
 mpv/gui/backlog.py
 mpv/gui/bridge.py
+mpv/gui/bridge_media_projection.py
+mpv/gui/bridge_projection.py
 mpv/gui/card_links.py
 mpv/gui/config.py
 mpv/gui/episode_metadata.py
 mpv/gui/grid_posters.py
 mpv/gui/i18n.py
+mpv/gui/installation_size.py
 mpv/gui/journal.py
 mpv/gui/journal_values.py
 mpv/gui/library_model.py
@@ -36,6 +39,7 @@ mpv/gui/night_next.lua
 mpv/gui/personal.py
 mpv/gui/picks.py
 mpv/gui/pick_cache.py
+mpv/gui/image_integrity.py
 mpv/gui/pick_feedback.py
 mpv/gui/picture.py
 mpv/gui/playback_bridge.py
@@ -116,6 +120,7 @@ mpv/gui/requirements.txt
 mpv/gui/anilist.py
 mpv/gui/anime_titles.py
 mpv/gui/age_ratings.py
+mpv/gui/certificate_transport.py
 mpv/gui/release_calendar.py
 mpv/gui/release_discovery.py
 mpv/gui/release_notifications.py
@@ -128,6 +133,9 @@ mpv/gui/storage_delete.py
 mpv/gui/theme.py
 mpv/gui/thumbs.py
 mpv/gui/tmdb.py
+mpv/gui/tmdb_store.py
+mpv/gui/tmdb_catalog.py
+mpv/gui/provider_diagnostics.py
 mpv/gui/video_host.py
 mpv/gui/viewmodel.py
 mpv/intro_skip/intro_skip_helper.py

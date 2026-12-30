@@ -299,6 +299,11 @@ if (-not $SkipGuiDeps -and (Test-Path -LiteralPath $venvPython -PathType Leaf)) 
 # existing interpreter during scripts-only upgrades.
 $keepLauncher = $SkipGuiDeps -and -not $OverwriteConfig -and
     (Test-Path -LiteralPath (Join-Path $ConfigDir 'script-opts\open_gui.conf') -PathType Leaf)
+$installedFiles = Join-Path $ConfigDir 'gui\installed-files.txt'
+$oldManifest = Get-Item -LiteralPath $installedFiles -Force -ErrorAction SilentlyContinue
+if ($oldManifest -and ($oldManifest.PSIsContainer -or ($oldManifest.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+    throw 'Unsafe installed-files.txt destination.'
+}
 $installedCount = 0
 foreach ($relative in $items) {
     $source = Join-Path $sourceRoot $relative
@@ -316,6 +321,9 @@ foreach ($relative in $items) {
     $installedCount++
 }
 Write-Host "Installed $installedCount distribution files: $ConfigDir"
+# Record the installer allowlist for the status page, not any user files.
+[System.IO.File]::WriteAllLines($installedFiles, [string[]]($items | ForEach-Object { $_.Replace('\', '/') }), (New-Object System.Text.UTF8Encoding($false)))
+
 
 # Secret TMDB token for intro_skip_helper.py and the control center (kept
 # outside mpv's scripts dir and never copied into the GUI folder).

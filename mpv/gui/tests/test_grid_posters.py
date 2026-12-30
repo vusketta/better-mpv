@@ -124,6 +124,50 @@ class GridPosterTests(unittest.TestCase):
         fresh._prepare(other, 192)
         self.assertEqual(fresh.source(other, 192), other)
 
+    def test_selected_uri_survives_ram_eviction_during_provider_handoff(self):
+        cache = self.cache
+        first, second = [poster(self.folder, i) for i in (1, 2)]
+        with patch("grid_posters.RAM_LIMIT", 192 * 288 * 4):
+            cache._prepare(first, 192)
+            uri = cache.source(first, 192)
+            name = uri.rsplit("/", 1)[-1]
+            self.assertTrue(uri.startswith("image://grid/"))
+            initial_key = cache.image(name).cacheKey()
+            # Select the URI on Qt's side, then deterministically evict its
+            # ordinary RAM entry before requestImage can read the pixel data.
+            cache._prepare(second, 192)
+            self.assertEqual(cache.source(first, 192), first)
+            self.assertNotIn(name, cache._by_name)
+            image = cache.image(name)
+            self.assertFalse(image.isNull())
+            self.assertEqual((image.width(), image.height()), (192, 288))
+            self.assertEqual(image.cacheKey(), initial_key)
+
+    def test_handoff_is_bounded_and_stopped_with_ordinary_cache(self):
+        cache = self.cache
+        first, second = [poster(self.folder, i) for i in (1, 2)]
+        limit = 192 * 288 * 4
+        cache._prepare(first, 192)
+        with patch("grid_posters.HANDOFF_LIMIT", limit - 1):
+            self.assertEqual(cache.source(first, 192), first)
+            self.assertFalse(cache._handoff)
+        with patch("grid_posters.HANDOFF_LIMIT", limit):
+            one = cache.source(first, 192).rsplit("/", 1)[-1]
+            cache._prepare(second, 192)
+            two = cache.source(second, 192).rsplit("/", 1)[-1]
+            self.assertEqual(list(cache._handoff), [two])
+            self.assertLessEqual(cache._handoff_bytes, limit)
+            with cache._changed:
+                cache._discard((first, 192))
+                cache._discard((second, 192))
+            self.assertTrue(cache.image(one).isNull())
+            self.assertFalse(cache.image(two).isNull())
+            self.assertEqual(cache.source(second, 192), second)
+            cache.stop()
+            self.assertEqual(cache._handoff_bytes, 0)
+            self.assertFalse(cache._handoff)
+            self.assertTrue(cache.image(two).isNull())
+
     def test_ram_and_disk_eviction_preserve_originals(self):
         first, second = [poster(self.folder, i) for i in (1, 2)]
         cache = self.cache
@@ -139,6 +183,119 @@ class GridPosterTests(unittest.TestCase):
 
 
 class GridPosterUiTests(WindowTests):
+    def test_eviction_between_source_and_provider_does_not_reload_original(self):
+        app = self.app
+        app.setFeature("online", False)
+        app.navigate("library")
+        grid = self.find("objectName", "library-grid")
+        QTest.qWait(50)
+        width = grid.property("posterWidth")
+        cache = app.libraryRows.posters
+        url = poster(app.tmdb.image_dir, 9010)
+        cache._prepare(url, width)
+        uri = cache.source(url, width)
+        name = uri.rsplit("/", 1)[-1]
+        self.assertTrue(uri.startswith("image://grid/"))
+        original = cache.image
+        requests = []
+
+        def evict_before_provider(request_name):
+            requests.append(request_name)
+            if request_name == name:
+                with cache._changed:
+                    cache._discard((url, width))
+            return original(request_name)
+
+        def ready():
+            return next((item for item in walk(grid) if item.property("resolvedPath") == uri
+                         and item.property("loadPath") == uri), None)
+
+        template = app._all_views[0]
+        with patch.object(cache, "image", side_effect=evict_before_provider):
+            app._publish_views([dict(template, id="synthetic-grid-handoff", displayTitle="Handoff",
+                                     posterUrl=url, hasPoster=True)])
+            self.wait_for(lambda: ready() is not None)
+            self.assertEqual(requests.count(name), 1)
+            self.assertEqual(cache.source(url, width), url)
+            self.assertFalse(ready().property("asynchronous"))
+            self.assertEqual(ready().property("failedGridPath"), "")
+        # The fixture also asserts that the real QML path emitted no warnings.
+
+    def test_provider_miss_falls_back_to_original_and_next_poster_uses_grid(self):
+        app = self.app
+        app.setFeature("online", False)
+        app.navigate("library")
+        grid = self.find("objectName", "library-grid")
+        QTest.qWait(50)
+        width = grid.property("posterWidth")
+        cache = app.libraryRows.posters
+        first, second, missing = [poster(app.tmdb.image_dir, n) for n in (9001, 9002, 9003)]
+        for url in (first, second, missing):
+            cache._prepare(url, width)
+        first_uri = cache.source(first, width)
+        second_uri = cache.source(second, width)
+        missing_uri = cache.source(missing, width)
+        self.assertTrue(all(uri.startswith("image://grid/") for uri in (first_uri, second_uri, missing_uri)))
+        first_name = first_uri.rsplit("/", 1)[-1]
+        missing_name = missing_uri.rsplit("/", 1)[-1]
+        real_image = cache.image
+        requests = []
+
+        def reply(name):
+            requests.append(name)
+            return QImage() if name in (first_name, missing_name) else real_image(name)
+
+        def image_for(uri, source):
+            # Poster.qml exposes the underlying Image only once its status
+            # is Ready; walk filters invisible/loading/error items.
+            return next((item for item in walk(grid) if item.property("resolvedPath") == uri
+                         and item.property("loadPath") == source), None)
+
+        template = app._all_views[0]
+        row = dict(template, id="synthetic-grid-fallback", displayTitle="Synthetic poster fallback",
+                   posterUrl=first, hasPoster=True)
+        with patch.object(cache, "image", side_effect=reply):
+            app._publish_views([row])
+            self.wait_for(lambda: image_for(first_uri, first) is not None)
+            photo = image_for(first_uri, first)
+            self.assertEqual(photo.property("failedGridPath"), first_uri)
+            self.assertTrue(photo.property("asynchronous"))
+            QTest.qWait(70)
+            self.assertEqual(requests.count(first_name), 1)
+            # Only the deliberate provider miss may emit the Qt image warning.
+            warnings = [message for message in self.messages if "Failed to get image from provider" in message
+                        and first_uri in message]
+            self.assertEqual(len(warnings), 1, self.messages)
+            self.messages.remove(warnings[0])
+            app._publish_views([dict(row, posterUrl=second)])
+            self.wait_for(lambda: image_for(second_uri, second_uri) is not None)
+            replacement = image_for(second_uri, second_uri)
+            self.assertEqual(replacement.property("failedGridPath"), "")
+            self.assertFalse(replacement.property("asynchronous"))
+            self.assertEqual(requests.count(first_name), 1)
+            # The original may also have disappeared. Fallback must stop
+            # cleanly with the title placeholder, never retry the grid URI.
+            (app.tmdb.image_dir / "poster_9003.jpg").unlink()
+            app._publish_views([dict(row, posterUrl=missing)])
+            def all_items(item):
+                yield item
+                for child in item.childItems():
+                    yield from all_items(child)
+            def failed_original():
+                return next((item for item in all_items(grid) if item.property("resolvedPath") == missing_uri
+                             and item.property("loadPath") == missing), None)
+            self.wait_for(lambda: failed_original() is not None)
+            QTest.qWait(120)
+            self.assertFalse(failed_original().isVisible())
+            self.assertEqual(failed_original().property("failedGridPath"), missing_uri)
+            self.assertEqual(requests.count(missing_name), 1)
+            deliberate = [message for message in self.messages if
+                          ("Failed to get image from provider" in message and missing_uri in message) or
+                          ("Cannot open" in message and missing in message)]
+            self.assertEqual(len(deliberate), 2, self.messages)
+            for message in deliberate:
+                self.messages.remove(message)
+
     def test_search_and_navigation_can_interrupt_initial_buffer(self):
         app = self.app
         app.setFeature("online", False)

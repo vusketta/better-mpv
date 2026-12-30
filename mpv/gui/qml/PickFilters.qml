@@ -201,7 +201,7 @@ RowLayout {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: filterPanel.controller.tr('Возрастной рейтинг TMDB (RU), где указан')
+                    text: filterPanel.controller.tr('TMDB: приблизительная международная маркировка. Если данных нет, рейтинг не предполагается.')
                     color: app.theme.colors.muted
                     font.family: T.family; font.pixelSize: 12
                     wrapMode: Text.Wrap
@@ -226,6 +226,17 @@ RowLayout {
                 }
             }
         }
+    }
+    UiButton {
+        objectName: 'picks-age-reset'
+        visible: !!filterPanel.controller.ageFilter
+        Layout.preferredHeight: 34
+        flatStyle: true
+        glyph: 'close'
+        text: filterPanel.controller.tr('Сбросить возраст')
+        Accessible.name: text
+        // Also works while the provider is loading. Keep selected genres.
+        onClicked: filterPanel.controller.applyFilters(filterPanel.controller.filterGenres, '')
     }
     Item { Layout.fillWidth: true }
 }

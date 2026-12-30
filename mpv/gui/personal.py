@@ -42,6 +42,10 @@ class PersonalBridge(QObject):
     pickOverviewReady = Signal(int, str, str, str, str)
     _pickOverviewResult = Signal(int, int, str, str, str, str)
 
+    @Property(int, constant=True)
+    def pickBatchSize(self):
+        return picks.BATCH
+
     @Property("QVariantMap", notify=optionsChanged)
     def myRatings(self):
         saved = self.journal.options.get("myRatings", {})

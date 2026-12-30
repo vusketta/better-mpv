@@ -14,6 +14,7 @@ from i18n import language, tr
 from progress_view import build_progress_model, fmt_human, fmt_time
 import card_links
 import age_ratings
+import installation_size
 import series_status
 import spoilers
 from media import (
@@ -346,10 +347,9 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
     # age certificates, or open the recommendation DB, during library build.
     age_cache = getattr(tmdb, "age_ratings", None)
     if isinstance(age_cache, age_ratings.AgeRatings):
-        age_rating = age_cache.peek(provider_type, provider_id, meta)
+        age_fact = age_cache.peek_fact(provider_type, provider_id, meta)
     else:
-        fact = age_ratings.metadata_record(meta, provider_type, provider_id)
-        age_rating = fact[0] if fact else None
+        age_fact = age_ratings.metadata_fact(meta, provider_type, provider_id)
     if movie:
         primary_label = tr('Смотреть')
         if progress:
@@ -416,7 +416,9 @@ def build_show_card(show: dict[str, Any], tmdb: Any) -> dict[str, Any]:
         "kind": show.get("kind") or "series",
         "catalogKind": catalog_kind,
         "japaneseAnimation": japanese_animation,
-        "ageRating": age_rating,
+        "ageRating": age_fact.rating if age_fact else None,
+        "ageRatingRegion": age_fact.region if age_fact else "",
+        "ageRatingLabel": age_fact.label if age_fact else "",
         "missing": missing,
         "offline": bool(show.get("offline")),
         "kindLabel": tr('Аниме-фильм') if anime_film else
@@ -829,6 +831,9 @@ def build_status_view(
 
     providers, checks_text = build_providers(checks)
     provider_map = {p["key"]: p for p in providers}
+    tmdb_provider = provider_map.get("tmdb")
+    if tmdb_provider and not tmdb_provider["checked"]:
+        tmdb_provider["detailText"] += " · " + (tr("токен найден") if tmdb._token() else tr("нет токена"))
 
     running = bool(player_state.get("running"))
     idle = bool(player_state.get("idle"))
@@ -844,6 +849,7 @@ def build_status_view(
     show_count = len(built_shows)
     episode_count = sum(int(s.get("episode_count") or 0) for s in built_shows if s.get("kind") != "movie")
 
+    program_bytes = installation_size.installed_bytes(settings.get("config_dir"))
     return {
         "app": {
             "name": APP_NAME,
@@ -851,6 +857,7 @@ def build_status_view(
             "engine": engine_label,
             "pid": os.getpid(),
             "uptimeText": fmt_human(uptime),
+            "programSizeText": fmt_bytes(program_bytes) if program_bytes is not None else tr("Размер неизвестен"),
             "configDir": settings.get("config_dir") or "",
             "stateDir": settings.get("state_dir") or "",
         },

@@ -4,7 +4,9 @@ import unicodedata
 from functools import lru_cache
 from typing import Any
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Qt, Slot
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Qt, Signal, Slot
+
+from i18n import ENGLISH
 
 from media import normalize_key
 
@@ -53,6 +55,87 @@ def catalog_kind(view):
     return view.get("catalogKind") or view.get("kind")
 
 
+# Read-only catalogue projections. The bridge owns publication order, cache
+# generations, selection, and notifications; these helpers never touch them.
+def same_rows(views, previous):
+    return len(views) == len(previous) and all(a is b for a, b in zip(views, previous))
+
+
+def activity_projection_changed(previous, current, views):
+    return previous.keys() != current.keys() or any(
+        previous[v["id"]].get(field) != v.get(field)
+        for v in views for field in ("posterUrl", "backdropUrl", "displayTitle"))
+
+
+def view_facets(views):
+    return dict(genre=sorted({g for v in views for g in v["genres"]}),
+                year=sorted({v["yearText"] for v in views if v["yearText"]}, reverse=True))
+
+
+def view_index(views):
+    return {view["id"]: view for view in views}
+
+
+def linked_aliases(views):
+    return {v["linkedId"]: v["id"] for v in views if v.get("linkedId")}
+
+
+def continuing_views(views):
+    return [view for view in views if view["canContinue"]]
+
+
+def view_counts(views, continuing_count, *, catalog_kind=catalog_kind):
+    series_count = sum(1 for view in views if catalog_kind(view) == "series")
+    anime_count = sum(1 for view in views if catalog_kind(view) == "anime")
+    counts = {
+        "continue": continuing_count,
+        "series": series_count,
+        "anime": anime_count,
+        "movie": sum(1 for view in views if catalog_kind(view) == "movie"),
+        "missing": sum(1 for view in views if view["kind"] == "movie" and view.get("missing") and not view.get("offline")),
+        "all": len(views),
+    }
+    return counts
+
+
+def watchlist_selection(views, saved, kind, *, catalog_kind=catalog_kind):
+    # Return a new list for the bridge's optional priority sort; never mutate the index.
+    return [v for v in views if v["id"] in saved and (kind == "all" or catalog_kind(v) == kind)]
+
+
+def calendar_progress_changed(previous, current):
+    # Within the same catalog and metadata revision only start/finish transitions
+    # affect calendar rows. Check each episode, including moves between episodes
+    # that leave the aggregate counts unchanged.
+    if previous.keys() != current.keys():
+        return True
+    for key, show in current.items():
+        old = previous[key]
+        if old is show:
+            continue
+        if show.get("manual") or old.get("linked_id") != show.get("linked_id"):
+            return True
+        for a, b in zip(old["episodes"], show["episodes"]):
+            before, after = a.get("progress") or {}, b.get("progress") or {}
+            if (bool(before.get("finished")) != bool(after.get("finished")) or
+                    ((before.get("position") or 0) > 0) != ((after.get("position") or 0) > 0)):
+                return True
+    return False
+
+
+def manual_link_candidates(entry, built_by_id, by_id):
+    source = built_by_id.get(entry, {})
+    if not source.get("manual") or source.get("pending_link"):
+        return []
+    reserved = {s.get("pending_link") for s in built_by_id.values()}
+    return [dict(key=s["id"], title=by_id[s["id"]]["displayTitle"], path=s["show_dir"])
+            for s in built_by_id.values()
+            if s["kind"] == source["kind"] and not s.get("manual") and not s.get("linked_id")
+            and s["id"] not in reserved
+            and not s.get("missing") and not s.get("offline")
+            and any(not e.get("missing") for e in s["episodes"])]
+
+
 # The grid never displays the full overview, episode paths or playback actions.
 # Limit QVariant conversion to the values consumed by PosterCard and its children.
 _POSTER_FIELDS = (
@@ -63,8 +146,35 @@ _POSTER_FIELDS = (
 )
 
 
+# Status strings are owned by the app. Accept both supported locales so
+# incremental comparison can safely handle old and new language snapshots.
+_SIMPLE_WATCH_LABELS = frozenset(
+    label for ru in ("Просмотрено", "Не просмотрено") for label in (ru, ENGLISH[ru])
+)
+
+
+def poster_secondary_text(view):
+    """Normal PosterCard subtitle; recent cards use their own date/episode line."""
+    if not view:
+        return ""
+    if view.get("manual"):
+        status = str(view.get("manualStatus") or "")
+        return "" if status in _SIMPLE_WATCH_LABELS else status
+    if progress := view.get("progress"):
+        status = str(progress.get("cardStatus") or "")
+        if status not in _SIMPLE_WATCH_LABELS:
+            return status
+    parts = []
+    if view.get("hasYear"):
+        parts.append(str(view.get("yearText") or ""))
+    if view.get("episodeCountText"):
+        parts.append(str(view["episodeCountText"]))
+    return " \u00b7 ".join(parts)
+
+
 def _poster_card(view):
     card = {key: view[key] for key in _POSTER_FIELDS if key in view}
+    card["secondaryText"] = poster_secondary_text(view)
     if progress := view.get("progress"):
         card["progress"] = {key: progress.get(key) for key in
                             ("cardStatus", "remainingLabel", "percentBar", "barGreen")}
@@ -174,11 +284,22 @@ class LibraryRows(QAbstractListModel):
     """Стабильная модель позиций сетки. Qt запрашивает карточки по мере показа."""
 
     CardRole = int(Qt.ItemDataRole.UserRole) + 1
+    metadataChanged = Signal()
 
     def __init__(self, parent: QObject):
         super().__init__(parent)
         self._rows: list[dict[str, Any]] = []
+        self._metadata_count = 0
         self.posters = None
+
+    @Property(bool, notify=metadataChanged)
+    def hasMetadata(self):
+        return bool(self._metadata_count)
+
+    @Slot("QVariantMap", result=str)
+    def posterSubtitle(self, card):
+        # Non-grid posters use the same presentation rule without a grid DTO.
+        return poster_secondary_text(card)
 
     def install_posters(self, engine, image_dir):
         from grid_posters import GridPosters, PosterProvider
@@ -223,11 +344,20 @@ class LibraryRows(QAbstractListModel):
             return
         before, after = len(self._rows), len(rows)
         first = last = None
+        had_metadata = self.hasMetadata
+        metadata_count = self._metadata_count
         for index, (old, new) in enumerate(zip(self._rows, rows)):
             if old is not new:
+                metadata_count += bool(poster_secondary_text(new)) - bool(poster_secondary_text(old))
                 if first is None:
                     first = index
                 last = index
+        # Reuse the existing identity diff. Only changed positions and the
+        # added/removed tail affect this aggregate; resize/scroll do no scans.
+        for index in range(after, before):
+            metadata_count -= bool(poster_secondary_text(self._rows[index]))
+        for index in range(before, after):
+            metadata_count += bool(poster_secondary_text(rows[index]))
         if after < before:
             self.beginRemoveRows(QModelIndex(), after, before - 1)
         elif after > before:
@@ -239,3 +369,6 @@ class LibraryRows(QAbstractListModel):
             self.endInsertRows()
         if first is not None:
             self.dataChanged.emit(self.index(first), self.index(last), [self.CardRole])
+        self._metadata_count = metadata_count
+        if self.hasMetadata != had_metadata:
+            self.metadataChanged.emit()

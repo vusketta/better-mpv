@@ -1022,9 +1022,42 @@ class LibraryTests(unittest.TestCase):
         model.update_rows([b, a])
         self.assertEqual(events, [(0, 1)])
         self.assertEqual(model.rowCount(), 2)
-        self.assertEqual(model.data(model.index(0), model.CardRole), {"id": "b"})
+        self.assertEqual(model.data(model.index(0), model.CardRole), {"id": "b", "secondaryText": ""})
         model.update_rows([c, a, b])
         self.assertEqual(events[-1], (0, 0))
+
+    def test_metadata_aggregate_matches_poster_text_and_only_notifies_on_change(self):
+        from library_model import LibraryRows, poster_secondary_text
+        model = LibraryRows(self.app)
+        events = []
+        model.metadataChanged.connect(lambda: events.append(model.hasMetadata))
+        manual = {"manual": True, "manualStatus": "Просмотрено", "hasYear": True}
+        english = dict(manual, manualStatus="Unwatched")
+        title = {"hasYear": True, "yearText": "2026"}
+        watch = dict(title, progress={"cardStatus": "Watched"})
+        status = dict(title, progress={"cardStatus": "In progress"})
+        self.assertEqual(poster_secondary_text(manual), "")
+        self.assertEqual(poster_secondary_text(english), "")
+        self.assertEqual(poster_secondary_text(watch), "2026")
+        self.assertEqual(poster_secondary_text(status), "In progress")
+        self.assertEqual(poster_secondary_text(dict(manual, manualStatus="Custom status")), "Custom status")
+        self.assertEqual(poster_secondary_text({"episodeCountText": "12 episodes"}), "12 episodes")
+        self.assertEqual(poster_secondary_text({"progress": {"cardStatus": ""}, **title}), "")
+        model.update_rows([manual, english])
+        self.assertEqual(events, [])
+        model.update_rows([english, manual, title])
+        self.assertEqual(events, [True])
+        self.assertEqual(model.data(model.index(2), model.CardRole)["secondaryText"], "2026")
+        model.update_rows([title, watch, status, manual])
+        self.assertEqual(events, [True])
+        model.update_rows([manual, english])
+        self.assertEqual(events, [True, False])
+        model.update_rows([manual])
+        self.assertEqual(events, [True, False])
+        model.update_rows([status])
+        self.assertEqual(events, [True, False, True])
+        model.update_rows([])
+        self.assertEqual(events, [True, False, True, False])
 
     def test_recent_does_not_change_default_library_order(self):
         app = self.app

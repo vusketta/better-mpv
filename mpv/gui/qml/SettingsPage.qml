@@ -121,6 +121,19 @@ ColumnLayout {
         visible: page.tab === 1
         Layout.fillWidth: true
         spacing: 8
+        UiButton {
+            objectName: 'settings-library-folders'
+            glyph: 'folder_open'
+            text: page.tr('Папки библиотеки')
+            implicitHeight: 36
+            onClicked: page.Window.window.openLibraryFolders()
+        }
+        Item { Layout.fillWidth: true }
+    }
+    RowLayout {
+        visible: page.tab === 1
+        Layout.fillWidth: true
+        spacing: 8
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 4

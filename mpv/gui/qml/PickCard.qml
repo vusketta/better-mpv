@@ -10,6 +10,16 @@ Item {
     property var entry: null
     property string posterPath: ''
     property bool busy: false
+    property bool showAge: false
+    readonly property string ageBand: entry ? entry.ageRating || '' : ''
+    readonly property string ageRegion: entry ? entry.ageRatingRegion || '' : ''
+    readonly property string ageLabel: entry ? entry.ageRatingLabel || '' : ''
+    readonly property string ageCaption: !showAge || !entry ? '' :
+        ageBand === 'unknown' || !ageBand ? tr('Не указан') :
+        ageRegion && ageRegion !== 'RU' ? '≈' + ageBand : ageBand
+    readonly property string ageSourceCaption: ageCaption && ageRegion && ageRegion !== 'RU' ?
+        tr('Приблизительный возраст: ') + ageCaption + ' (' + ageRegion +
+        (ageLabel ? ' ' + ageLabel : '') + ')' : ageCaption
     readonly property bool available: !!entry && !busy
     readonly property bool external: !!entry && !!entry.url
     readonly property bool bookmarked: !!entry && !external && !!Window.window &&
@@ -160,18 +170,18 @@ Item {
                 objectName: 'pick-primary'
                 anchors.left: parent.left; anchors.bottom: parent.bottom
                 anchors.margins: 7
-                visible: !!card.entry
+                visible: !!card.entry && !card.external
                 enabled: card.available
-                glyph: card.external ? 'add' : 'arrow_forward'
-                readonly property string actionText: card.tr(card.external ? 'Добавить' : 'Открыть')
-                text: card.external || hovered || visualFocus ? actionText : ''
+                glyph: 'arrow_forward'
+                readonly property string actionText: card.tr('Открыть')
+                text: hovered || visualFocus ? actionText : ''
                 width: text ? Math.min(implicitWidth, art.width - 14) : 33
                 height: 32
                 Accessible.name: actionText + ': ' + card.titleText
                 ToolTip.visible: hovered
-                ToolTip.text: card.external ? card.tr('Добавить в библиотеку') : card.titleText
+                ToolTip.text: card.titleText
                 onActiveFocusChanged: if (activeFocus) card.revealRequested(primary)
-                onClicked: if (card.available) card.external ? card.addRequested(false, false) : card.openRequested()
+                onClicked: if (card.available) card.openRequested()
             }
         }
         RowLayout {
@@ -219,7 +229,7 @@ Item {
                     id: menu
                     parent: more
                     x: more.width - width; y: -height - 5
-                    width: 218
+                    width: 248
                     padding: 8; margins: 8
                     modal: true; focus: true
                     onOpened: watchedAction.forceActiveFocus()
@@ -231,6 +241,14 @@ Item {
                     }
                     contentItem: ColumnLayout {
                         spacing: 3
+                        UiButton {
+                            objectName: 'pick-add'
+                            visible: card.external
+                            Layout.fillWidth: true
+                            flatStyle: true; alignStart: true
+                            glyph: 'add'; text: card.tr('Добавить в библиотеку')
+                            onClicked: { menu.close(); if (card.available) card.addRequested(false, false) }
+                        }
                         UiButton {
                             id: watchedAction
                             objectName: 'pick-watched'
@@ -266,14 +284,16 @@ Item {
         }
         Text {
             width: parent.width; height: 17
-            text: card.entry ? [card.entry.year, card.entry.genres].filter(Boolean).join(' · ') : ''
+            objectName: 'pick-meta'
+            text: card.entry ? [card.ageCaption, card.entry.year, card.entry.genres].filter(Boolean).join(' · ') : ''
             textFormat: Text.PlainText
             font.family: T.family; font.pixelSize: 12
             color: app.theme.colors.muted
             elide: Text.ElideRight
             HoverHandler { id: metaHover }
-            ToolTip.visible: truncated && metaHover.hovered
-            ToolTip.text: text
+            ToolTip.visible: (truncated || card.ageSourceCaption !== card.ageCaption) && metaHover.hovered
+            ToolTip.text: card.ageSourceCaption !== card.ageCaption
+                ? [card.ageSourceCaption, card.entry.year, card.entry.genres].filter(Boolean).join(' · ') : text
         }
         RowLayout {
             width: parent.width; height: 18

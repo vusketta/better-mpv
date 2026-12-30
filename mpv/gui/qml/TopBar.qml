@@ -79,8 +79,9 @@ Item {
         Item { Layout.fillWidth: true }
         Rectangle {
             id: searchBox
+            objectName: 'library-search-box'
             visible: root.libraryPage || app.page === 'watchlist'
-            Layout.preferredWidth: Math.min(278, Math.max(210, root.width - 620))
+            Layout.preferredWidth: Math.min(278, Math.max(180, root.width - (root.libraryPage ? 674 : 620)))
             Layout.preferredHeight: 42
             Layout.alignment: Qt.AlignVCenter
             radius: height / 2
@@ -154,7 +155,15 @@ Item {
                 }
             }
         }
-
+        IconButton {
+            objectName: 'library-refresh'
+            spinning: app.refreshBusy
+            glyph: app.refreshBusy ? 'autorenew' : 'refresh'
+            hint: app.refreshBusy ? root.tr('Обновляю…') : root.tr('Обновить данные')
+            visible: root.libraryPage
+            enabled: !app.refreshBusy
+            onClicked: app.manualRefresh()
+        }
     }
 
     RowLayout {
@@ -204,7 +213,7 @@ Item {
         }
 
         UiButton {
-            visible: ['library', 'recent', 'movie', 'series', 'anime', 'status', 'continue', 'storage'].includes(app.page)
+            visible: ['status', 'storage'].includes(app.page)
             glyph: 'folder_open'
             text: root.tr('Папки библиотеки')
             implicitHeight: 42
@@ -227,20 +236,6 @@ Item {
                 text: app.playerPanel.connected ? root.tr('IPC подключён') : root.tr('нет связи')
                 font.family: T.family; font.pixelSize: 14; color: app.theme.colors.ink2
             }
-        }
-        ExternalSearch {
-            visible: root.libraryPage
-            Layout.preferredHeight: 42
-            compact: root.width < 1020 || (root.width < 1120 && app.page === 'continue')
-        }
-
-        IconButton {
-            spinning: app.refreshBusy
-            glyph: app.refreshBusy ? 'autorenew' : 'refresh'
-            hint: app.refreshBusy ? root.tr('Обновляю…') : root.tr('Обновить данные')
-            visible: root.libraryPage
-            enabled: !app.refreshBusy
-            onClicked: app.manualRefresh()
         }
     }
 
