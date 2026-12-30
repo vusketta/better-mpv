@@ -483,7 +483,9 @@ class WindowTests(WindowTests):
         app.navigate("library")
         QTest.qWait(80)
         card = self.find("objectName", "poster-card")
-        base = card.property("show")
+        base = dict(card.property("show"))
+        # Direct synthetic card mutations bypass the normal model projection.
+        base.pop("secondaryText", None)
         for completed, status in ((False, "Ждём продолжения"),
                                   (False, "Все доступные серии просмотрены"),
                                   (True, "Нет на диске")):

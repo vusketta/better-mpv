@@ -79,8 +79,9 @@ Item {
         Item { Layout.fillWidth: true }
         Rectangle {
             id: searchBox
+            objectName: 'library-search-box'
             visible: root.libraryPage || app.page === 'watchlist'
-            Layout.preferredWidth: Math.min(278, Math.max(210, root.width - 620))
+            Layout.preferredWidth: Math.min(278, Math.max(180, root.width - (root.libraryPage ? 674 : 620)))
             Layout.preferredHeight: 42
             Layout.alignment: Qt.AlignVCenter
             radius: height / 2
@@ -154,7 +155,15 @@ Item {
                 }
             }
         }
-
+        IconButton {
+            objectName: 'library-refresh'
+            spinning: app.refreshBusy
+            glyph: app.refreshBusy ? 'autorenew' : 'refresh'
+            hint: app.refreshBusy ? root.tr('Обновляю…') : root.tr('Обновить данные')
+            visible: root.libraryPage
+            enabled: !app.refreshBusy
+            onClicked: app.manualRefresh()
+        }
     }
 
     RowLayout {
@@ -227,14 +236,6 @@ Item {
                 text: app.playerPanel.connected ? root.tr('IPC подключён') : root.tr('нет связи')
                 font.family: T.family; font.pixelSize: 14; color: app.theme.colors.ink2
             }
-        }
-        IconButton {
-            spinning: app.refreshBusy
-            glyph: app.refreshBusy ? 'autorenew' : 'refresh'
-            hint: app.refreshBusy ? root.tr('Обновляю…') : root.tr('Обновить данные')
-            visible: root.libraryPage
-            enabled: !app.refreshBusy
-            onClicked: app.manualRefresh()
         }
     }
 

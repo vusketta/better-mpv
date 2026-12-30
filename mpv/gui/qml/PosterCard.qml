@@ -6,6 +6,7 @@ Item {
     id: card
     property var show: ({})
     property bool libraryPoster: false
+    property int metadataSpace: 17
     property bool hovered: false
     objectName: 'poster-card'
     activeFocusOnTab: !!show && !!show.id
@@ -31,12 +32,11 @@ Item {
         mouseArea.mouseX >= art.x + watchedBadge.x && mouseArea.mouseX < art.x + watchedBadge.x + watchedBadge.width &&
         mouseArea.mouseY >= art.y + watchedBadge.y && mouseArea.mouseY < art.y + watchedBadge.y + watchedBadge.height
 
-    implicitHeight: linkButtons.y + linkButtons.height + (libraryPoster ? 0 : 4)
+    // Library rows reserve two title lines and a common link baseline.
+    // Useful metadata follows the links; absent metadata never separates
+    // the title from its actions.
+    implicitHeight: libraryPoster ? subText.y + metadataSpace : linkButtons.y + linkButtons.height + 4
     implicitWidth: 182
-
-    function simpleWatchStatus(status) {
-        return status === watchedLabel || status === unwatchedLabel
-    }
 
     function secondLine() {
         if (!show) return ''
@@ -46,18 +46,8 @@ Item {
                                            : (show.newestLabel || show.kindLabel)
             return show.addedText + '   ·   ' + latest
         }
-        if (show.manual) {
-            var manualStatus = String(show.manualStatus || '')
-            return simpleWatchStatus(manualStatus) ? '' : manualStatus
-        }
-        if (pr) {
-            var status = String(pr.cardStatus || '')
-            if (!simpleWatchStatus(status)) return status
-        }
-        var parts = []
-        if (show.hasYear) parts.push(String(show.yearText || ''))
-        if (show.episodeCountText) parts.push(String(show.episodeCountText))
-        return parts.join(' · ')
+        return show.secondaryText !== undefined ? String(show.secondaryText)
+                                                : app.libraryRows.posterSubtitle(show)
     }
 
     Poster {
@@ -141,16 +131,20 @@ Item {
         elide: Text.ElideRight
         wrapMode: card.libraryPoster ? Text.Wrap : Text.NoWrap
         maximumLineCount: card.libraryPoster ? 2 : 1
-        height: card.libraryPoster ? 42 : implicitHeight
+        // Fixed line spacing is only for compact grid titles.
+        lineHeightMode: card.libraryPoster ? Text.FixedHeight : Text.ProportionalHeight
+        lineHeight: card.libraryPoster ? 19 : 1
+        height: card.libraryPoster ? 40 : implicitHeight
         verticalAlignment: Text.AlignTop
     }
 
     Text {
         id: subText
+        height: card.libraryPoster ? card.metadataSpace : implicitHeight
         objectName: 'poster-subtext'
         textFormat: Text.PlainText
         width: parent.width
-        y: card.libraryPoster ? titleText.y + titleText.height : art.height + 36
+        y: card.libraryPoster ? linkButtons.y + linkButtons.height : art.height + 36
         text: card.secondLine()
         color: win.themeColors.muted
         font.family: T.family
@@ -187,7 +181,7 @@ Item {
 
     CardLinks {
         id: linkButtons
-        y: card.libraryPoster ? art.height + 64 : subText.text ? subText.y + subText.implicitHeight + 4 : art.height + 34
+        y: card.libraryPoster ? titleText.y + titleText.height : subText.text ? subText.y + subText.implicitHeight + 4 : art.height + 34
         compact: card.libraryPoster
         show: card.show
         z: 11

@@ -95,12 +95,30 @@ Column {
         readonly property bool hasShows: app.librarySize > 0
         readonly property int gap: 12
         readonly property int rowGap: 10
+        // A movie-only selection without a subtitle does not need the final
+        // metadata slot. Never change this in response to delegate recycling.
+        property int metadataSpace: 17
+        function updateMetadataSpace() {
+            const next = app.navSection === 'movie' && !app.libraryRows.hasMetadata ? 0 : 17
+            if (next === metadataSpace) return false
+            const oldHeight = cellHeight
+            const offset = Math.max(0, contentY - originY)
+            const row = Math.floor(offset / oldHeight)
+            const remainder = offset - row * oldHeight
+            const preserve = !headerItem && !followKeyboardFocus && !atYBeginning
+            metadataSpace = next
+            if (preserve) {
+                contentY = originY + row * cellHeight + Math.min(remainder, cellHeight - 1)
+                returnToBounds()
+            }
+            return true
+        }
         readonly property int columns: Math.max(2, Math.floor((width + gap) / (168 + gap)))
         readonly property real cardWidth: (width - (columns - 1) * gap) / columns
 
         model: app.libraryRows
         cellWidth: Math.max(1, Math.floor(width / columns))
-        cellHeight: Math.max(1, Math.ceil(cardWidth * 1.5) + 92 + rowGap)
+        cellHeight: Math.max(1, Math.ceil(cardWidth * 1.5) + 73 + metadataSpace + rowGap)
         // Let GridView incubate up to two extra rows before the first scroll.
         // Once ready, return them to the reuse pool instead of moving a larger
         // delegate window through the whole library.
@@ -230,7 +248,7 @@ Column {
             ahead = next
             preparePosters(changed)
         }
-        Component.onCompleted: preparePosters(true)
+        Component.onCompleted: { updateMetadataSpace(); preparePosters(true) }
         onVisibleChanged: {
             if (visible) preparePosters(false)
             else {
@@ -338,6 +356,7 @@ Column {
         Connections {
             target: app.libraryRows
             function onDataChanged() { root.preparePosters(true) }
+            function onMetadataChanged() { if (root.updateMetadataSpace()) root.preparePosters(true) }
             function onRowsInserted() { root.preparePosters(true) }
             function onRowsAboutToBeRemoved() { root.drainPriming() }
             function onRowsRemoved() { root.preparePosters(true) }
@@ -346,6 +365,7 @@ Column {
             target: app
             function onPageAboutToChange() { root.drainPriming() }
             function onNavSectionChanged() {
+                root.updateMetadataSpace()
                 wheelMotion.stop()
                 root.stopKeyboardFollow()
                 root.positionViewAtBeginning()
@@ -410,6 +430,7 @@ Column {
             }
             PosterCard {
                 libraryPoster: true
+                metadataSpace: root.metadataSpace
                 width: root.cardWidth
                 x: (parent.index % root.columns) * (width + root.gap - root.cellWidth)
                 show: parent.showCard || ({})
