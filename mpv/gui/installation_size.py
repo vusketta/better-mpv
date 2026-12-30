@@ -48,6 +48,45 @@ def _manifest_paths(manifest: Path):
     return result
 
 
+def _regular(path: Path) -> bool:
+    info = _plain(path)
+    return info is not None and stat.S_ISREG(info.st_mode)
+
+
+def _directory(path: Path) -> bool:
+    info = _plain(path)
+    return info is not None and stat.S_ISDIR(info.st_mode)
+
+
+def _linked_private_site(runtime: Path) -> Path | None:
+    # Only the installer-owned fixed .pth filename and exact sibling path.
+    # Never execute .pth lines or follow arbitrary absolute paths.
+    link = runtime / 'Lib/site-packages/better-mpv-venv.pth'
+    info = _plain(link)
+    if info is None or not stat.S_ISREG(info.st_mode) or info.st_size > 2048:
+        return None
+    try:
+        value = link.read_text(encoding='utf-8-sig').strip().replace('\\', '/')
+    except (OSError, UnicodeError):
+        return None
+    target = runtime.parent / '.venv/Lib/site-packages'
+    if value != '../../../.venv/Lib/site-packages':
+        return None
+    return target if _directory(target) else None
+
+
+def _legacy_runtime(runtime: Path, executable: Path) -> bool:
+    if not (_regular(runtime / '.runtime-source') and _regular(executable)
+            and _regular(runtime / 'python.exe') and _regular(runtime / 'pythonw.exe')
+            and _directory(runtime / 'Lib')):
+        return False
+    try:
+        return any(_regular(path) for path in runtime.glob('python3*.dll')
+                   if re.fullmatch(r'python3[0-9]+\.dll', path.name.lower()))
+    except OSError:
+        return False
+
+
 def measure(config_dir: Path, executable: Path, source_manifest: Path | None = None):
     manifest = config_dir / 'gui' / 'installed-files.txt'
     paths = _manifest_paths(manifest)
@@ -80,14 +119,19 @@ def measure(config_dir: Path, executable: Path, source_manifest: Path | None = N
     # in a sibling python-runtime. Never walk a system Python installation.
     parent = executable.parent
     roots = []
-    if parent.name.lower() == 'python-runtime' and _plain(parent / '.runtime-layout'):
-        roots = [parent, parent.parent / '.venv']
+    if parent.name.lower() == 'python-runtime':
+        linked_site = _linked_private_site(parent)
+        modern = _regular(parent / '.runtime-layout')
+        legacy = linked_site is not None and _legacy_runtime(parent, executable)
+        if modern or legacy:
+            roots.append(parent)
+            venv = parent.parent / '.venv'
+            if linked_site is not None:
+                roots.append(venv)
     elif parent.name.lower() == 'scripts' and parent.parent.name.lower() == '.venv':
-        roots = [parent.parent]
+        if _regular(parent.parent / 'pyvenv.cfg'):
+            roots = [parent.parent]
     for root in roots:
-        marker = '.runtime-layout' if root.name == 'python-runtime' else 'pyvenv.cfg'
-        if not _plain(root / marker):
-            continue
         todo = [root]
         while todo:
             folder = todo.pop()
