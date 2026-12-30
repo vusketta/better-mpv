@@ -40,6 +40,8 @@ from tmdb_catalog import (
 )
 from episode_metadata import (
     clean_title as _clean_title, merge_ratings, omdb_rows,
+    tmdb_episode_titles, tmdb_english_titles, tmdb_episode_rows, tmdb_episode_roster,
+    tmdb_still_jobs,
     season_list as _season_list_data, rating as _rating_data,
     local_episode_map as _local_episode_map_data, valid_imdb_id as _valid_imdb_id_data,
 )
@@ -1219,25 +1221,7 @@ class MetadataService:
             self.last_error = "bad_episode_payload"
             return None
 
-        def item_title(item: dict[str, Any]) -> str:
-            for field in ("name", "original_name"):
-                title = _clean_title(item.get(field))
-                if title:
-                    return title
-            return ""
-
-        raw_episodes = [item for item in data["episodes"] if isinstance(item, dict)]
-        titles: dict[int, str] = {}
-        for item in raw_episodes:
-            number = parse_int(item.get("episode_number"), 0)
-            if number > 0:
-                titles[number] = item_title(item)
-        missing = {
-            number for item in raw_episodes
-            for number in (parse_int(item.get("episode_number"), 0),)
-            if number > 0 and "name" in item and not _clean_title(item.get("name"))
-            and not titles.get(number)
-        }
+        raw_episodes, titles, missing = tmdb_episode_titles(data["episodes"], clean=_clean_title)
         if missing and self.language == "ru":
             # В русской локализации имя может быть пустым — берём английское.
             en_params = urllib.parse.urlencode({"language": "en-US"})
@@ -1251,52 +1235,18 @@ class MetadataService:
             if epoch != self._epoch:
                 return None
             if isinstance(en_data, dict) and isinstance(en_data.get("episodes"), list):
-                for item in en_data["episodes"]:
-                    if not isinstance(item, dict):
-                        continue
-                    number = parse_int(item.get("episode_number"), 0)
-                    if number in missing and not titles.get(number):
-                        titles[number] = item_title(item)
+                titles = tmdb_english_titles(en_data["episodes"], titles, missing, clean=_clean_title)
 
-        episodes: dict[str, dict[str, Any]] = {}
-        for item in raw_episodes:
-            number = parse_int(item.get("episode_number"), 0)
-            if number <= 0:
-                continue
-            entry: dict[str, Any] = {"still_path": str(item.get("still_path") or "")}
-            title = titles.get(number) or ""
-            if title:
-                entry["title"] = title
-            rating = parse_float(item.get("vote_average"), -1.0)
-            votes = max(0, parse_int(item.get("vote_count"), 0))
-            if 0 < rating <= 10 and votes > 0:
-                entry["rating"] = round(rating, 1)
-                entry["votes"] = votes
-            episodes[str(number)] = entry
+        episodes = tmdb_episode_rows(raw_episodes, titles)
         return {"updated": int(time.time()), "episodes": episodes,
-                "roster": {str(parse_int(item.get("episode_number"), 0)): series_status.air_date(item.get("air_date"))
-                           for item in raw_episodes if parse_int(item.get("episode_number"), 0) > 0}}
+                "roster": tmdb_episode_roster(raw_episodes)}
 
     def _collect_stills(
         self, tmdb_id: int, season: int, episodes: dict[str, Any], epoch: int,
         only: list[int] | None = None,
     ) -> dict[str, str]:
         """Скачать недостающие кадры эпизодов (w300) в кэш изображений."""
-        if tmdb_id <= 0 or not episodes:
-            return {}
-        wanted = {int(x) for x in (only or []) if int(x) > 0}
-        jobs: list[tuple[str, str, str]] = []
-        for raw_number, item in episodes.items():
-            if not isinstance(item, dict):
-                continue
-            still_path = str(item.get("still_path") or "")
-            if not still_path.startswith("/"):
-                continue
-            number = parse_int(raw_number, 0)
-            if number <= 0 or (wanted and number not in wanted):
-                continue
-            filename = f"still_{int(tmdb_id)}_{int(season)}_{number}.jpg"
-            jobs.append((str(number), still_path, filename))
+        jobs = tmdb_still_jobs(tmdb_id, season, episodes, only)
         if not jobs:
             return {}
         try:
