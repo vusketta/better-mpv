@@ -3,6 +3,7 @@ import threading
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 
 from picks import BATCH, MAX_REFILL_FETCH
@@ -192,6 +193,73 @@ class PickLoadingUiTests(WindowTests):
             self.assertTrue(self.shelf().property('emptyPage'))
             self.assertGreater(self.shelf().property('nextPage'), 0)
             self.assertEqual(len(self.app._picks_engine.seen[(True, 'series')]), BATCH)
+
+    def test_show_more_uses_all_six_preloaded_posters_without_cdn_or_provider_wait(self):
+        started, release = threading.Event(), threading.Event()
+        providers, downloads = [], []
+        self.app._all_views = []
+        self.app._by_id = {}
+        self.window.setProperty('picksState', {'external': True, 'kind': 'series'})
+        next_urls = {remote(i)["posterUrl"] for i in range(BATCH + 1, 2 * BATCH + 1)}
+
+        def discover(*args, page, **kwargs):
+            providers.append(page)
+            start = 1 if page == 1 else BATCH + 1
+            return [remote(i) for i in range(start, start + BATCH)], 2 if page == 1 else 0
+
+        def download(service, source, filename, epoch):
+            downloads.append(source)
+            if source in next_urls:
+                started.set()
+                if not release.wait(3):
+                    return False
+            service.image_dir.mkdir(parents=True, exist_ok=True)
+            image = QImage(32, 48, QImage.Format_RGB32)
+            image.fill(Qt.blue)
+            return image.save(str(service.image_dir / filename))
+
+        try:
+            with patch.object(self.app.tmdb, 'discover_picks', side_effect=discover), \
+                    patch('pick_cache.download_art', side_effect=download):
+                self.app.navigate('picks')
+                self.wait_for(lambda: not self.shelf().property('loading'))
+                self.wait_for(started.is_set)
+                first_ids = {row['identity'] for row in self.cards()}
+                engine = self.app._picks_engine
+                self.assertEqual(len(first_ids), BATCH)
+                self.assertEqual(len(engine.seen[(True, 'series')]), BATCH)
+                self.assertEqual(sum(url in next_urls for url in downloads), 1)
+                self.assertEqual(providers, [1, 2])
+                self.assertFalse(self.app.journal.options.get('pickSkips'))
+                # Simulate reading the current shelf while the next CDN
+                # request is blocked. Let it finish before clicking next.
+                release.set()
+                self.wait_for(lambda: not engine.running and not engine.art.workers)
+                self.assertEqual(set(downloads), {remote(i)["posterUrl"] for i in range(1, 2 * BATCH + 1)})
+                self.assertEqual(len(downloads), 2 * BATCH)
+                self.assertEqual(len(engine.seen[(True, 'series')]), BATCH)
+                before = list(downloads)
+                self.click(self.find('objectName', 'picks-next'))
+                self.wait_for(lambda: not self.shelf().property('loading'))
+                rows = self.cards()
+                self.assertEqual({row['identity'] for row in rows},
+                                 {f'tmdb:tv:{i}' for i in range(BATCH + 1, 2 * BATCH + 1)})
+                self.assertFalse(first_ids & {row['identity'] for row in rows})
+                # Poster paths are already in the first metadata result, not
+                # delivered after a second slow thumbnail request.
+                self.assertTrue(all(row['poster'].startswith('file:') for row in rows))
+                self.wait_for(lambda: all(item.property('path').startswith('file:')
+                    for item in walk(self.window.contentItem()) if item.objectName() == 'pick-art'))
+                self.wait_for(lambda: not engine.running and not engine.art.workers)
+                self.assertEqual(downloads, before)
+                self.assertEqual(providers, [1, 2])
+                self.assertEqual(len(engine.seen[(True, 'series')]), 2 * BATCH)
+                self.assertEqual(len(self.app.journal.options.get('pickSkips', {})), BATCH)
+        finally:
+            release.set()
+            if self.app._picks_engine:
+                self.app._picks_engine.close()
+                self.wait_for(lambda: not self.app._picks_engine.running and not self.app._picks_engine.art.workers)
 
     def test_partial_provider_auth_error_retry_retains_accepted_cards(self):
         calls = []

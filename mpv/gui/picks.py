@@ -541,12 +541,16 @@ class Engine:
                         self.publish(request.number, cards, error, nxt)
                     except RuntimeError:
                         return
-                    if (lane and not request.age and request.limit >= BATCH and nxt and cards and not error
-                            and self.current(request)):
-                        # One speculative fetch *after* emission. A newer filter can
-                        # use the second slot while this network call is in flight.
+                    if (lane and nxt and cards and not error and self.current(request)
+                            and (not request.age or self.art)):
+                        # Predict the actual next request. A partial batch fills
+                        # only its remaining slots; a completed replacement
+                        # returns to normal full-page navigation. Age-filtered
+                        # speculation is cache-only, not a certificate scan.
                         try:
-                            preview, _, _ = self._build(request, warm=True, anticipated=cards)
+                            limit = (request.limit - len(cards)) if len(cards) < request.limit else BATCH
+                            upcoming = replace(request, page=nxt, limit=limit)
+                            preview, _, _ = self._build(upcoming, warm=True, anticipated=cards)
                             if self.art and self.current(request):
                                 self.art.resolve(preview)
                                 self.art.schedule(preview, speculative=True, generation=request.number)
@@ -932,7 +936,11 @@ class Engine:
 
     def _build(self, req, *, warm=False, anticipated=()):
         favorite, learned = profile(req.views, req.kind, req.ratings, req.favorites)
-        hidden, skips = self.hidden_for(req)
+        # A prediction is only a disposable cache: never change the request's
+        # learned feedback snapshot or record a speculative impression.
+        hidden, skips = (expand_feedback(req.views, canonical_hidden(req.hidden),
+                                         feedback.valid_skips(req.skipped))
+                         if warm else self.hidden_for(req))
         hidden |= set(req.pending)
         filters = frozenset(canonical_pick_genres(req.genres))
         age = canonical_pick_age(req.age)
@@ -942,8 +950,11 @@ class Engine:
         age_deadline = (time.monotonic() + AGE_SCAN_WAIT if req.external and age and not warm else None)
         group = pick_scope(req.external, req.kind, req.genres, req.age)
         with self.lock:
-            self._touch_scope(group)
-            seen, recent = set(self.seen[group]), tuple(self.recent[group])
+            if warm:
+                seen, recent = set(self.seen.get(group, ())), tuple(self.recent.get(group, ()))
+            else:
+                self._touch_scope(group)
+                seen, recent = set(self.seen[group]), tuple(self.recent[group])
         if anticipated:
             ids = [r["identity"] for r in anticipated]
             recent += tuple(i for i in ids if i not in seen)
@@ -955,9 +966,9 @@ class Engine:
 
         more = False
         selected = []
-        # Warm previews prepare the next normal page, even after a one-slot
-        # replacement. Foreground only accepts as many as are actually shown.
-        target = BATCH if warm else max(1, min(BATCH, req.limit))
+        # The warm request has the likely following page's limit. Use the
+        # exact same selection and seed as its future foreground equivalent.
+        target = max(1, min(BATCH, req.limit))
 
         def select(available, *, fresh_only=False):
             remaining = target - len(selected)
@@ -1033,14 +1044,16 @@ class Engine:
             failure = None
             with self.lock:
                 initial_calls = deck.calls
-            max_fetch = 1 if warm else MAX_AGE_FETCH if age else MAX_REFILL_FETCH
+            # At most one extra public page, only if the existing reservoir
+            # cannot supply enough new cards. Age previews use verified facts
+            # already available in memory/disk and do not request TMDB.
+            max_fetch = (0 if age else 1) if warm else MAX_AGE_FETCH if age else MAX_REFILL_FETCH
             refill_deadline = time.monotonic() + REFILL_WAIT
             for i in range(max_fetch + 1):
                 with self.lock:
                     rows = list(deck.rows.values())
                     provider_more = bool(deck.sources or deck.busy)
                     more = provider_more
-                    calls = deck.calls
                 eligible = unique_candidates((r for r in rows if matches_genres(r, filters)), hidden, excluded)
                 available, pending = filter_age(eligible, drain=not provider_more)
                 more = provider_more or self._pending_age_more(pending)
@@ -1054,8 +1067,7 @@ class Engine:
                             (usable_count >= target or time.monotonic() >= refill_deadline))
                         or (age and (age_unavailable or not age_budget or (age_deadline is not None
                                                        and time.monotonic() >= age_deadline)))
-                        or (not warm and fresh_count >= target)
-                        or (warm and calls > 1 and fresh_count >= BATCH * 3)):
+                        or fresh_count >= target):
                     break
                 if not warm and self.progress_publish and fresh_count:
                     before = len(selected)
@@ -1094,7 +1106,10 @@ class Engine:
             return [], "", 0
         # Unlike strict in-session suppression, previous runs only demote
         # impressions: a tiny finite library can still be browsed on restart.
-        select(available)
+        # If more discovery is necessary, only predict its stable fresh
+        # prefix. Familiar/skipped items may be displaced by the next fetch;
+        # do not spend speculative poster bandwidth on those candidates.
+        select(available, fresh_only=warm and more)
         if age and not selected and (age_unavailable or (not more and pending)):
             return [], "Не удалось загрузить метаданные из TMDB", 0
         selected_ids = {card["identity"] for card in selected}

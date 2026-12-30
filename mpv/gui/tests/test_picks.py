@@ -353,13 +353,14 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(calls, [("related", 91)])
         self.assertTrue(all(c["reason"] == "similar" and c["reasonTitle"] == "liked" for c in cards))
         engine.accepted(req, cards)
-        engine._build(req, warm=True, anticipated=cards)
-        self.assertEqual(calls, [("related", 91), ("discover", 1)])
+        preview, _, _ = engine._build(req, warm=True, anticipated=cards)
+        self.assertEqual(calls, [("related", 91)])  # Already enough new titles in the reservoir.
         req = replace(req, number=2)
         engine.latest = 2
         more, _, _ = engine._build(req)
         self.assertFalse({c["identity"] for c in cards} & {c["identity"] for c in more})
-        self.assertEqual(len(calls), 2)  # Foreground next uses reservoir without network.
+        self.assertEqual(preview, more)
+        self.assertEqual(len(calls), 1)  # No unnecessary discovery page for prediction or next.
 
     def test_next_rereads_last_page_committed_by_cancelled_prefetch(self):
         started, release, warm_done = (threading.Event() for _ in range(3))
