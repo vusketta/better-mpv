@@ -298,6 +298,14 @@ class SuggestionWorkerTests(unittest.TestCase):
         self.assertEqual(app.public[-1][:2], ("Final", "anime"))
         self.assertEqual([row["title"] for row in app.public[-1][2]], ["Local", "Final"])
 
+    def test_queued_reverse_order_result_only_publishes_latest_number_and_epoch(self):
+        app = SuggestionHarness(lambda *_: [])
+        app._title_suggestion_number = 3
+        app.tmdb.cache_epoch = 2
+        for number, epoch, query in ((3,2,"latest"), (2,2,"older"), (3,1,"old epoch")):
+            app._finish_title_suggestions(number, epoch, query, "series", [dict(title=query)])
+        self.assertEqual(app.public, [("latest", "series", [dict(title="latest")])])
+
     def test_disable_online_cancels_pending_and_ignores_old_epoch(self):
         calls = []
         started, release = threading.Event(), threading.Event()
