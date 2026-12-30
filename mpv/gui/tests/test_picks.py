@@ -287,6 +287,29 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(results, ["tmdb:tv:1", "tmdb:tv:2"])
         self.assertEqual(pages, list(range(1, 37)))
 
+    def test_sparse_unfiltered_pages_refill_beyond_two_page_fast_path(self):
+        pages, progress = [], []
+        def discover(*args, page, **kwargs):
+            pages.append(page)
+            # Duplicate items and hidden titles can leave only 1-2 valid
+            # suggestions per provider page; seek a complete shelf.
+            return [remote(99), remote(page * 2), remote(page * 2 + 1)], (page + 1 if page < 8 else 0)
+        engine = picks.Engine(SimpleNamespace(cache_epoch=0, discover_picks=discover), lambda *args: None,
+                              progress_publish=lambda _, cards: progress.append([c["identity"] for c in cards]))
+        self.addCleanup(engine.close)
+        req = self.req(1, hidden=("tmdb:tv:99",))
+        engine.latest = 1
+        cards, error, nxt = engine._build(req)
+        ids = [c["identity"] for c in cards]
+        self.assertFalse(error)
+        self.assertEqual(len(ids), picks.BATCH)
+        self.assertEqual(len(set(ids)), picks.BATCH)
+        self.assertNotIn("tmdb:tv:99", ids)
+        self.assertEqual(pages, [1, 2, 3, 4])
+        self.assertTrue(progress)
+        self.assertTrue(all(prefix == ids[:len(prefix)] for prefix in progress))
+        self.assertGreater(nxt, 0)
+
     def test_new_online_filter_bypasses_one_slow_stale_online_call(self):
         from dataclasses import replace
         started, release, done = threading.Event(), threading.Event(), threading.Event()

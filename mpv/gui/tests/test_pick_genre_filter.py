@@ -60,7 +60,7 @@ class PickGenreFilterTests(unittest.TestCase):
                 self.assertFalse(error)
                 engine.accepted(req, cards)
                 reports.extend(c["identity"] for c in cards)
-                self.assertLessEqual(len(calls), number * picks.MAX_FETCH)
+                self.assertLessEqual(len(calls), number * picks.MAX_REFILL_FETCH)
         self.assertEqual(set(reports), {"tmdb:movie:1", "tmdb:movie:2", "tmdb:tv:1", "tmdb:tv:2"})
         self.assertEqual(len(reports), 4)
         test_pick_cache.until(lambda: not engine.impressions.writing)
